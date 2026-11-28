@@ -1,6 +1,8 @@
 // Shared dropdown option tables for the route / area / cannon inspector sections.
 // Extracted from src/ui/App.tsx.
 
+import { GRAVITY_AREA_TYPE } from '../../lib/gravityField';
+
 export const enemyRouteSetting1Options = [
   { value: 0, label: 'None' },
   { value: 1, label: 'Requires Mushroom' },
@@ -45,7 +47,7 @@ export const areaTypeOptions = [
   { value: 8, label: 'Object Group' },
   { value: 9, label: 'Object Unload' },
   { value: 10, label: 'Fall Boundary' },
-  { value: 11, label: 'Gravity Field' },
+  { value: GRAVITY_AREA_TYPE, label: 'Gravity Field' },
 ];
 export const areaShapeOptions = [
   { value: 0, label: 'Box' },

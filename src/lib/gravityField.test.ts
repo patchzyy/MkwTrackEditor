@@ -86,7 +86,7 @@ function expectVec(actual: Vec3, expected: Vec3, digits = 4) {
   expect(actual.z).toBeCloseTo(expected.z, digits);
 }
 
-/** Adds a type-11 AREA with the given transform and fields (in AREA order). */
+/** Adds a gravity field AREA with the given transform and fields (in AREA order). */
 function addArea(doc: KmpDocument, position: Vec3, fields: Record<string, number>, rotation = zero, scale = one): KmpDocument {
   let next = parseKmp(appendKmpArea(doc, position));
   const index = next.entities.filter((entity) => entity.section === 'AREA').length - 1;
@@ -202,10 +202,18 @@ describe('gravity edits', () => {
     const area = record(4, { type: 0, shape: 1, routeIndex: 0xff, enemyIndex: 0xff, flags: 0 });
     const enter = planAreaTypeChange(area, GRAVITY_AREA_TYPE);
     expect(Object.fromEntries(enter.map((patch) => [patch.field, patch.value]))).toEqual({
-      type: 11, shape: 1, routeIndex: 0, enemyIndex: GravityVolume.Cylinder, setting1: 1300, setting2: 10, cameraIndex: 0xff, flags: 0,
+      type: GRAVITY_AREA_TYPE, shape: 1, routeIndex: 0, enemyIndex: GravityVolume.Cylinder, setting1: 1300, setting2: 10, cameraIndex: 0xff, flags: 0,
     });
     const leave = planAreaTypeChange(record(4, { flags: 3 }), 0);
     expect(Object.fromEntries(leave.map((patch) => [patch.field, patch.value]))).toEqual({ type: 0, routeIndex: 0xff, enemyIndex: 0xff, flags: 0 });
+  });
+
+  it('leaves the type 11 AREAs of ported tracks alone', () => {
+    // Other tracks already place type 11 AREAs with their own meaning.
+    expect(GRAVITY_AREA_TYPE).not.toBe(11);
+    const legacy = record(2, { type: 11, setting1: 200, routeIndex: 0xff, enemyIndex: 25 });
+    expect(planAreaTypeChange(legacy, 11)).toEqual([{ index: 2, field: 'type', value: 11 }]);
+    expect(findGravityIssues([legacy])).toEqual([]);
   });
 
   it('swaps enemyIndex between volume and gate link on mode changes', () => {

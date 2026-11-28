@@ -1,7 +1,7 @@
-// Gravity fields: KMP AREA type 11, the configurable gravity of Retro Rewind (Pulsar,
+// Gravity fields: KMP AREA type 71 (0x47), the configurable gravity of Retro Rewind (Pulsar,
 // rr-pulsar `PulsarEngine/Race/Gravity/`, format documented in its docs/gravity-zones.md).
 //
-// AREA layout for type 11:
+// AREA layout for type 71 (11 was taken by ported tracks, see rr-pulsar scripts/check_area_types.py):
 //   shape       0 box / 1 cylinder. Kept valid for the vanilla AREA loader; the gravity volume
 //               itself is `enemyIndex`.
 //   enemyIndex  (0x2d) volume: 0 box, 1 cylinder, 2 sphere (other values: use `shape`).
@@ -29,7 +29,7 @@
 import type { KmpEntity } from './kmp';
 import type { Vec3 } from './kmpFile';
 
-export const GRAVITY_AREA_TYPE = 11;
+export const GRAVITY_AREA_TYPE = 71;
 export const GRAVITY_RADIUS = 5000;
 export const GRAVITY_HEIGHT = 10000;
 export const GRAVITY_PATH_END = 0xff;
@@ -572,7 +572,7 @@ export interface GravityAreaPatch {
   value: number;
 }
 
-/** Changing an AREA's type: entering type 11 applies gravity defaults, leaving clears its fields. */
+/** Changing an AREA's type: entering type 71 applies gravity defaults, leaving clears its fields. */
 export function planAreaTypeChange(record: GravityAreaRecord, type: number): GravityAreaPatch[] {
   const index = record.index;
   const patches: GravityAreaPatch[] = [{ index, field: 'type', value: type }];

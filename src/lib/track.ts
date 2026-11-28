@@ -1,5 +1,6 @@
 import { buildU8, parseU8, parseU8WithLayout, type U8Entry, type U8Layout } from './u8';
 import { decodeYaz0, encodeYaz0, isYaz0 } from './yaz0';
+import { GRAVITY_AREA_TYPE } from './gravityField';
 import { parseKmp, type KmpDocument, type KmpEntity } from './kmp';
 import { readKmpFile, type KmpFile } from './kmpFile';
 import { validateKmpFile, validateTrackFiles, type ObjectResourceLookup, type TrackIssue } from './kmpValidation';
@@ -623,7 +624,7 @@ export function describeEntity(entity: KmpEntity): string {
     case 'CKPT':
       return `checkpoint #${entity.index + 1}`;
     case 'AREA':
-      return `${entity.area?.type === 11 ? 'gravity field' : 'area trigger'} #${entity.index + 1}`;
+      return `${entity.area?.type === GRAVITY_AREA_TYPE ? 'gravity field' : 'area trigger'} #${entity.index + 1}`;
     case 'CAME':
       return `camera #${entity.index + 1}`;
     case 'JGPT':

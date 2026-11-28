@@ -19,7 +19,7 @@ export interface AreaGravityProps {
 
 /**
  * Areas. The essentials are what the area does, what shape it is and what it points at; the
- * overlap priority and the spare tuning byte are Advanced. Gravity fields (type 11) reuse those
+ * overlap priority and the spare tuning byte are Advanced. Gravity fields (type 71) reuse those
  * bytes for their own settings and get a dedicated section instead.
  */
 export function AreaSection({

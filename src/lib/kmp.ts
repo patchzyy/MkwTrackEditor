@@ -102,7 +102,7 @@ export interface KmpEntity {
     setting2: number;
     routeIndex: number;
     enemyIndex: number;
-    /** u16 at 0x2E. Unused by Nintendo; gravity fields (type 11) keep their flags here. */
+    /** u16 at 0x2E. Unused by Nintendo; gravity fields (type 71) keep their flags here. */
     flags: number;
   };
   camera?: {

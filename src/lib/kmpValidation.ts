@@ -378,7 +378,7 @@ function validateAreas(file: KmpFile): TrackIssue[] {
   return issues;
 }
 
-/** Gravity fields (AREA type 11): broken gate links, unlinked gates, sharp twists, zero sizes. */
+/** Gravity fields (AREA type 71): broken gate links, unlinked gates, sharp twists, zero sizes. */
 function validateGravityFields(file: KmpFile): TrackIssue[] {
   if (!file.areas.some((area) => area.type === GRAVITY_AREA_TYPE)) return [];
   const records: GravityAreaRecord[] = file.areas.map((area, index) => ({

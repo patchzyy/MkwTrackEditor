@@ -1,4 +1,4 @@
-// Inspector for gravity field AREAs (type 11). The raw AREA bytes double as gravity settings
+// Inspector for gravity field AREAs (type 71). The raw AREA bytes double as gravity settings
 // (mode in routeIndex, volume / next gate in enemyIndex, flags at 0x2E), so this replaces the
 // generic AREA rows with purpose-built controls. Edits that span a whole path chain are applied
 // as one undo step.

@@ -4,7 +4,7 @@ import type { KmpEntity, Vec3 } from '../../lib/kmp';
 import type { PathInfo, ReferenceCounts } from '../../lib/kmpEdit';
 import { Inspector } from './Inspector';
 import { AreaSection } from './sections/AreaSection';
-import { gravityRecordsFromEntities } from '../../lib/gravityField';
+import { GRAVITY_AREA_TYPE, gravityRecordsFromEntities } from '../../lib/gravityField';
 
 const referenceCounts: ReferenceCounts = { routes: 2, cameras: 1, enemyPoints: 4, checkpoints: 3, respawns: 2 };
 const origin: Vec3 = { x: 0, y: 0, z: 0 };
@@ -157,7 +157,7 @@ describe('Gravity field AREAs', () => {
       rotation: origin,
       scale: { x: 1, y: 1, z: 1 },
       position: { x: 0, y: 0, z: index * 10000 },
-      area: { shape: 0, type: 11, cameraIndex: 0xff, priority: 0, setting1: 1300, setting2: 10, routeIndex, enemyIndex, flags },
+      area: { shape: 0, type: GRAVITY_AREA_TYPE, cameraIndex: 0xff, priority: 0, setting1: 1300, setting2: 10, routeIndex, enemyIndex, flags },
     });
 
   function renderGravity(entity: KmpEntity, all: KmpEntity[], scope: 'essentials' | 'advanced' = 'essentials'): string {

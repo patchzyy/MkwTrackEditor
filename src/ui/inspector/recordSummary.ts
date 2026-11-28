@@ -6,6 +6,7 @@
  * ("essentials") and which are low-level plumbing they only occasionally touch ("advanced").
  * It is pure data plus a few lookups so it can be unit tested without React.
  */
+import { GRAVITY_AREA_TYPE } from '../../lib/gravityField';
 import type { KmpEntity } from '../../lib/kmp';
 
 /** The kinds of record the inspector knows how to describe, keyed off the KMP section. */
@@ -217,7 +218,7 @@ const GRAVITY_FIELD_DESCRIPTION = 'A volume with its own gravity: karts drive on
 export function describeKmpRecord(entity: Pick<KmpEntity, 'section' | 'index' | 'rotation' | 'scale'> & { area?: { type: number } }): KmpRecordSummary {
   const kind = kmpRecordKind(entity.section);
   const plan = RECORD_PLANS[kind];
-  const gravity = kind === 'area' && entity.area?.type === 11;
+  const gravity = kind === 'area' && entity.area?.type === GRAVITY_AREA_TYPE;
   return {
     kind,
     typeName: gravity ? 'Gravity field' : plan.typeName,
