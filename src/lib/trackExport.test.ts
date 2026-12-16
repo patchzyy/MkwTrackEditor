@@ -85,6 +85,23 @@ describe('U8', () => {
     ]);
   });
 
+  it('repairs a table end offset stored as the size without changing any other bytes', () => {
+    const original = buildU8([{ path: 'course.kmp', type: 'file', data: Uint8Array.of(1, 2, 3) }]);
+    const broken = original.slice();
+    const view = new DataView(broken.buffer);
+    view.setUint32(8, view.getUint32(4) + view.getUint32(8));
+    const { entries, layout } = parseU8WithLayout(broken);
+    expect(buildU8(entries, layout)).toEqual(original);
+  });
+
+  it('preserves a valid table size that includes alignment padding', () => {
+    const original = buildU8([{ path: 'course.kmp', type: 'file', data: Uint8Array.of(1) }]);
+    const view = new DataView(original.buffer);
+    view.setUint32(8, view.getUint32(12) - view.getUint32(4));
+    const { entries, layout } = parseU8WithLayout(original);
+    expect(buildU8(entries, layout)).toEqual(original);
+  });
+
   it('aligns file data to 32 bytes', () => {
     const archive = buildU8([
       { path: 'a.bin', type: 'file', data: new Uint8Array(33) },

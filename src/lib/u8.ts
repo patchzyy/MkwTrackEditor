@@ -261,7 +261,16 @@ export function buildU8(entries: U8Entry[], layout?: U8Layout): Uint8Array {
     canReuseStrings && layout?.dataStart !== undefined && layout.dataStart >= 0x20 + nodeTableSize + stringBytes.length
       ? layout.dataStart
       : naturalDataStart;
-  const tableSize = canReuseStrings && layout?.tableSize !== undefined ? layout.tableSize : nodeTableSize + stringBytes.length;
+  let tableSize = canReuseStrings && layout?.tableSize !== undefined ? layout.tableSize : nodeTableSize + stringBytes.length;
+
+  // Some archives store the end of the last name instead of the table length.
+  if (canReuseStrings && 0x20 + tableSize > dataStart && tableSize <= dataStart) {
+    const lastName = nameOffsets.reduce((max, offset) => Math.max(max, offset), 0);
+    const terminator = stringBytes.indexOf(0, lastName);
+    if (terminator >= 0 && tableSize === 0x20 + nodeTableSize + terminator + 1) {
+      tableSize -= 0x20;
+    }
+  }
 
   let dataCursor = dataStart;
   const fileOffsets = new Map<number, number>();
