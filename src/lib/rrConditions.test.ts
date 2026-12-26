@@ -3,7 +3,7 @@ import { deleteKmpEntity, parseKmp, patchKmpGobjPresenceFlags, splitKmpPathGroup
 import { appendCopiedEntity } from './kmpEdit';
 import { createEmptyKmpFile, createPathGroup, readKmpFile, writeKmpFile } from './kmpFile';
 import { createCheckpoint, createEnemyPoint, createItemPoint } from './kmpGraph';
-import { GROUP_INVERT, GROUP_LAPS, lapPreview, patchObjectCondition, patchRouteCondition, readObjectCondition } from './rrConditions';
+import { GROUP_INVERT, GROUP_LAPS, conditionIssues, lapPreview, patchObjectCondition, patchRouteCondition, readObjectCondition } from './rrConditions';
 
 const origin = { x: 0, y: 0, z: 0 };
 
@@ -38,6 +38,30 @@ describe('conditional object lap preview', () => {
     return parseKmp(writeKmpFile(file));
   }
   const flag = (mode: number, start: number, end: number) => 7 | (mode << 3) | (start << 6) | (end << 9);
+
+  it('previews route masks independently of objects and warns on blocked exits', () => {
+    const doc = track(3, [flag(1, 1, 1)]);
+    const rules = { objects: false, routes: true };
+    expect(lapPreview(doc, 1, rules)?.hidden).toEqual(new Set(['ENPT-2', 'ITPT-2']));
+    expect(lapPreview(doc, 2, rules)?.hidden.size).toBe(0);
+    expect(conditionIssues(doc, rules).map(i => i.code)).toEqual(['rr.route-blocked', 'rr.route-blocked']);
+  });
+
+  it('evaluates progress and checkpoint regions independently', () => {
+    const doc = track(3, [flag(5, 0, 1), flag(2, 4, 4)], true);
+    const rules = { objects: true, routes: false };
+    expect(lapPreview(doc, 1, rules, 74, 2)?.hidden.size).toBe(2);
+    expect(lapPreview(doc, 1, rules, 75, 4)?.hidden.size).toBe(0);
+    expect(lapPreview(doc, 2, rules, 30, 4)?.hidden.size).toBe(0);
+    expect(lapPreview(doc, 2, rules, 31, 4)?.hidden).toEqual(new Set(['GOBJ-0']));
+  });
+
+  it('flags only coexisting copies and unreachable objects', () => {
+    const doc = track(3, [flag(1, 0, 0), flag(1, 1, 1), flag(1, 1, 2), flag(1, 4, 4)]);
+    expect(conditionIssues(doc, { objects: true, routes: false }).map(i => [i.entityId, i.code])).toEqual([
+      ['GOBJ-2', 'rr.object-overlap'], ['GOBJ-3', 'rr.object-unreachable'],
+    ]);
+  });
 
   it('ignores retail flags and keeps All laps unfiltered', () => {
     expect(lapPreview(track(3, [0x3f, 7, 0]), 1)).toBeNull();

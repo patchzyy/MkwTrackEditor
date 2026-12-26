@@ -11,6 +11,10 @@ public:
     ObjectBasabasaDummy(const System::MapdataGeoObj &params);
     ~ObjectBasabasaDummy() override;
 
+    [[nodiscard]] bool editorVisible() const override {
+        return active();
+    }
+
     void init() override;
 
     /// @addr{0x806B602C}
@@ -75,6 +79,10 @@ public:
     ObjectBasabasa(const System::MapdataGeoObj &params);
     ~ObjectBasabasa() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        return index < m_bats.size() ? m_bats[index] : nullptr;
+    }
+
     void init() override;
     void calc() override;
 
@@ -89,14 +97,6 @@ public:
     /// @addr{0x806B7620}
     void loadRail() override {}
 
-    [[nodiscard]] static f32 initialXRange() {
-        return s_initialXRange;
-    }
-
-    [[nodiscard]] static f32 initialYRange() {
-        return s_initialYRange;
-    }
-
 private:
     owning_span<ObjectBasabasaDummy *> m_bats; ///< The array of individual bats
     const u32 m_initialTimer;                  ///< The m_cycleTimer starts and resets to this value
@@ -105,9 +105,6 @@ private:
     const u32 m_batSpacing;   ///< How many frames in between bat spawns
     u32 m_cycleTimer;         ///< Used to determine when to spawn next bat
     u32 m_batsActive;         ///< The number of bats currently spawned
-
-    static f32 s_initialXRange;
-    static f32 s_initialYRange;
 };
 
 } // namespace Kinoko::Field

@@ -12,6 +12,10 @@ public:
     ObjectTruckWagonCart(const System::MapdataGeoObj &params);
     ~ObjectTruckWagonCart() override;
 
+    [[nodiscard]] bool editorVisible() const override {
+        return isActive();
+    }
+
     /// @addr{0x806E0160}
     void init() override {}
 
@@ -115,6 +119,10 @@ class ObjectTruckWagon final : public ObjectCollidable {
 public:
     ObjectTruckWagon(const System::MapdataGeoObj &params);
     ~ObjectTruckWagon() override;
+
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        return index < m_carts.size() ? m_carts[index] : nullptr;
+    }
 
     void init() override;
     void calc() override;

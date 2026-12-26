@@ -31,6 +31,18 @@ public:
     virtual void init() {}
     virtual void calc() {}
     virtual void calcModel();
+    [[nodiscard]] virtual const ObjectBase *editorPart(u32) const {
+        return nullptr;
+    }
+
+    [[nodiscard]] virtual bool editorVisible() const {
+        return true;
+    }
+
+    [[nodiscard]] virtual u32 editorState() const {
+        return editorVisible() ? 0 : 1;
+    }
+
     virtual void load() = 0;
     [[nodiscard]] virtual const char *getResources() const;
     virtual void loadGraphics();
@@ -48,6 +60,14 @@ public:
     }
 
     [[nodiscard]] virtual const char *getKclName() const;
+
+    [[nodiscard]] bool conditionActive() const {
+        return !m_conditionSource || m_conditionSource->conditionActive();
+    }
+
+    void setConditionSource(const System::MapdataGeoObj *source) {
+        m_conditionSource = source;
+    }
 
     /// @addr{0x80821DB8}
     virtual void resize(f32 radius, f32 maxSpeed) {
@@ -163,6 +183,16 @@ public:
         return m_transform;
     }
 
+    [[nodiscard]] EGG::Matrix34f editorTransform() const {
+        auto result = m_transform;
+        if (m_flags.onBit(eFlags::Rotation)) {
+            result.makeRT(m_rot, m_pos);
+        } else {
+            result.setBase(3, m_pos);
+        }
+        return result;
+    }
+
 protected:
     void calcTransform();
     void calcRotLock();
@@ -200,10 +230,11 @@ protected:
     Abstract::g3d::ResFile *m_resFile;
     ObjectId m_id;
     RailInterpolator *m_railInterpolator;
-    BoxColUnit *m_boxColUnit;
+    BoxColUnit *m_boxColUnit = nullptr;
     const System::MapdataGeoObj *m_mapObj;
 
 private:
+    const System::MapdataGeoObj *m_conditionSource = m_mapObj;
     Flags m_flags;
     EGG::Vector3f m_pos;
     EGG::Vector3f m_scale;

@@ -4,6 +4,7 @@
 import * as Viewer from '../viewer.js';
 import * as UI from '../ui.js';
 import * as BRRES from '../rres/brres.js';
+import { ArchivePlayback } from './ArchivePlayback.js';
 import * as U8 from '../rres/u8.js';
 import * as GX_Texture from '../gx/gx_texture.js';
 import * as Yaz0 from '../Common/Compression/Yaz0.js';
@@ -66,13 +67,15 @@ import type { PlaytestKartState, PlaytestObjectPose, PlaytestRuntime } from '../
 import { createKclFloorProbe, MotionTimeline, poseMatrix, railFromRoute } from '../../../../src/lib/routeMotion/preview.js';
 import { motionKart } from '../../../../src/lib/routeMotion/kart.js';
 import { MushroomController } from '../../../../src/lib/routeMotion/mushroom.js';
+import { auroraHeight, fireballCount, FireSnakeController, RotorController } from '../../../../src/lib/routeMotion/factory.js';
+import { PressController } from '../../../../src/lib/routeMotion/press.js';
 import { CataquackController, ChompController } from '../../../../src/lib/routeMotion/pursuit.js';
 import { placePreviewBikePart } from '../../../../src/lib/playtest/previewBike.js';
 import { MineCartController, WigglerController, wigglerModels, type MovingGroup } from '../../../../src/lib/routeMotion/groups.js';
 import { BatController, FlockController, HerdController, LiftController, MotionRandom } from '../../../../src/lib/routeMotion/flocks.js';
 import { HoppingChompController, RollingChompController, RollingController, VolcanoController } from '../../../../src/lib/routeMotion/hazards.js';
 import { CruiserController, MoleController, RingController, SkierController, SunController, SwimController } from '../../../../src/lib/routeMotion/scenery.js';
-import { s16, type Rail, type V3 as RouteV3 } from '../../../../src/lib/routeMotion/rail.js';
+import { s16, v3 as routeVec, type Rail, type V3 as RouteV3 } from '../../../../src/lib/routeMotion/rail.js';
 import type { PlaytestKartPose } from '../../../../src/lib/playtest/kartAnimation.js';
 import { AABB } from '../Geometry.js';
 import {
@@ -100,12 +103,11 @@ export interface EditorSceneModelInfo {
 
 /** One animation inside a loaded BRRES, and whether the renderer is currently playing it. */
 export interface EditorAnimationInfo {
-    kind: 'srt0' | 'pat0' | 'clr0' | 'chr0' | 'vis0' | 'scn0';
+    kind: 'srt0' | 'pat0' | 'clr0' | 'chr0' | 'vis0' | 'shp0' | 'scn0';
     name: string;
     duration: number;
     loopMode: number;
     enabled: boolean;
-    /** False for animation kinds the BRRES renderer cannot play (SCN0). */
     supported: boolean;
 }
 
@@ -145,7 +147,7 @@ interface EditorOverlayLine {
     /** Line style; defaults from `section`. */
     kind?: EditorLineKind;
     /** Overrides the line kind's mid-segment direction arrow. */
-    arrow?: boolean;
+    arrow?: boolean | 'curve';
     /** Part of the selection's route: drawn a little stronger. */
     selected?: boolean;
     a: { x: number; y: number; z: number; };
@@ -240,6 +242,7 @@ interface EditorOverlayStartSlot {
  * own 0.1 scale); rotation is the unit quaternion the physics runtime reports.
  */
 export interface EditorPlaytestKart {
+    inventory?: PlaytestKartState;
     readObjectPose?: PlaytestRuntime['readObjectPose'];
     raceFrame: number;
     position: { x: number; y: number; z: number; };
@@ -664,6 +667,8 @@ class MarioKartWiiRenderer {
     private editorPlaytestKartObject: EditorStartPreviewRenderer | null = null;
     /** The animated retail driver + vehicle for the playtest; the static dummy is the fallback. */
     private editorPlaytestKartRenderer: PlaytestKartRenderer | null = null;
+    private itemState?: PlaytestKartState;
+    private readonly itemModels = new Map<string, MDL0ModelInstance[] | null>();
     private editorPlaytestCameraWorld = mat4.create();
     private raceFrame: number | null = null;
     private motionClock: MotionTimeline<MotionController> | null = null;
@@ -896,18 +901,32 @@ class MarioKartWiiRenderer {
             const objects = this.baseObjects.filter((object): object is GameMotionRenderer<MotionController> => object instanceof GameMotionRenderer);
             for (const object of objects)
                 object.resetMotion(random);
-            return { step(player?: MotionKart) {
-                for (const object of objects)
-                    object.stepMotion(player);
+            return { step: (player?: MotionKart) => {
+                for (const object of objects) {
+                    if (!object.conditionActive)
+                        continue;
+                    this.motionObjectIndex = object.gobj.editorIndex;
+                    object.stepMotion((object.gobj.presenceFlags & 1) !== 0 ? player : undefined);
+                }
             } };
         });
         this.motionClock.sample(time, frame, kart, this.editorLockedSceneTimeFrames);
     }
 
-    public stepPlaytestMotion(frame: number, kart: PlaytestKartState, vehicle: number, scale: number, floor?: FloorProbe): void {
+    private motionObjectIndex = -1;
+    private burstPose = mat4.create();
+
+    public stepPlaytestMotion(frame: number, kart: PlaytestKartState, vehicle: number, scale: number, floor?: FloorProbe,
+                              collectItemBox?: (setting: number) => void): void {
         this.playtestFloor = floor;
         try {
-            this.sampleMotion(0, frame, motionKart(kart, vehicle, scale));
+            const player = motionKart(kart, vehicle, scale);
+            player.collectItemBox = collectItemBox;
+            player.breakBox = pos => {
+                mat4.translate(this.burstPose, posMtx, pos);
+                this.objectEffects.breakBox(this.motionObjectIndex, frame, this.burstPose);
+            };
+            this.sampleMotion(0, frame, player);
         } finally {
             this.playtestFloor = undefined;
         }
@@ -922,12 +941,15 @@ class MarioKartWiiRenderer {
      * expects them, and moving them independently of the body reads worse, not better.
      */
     public setPlaytestKart(kart: EditorPlaytestKart | null): void {
+        this.itemState = kart?.inventory;
         const wasActive = this.editorPlaytestActive;
         this.raceFrame = kart?.raceFrame ?? null;
+        if (wasActive && !kart)
+            this.updatePlaytestConditions(undefined);
         if (wasActive !== this.editorPlaytestActive)
             this.applyEditorGobjVisibility();
         for (const object of this.baseObjects)
-            if (object instanceof GameMotionRenderer)
+            if (object instanceof GameMotionRenderer || object instanceof SimpleObjectRenderer)
                 object.updateLivePose(kart?.readObjectPose);
 
         if (kart === null) {
@@ -1041,6 +1063,7 @@ class MarioKartWiiRenderer {
     private editorLitOverride: EditorLitOverride = 'lit';
     private editorBloomEnabled = true;
     private editorDisabledAnimations = new Set<string>();
+    private editorPlayback = new Map<string, ArchivePlayback>();
     private editorAnimationsPlaying = true;
     private editorLockedSceneTimeFrames: number | null = null;
     private editorAnimationPausedAtMs: number | null = null;
@@ -1140,10 +1163,25 @@ class MarioKartWiiRenderer {
         this.applyEditorGobjVisibility();
     }
 
+    public updatePlaytestConditions(active: PlaytestRuntime['objectActive']): void {
+        let changed = false;
+        for (const object of this.baseObjects) {
+            if (!(object instanceof GobjPreviewRenderer)) continue;
+            const mode = (object.gobj.presenceFlags >> 3) & 7;
+            if (!mode || mode === 7) continue;
+            const enabled = active?.(object.gobj.editorIndex) ?? true;
+            if (enabled !== object.conditionActive) {
+                object.conditionActive = enabled;
+                changed = true;
+            }
+        }
+        if (changed) this.applyEditorGobjVisibility();
+    }
+
     private applyEditorGobjVisibility(): void {
         for (const object of this.baseObjects)
             if (object instanceof GobjPreviewRenderer)
-                object.visible = this.editorObjectPreviewsVisible && !this.editorHiddenGobjs.has(object.gobj.editorIndex)
+                object.visible = object.conditionActive && this.editorObjectPreviewsVisible && !this.editorHiddenGobjs.has(object.gobj.editorIndex)
                     && ((this.editorHelpersVisible && !this.editorPlaytestActive) || (object.gobj.presenceFlags & 1) !== 0);
     }
 
@@ -1222,7 +1260,10 @@ class MarioKartWiiRenderer {
         return `${archivePath.toLowerCase()}|${kind}|${name}`;
     }
 
-    /** Every SRT0/PAT0/CLR0/CHR0/VIS0/SCN0 in a loaded archive, with its length and enabled state. */
+    public registerCoursePlayback(path: string, rres: BRRES.RRES): void {
+        this.editorPlayback.set(path, new ArchivePlayback(this.animationController, rres, this.editorPlayback.get(path)));
+    }
+
     public listEditorAnimations(archivePath: string): EditorAnimationInfo[] {
         const rres = this.modelCache.rresCache.get(archivePath);
         if (rres === undefined)
@@ -1244,9 +1285,9 @@ class MarioKartWiiRenderer {
         push('clr0', rres.clr0, true);
         push('chr0', rres.chr0, true);
         push('vis0', rres.vis0, true);
-        // noclip's BRRES renderer has no SCN0 (scene light/camera animation) playback, so these are
-        // listed for reference only and cannot be toggled.
-        push('scn0', rres.scn0, false);
+        const playback = this.editorPlayback.get(archivePath);
+        if (playback)
+            out.push(...playback.list());
         return out;
     }
 
@@ -1256,6 +1297,11 @@ class MarioKartWiiRenderer {
      * still-enabled animations bound to it.
      */
     public setEditorAnimationEnabled(archivePath: string, kind: string, name: string, enabled: boolean): boolean {
+        if (kind === 'shp0' || kind === 'scn0') {
+            if (!this.editorPlayback.get(archivePath)?.set(kind, name, enabled))
+                return false;
+            return this.rebuildEditorSceneModelAnimations(archivePath);
+        }
         const key = this.editorAnimationKey(archivePath, kind, name);
         if (enabled)
             this.editorDisabledAnimations.delete(key);
@@ -1264,7 +1310,8 @@ class MarioKartWiiRenderer {
         return this.rebuildEditorSceneModelAnimations(archivePath);
     }
 
-    private bindEditorAnimations(modelInstance: MDL0ModelInstance, rres: BRRES.RRES, archivePath: string): void {
+    public bindEditorAnimations(modelInstance: MDL0ModelInstance, rres: BRRES.RRES, archivePath: string): void {
+        this.editorPlayback.get(archivePath)?.bindShapes(modelInstance);
         const isEnabled = (kind: string, name: string) => !this.editorDisabledAnimations.has(this.editorAnimationKey(archivePath, kind, name));
         for (const chr0 of rres.chr0)
             if (isEnabled('chr0', chr0.name))
@@ -1303,6 +1350,7 @@ class MarioKartWiiRenderer {
             next.setTexturesEnabled(this.editorTexturesEnabled);
             for (const materialInstance of next.materialInstances)
                 materialInstance.setMaterialHacks({ disableLighting: !this.editorLightingEnabled });
+            previous.releaseMorphBuffers(this.renderHelper.device);
             object.modelInstance = next;
             rebuilt = true;
         }
@@ -2048,6 +2096,15 @@ class MarioKartWiiRenderer {
             return distanceSq <= radius * radius ? distanceSq : null;
         };
 
+        // tangents can lie directly on the selected point's translation axis
+        for (const point of this.editorOverlayData.points) {
+            if (!point.id.startsWith('spline-'))
+                continue;
+            const projected = this.projectEditorOverlayPoint(point.position);
+            if (projected && withinSq(projected, 7) !== null)
+                return { kind: 'point', id: point.id };
+        }
+
         // The transform gizmo wins over anything under it.
         let best: { result: EditorOverlayPick; score: number } | null = null;
         if ((this.editorOverlayData.tool === 'translate' || this.editorOverlayData.tool === 'scale') && this.editorOverlayData.centerHandle !== null) {
@@ -2139,6 +2196,8 @@ class MarioKartWiiRenderer {
         const ids: string[] = [];
         for (let i = 0; i < this.editorOverlayData.points.length; i++) {
             const point = this.editorOverlayData.points[i];
+            if (point.id.startsWith('spline-'))
+                continue;
             const projected = this.projectEditorOverlayPoint(point.position);
             if (projected === null)
                 continue;
@@ -2197,6 +2256,53 @@ class MarioKartWiiRenderer {
         return [renderHacksPanel];
     }
 
+    private drawPlaytestItems(device: GfxDevice, viewerInput: Viewer.ViewerRenderInput) {
+        const state = this.itemState;
+        if (!state || this.raceFrame === null) return;
+        const frame = this.raceFrame;
+        const draw = (slot: number, name: string, x: number, y: number, z: number, yaw: number, scale = 1) => {
+            const key = name + '/' + slot;
+            if (!this.itemModels.has(key)) {
+                const buffer = this.commonCache.findFileData('./' + name + '.brres');
+                this.itemModels.set(key, null);
+                if (!buffer) return;
+                try {
+                    const rres = this.modelCache.ensureRRES(device, this, 'playtest/' + name + '.brres', buffer);
+                    const models = rres.mdl0.map(m => {
+                        const model = assertExists(this.modelCache.modelsByRRES.get(rres)?.get(m.name));
+                        const instance = new MDL0ModelInstance(this.textureHolder, model, m.name);
+                        instance.bindRRESAnimations(this.animationController, rres, null);
+                        return instance;
+                    });
+                    this.itemModels.set(key, models);
+                } catch (error) {
+                    console.warn('Unable to load Play item', name, error);
+                }
+            }
+            for (const model of this.itemModels.get(key) ?? []) {
+                if (this.eggLightManager) model.bindLightSetting(this.eggLightManager.lightSetting);
+                computeModelMatrixSRT(model.modelMatrix, scale, scale, scale, 0, yaw, 0, x, y, z);
+                mat4.mul(model.modelMatrix, posMtx, model.modelMatrix);
+                model.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
+            }
+        };
+        const names: Record<number, string> = { 0: 'koura_green', 1: 'koura_red', 2: 'banana', 4: 'kinoko', 6: 'bomb' };
+        state.hazards?.forEach((hazard, i) => {
+            const name = hazard.exploding ? 'bombCore' : names[hazard.id];
+            if (!name) return;
+            const { x, y, z } = hazard.position;
+            const yaw = hazard.id <= 1 ? frame * 0.3 : Math.atan2(hazard.velocity.x, hazard.velocity.z);
+            draw(i, name, x, y, z, yaw, hazard.exploding ? 3 : 1);
+        });
+        const active = state.item?.activeId;
+        if (active === 9 || active === 14) {
+            const up = state.gravityUp ?? { x: 0, y: 1, z: 0 };
+            const { x, y, z } = state.position;
+            const height = 300 + 15 * Math.sin(frame * 0.1);
+            draw(16, active === 14 ? 'kumo' : 'star', x + up.x * height, y + up.y * height, z + up.z * height, frame * 0.08);
+        }
+    }
+
     protected prepareToRender(device: GfxDevice, viewerInput: Viewer.ViewerRenderInput): void {
         // Editor: one tick per rendered frame, so the surface picker knows which instances are on screen.
         editorFrameClock.frame++;
@@ -2218,9 +2324,11 @@ class MarioKartWiiRenderer {
 
         if (this.eggDOF !== null)
             this.eggDOF.updateScroll(this.animationController.getTimeInFrames() * 2.0);
-        if (this.eggLightManager !== null) {
-            for (let i = 0; i < this.baseObjects.length; i++)
-                this.baseObjects[i].bindLightSetting(this.eggLightManager.lightSetting);
+        for (const object of this.baseObjects) {
+            const lighting = object instanceof CourseBGRenderer ? this.editorPlayback.get(object.archivePath)?.updateLights() : null;
+            const setting = lighting ?? this.eggLightManager?.lightSetting;
+            if (setting)
+                object.bindLightSetting(setting);
         }
         this.applyFogSettings();
 
@@ -2231,6 +2339,7 @@ class MarioKartWiiRenderer {
         this.renderHelper.renderInstManager.setCurrentList(this.renderInstListMain);
         if (this.editorViewMode !== 'dev') {
             this.sampleMotion(sceneTimeMs, this.raceFrame);
+            this.drawPlaytestItems(device, viewerInput);
             this.objectEffects.begin(this.animationController.getTimeInFrames(), this.raceFrame, viewerInput.camera.worldMatrix);
             for (const object of this.baseObjects) {
                 object.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
@@ -3490,7 +3599,6 @@ const posMtx = mat4.fromScaling(mat4.create(), [scaleFactor, scaleFactor, scaleF
 const previewDummyDriverAssetPath = './Preview/fk_lb_driver_model.brres';
 const previewDummyKartAssetPath = './Preview/fk_lb_kart_model.brres';
 
-const FIdx2Rad = MathConstants.TAU / 0xFF;
 function computeGobjModelMatrix(dst: mat4, gobj: GOBJ): void {
     computeModelMatrixSRT(dst, gobj.scaleX, gobj.scaleY, gobj.scaleZ, gobj.rotationX, gobj.rotationY, gobj.rotationZ, gobj.translationX, gobj.translationY, gobj.translationZ);
     mat4.mul(dst, posMtx, dst);
@@ -3631,6 +3739,7 @@ class EditorImportedModelRenderer implements BaseObject {
 }
 
 abstract class GobjPreviewRenderer implements BaseObject {
+    public conditionActive = true;
     public readonly particleStates: (string | undefined)[] = [];
     public visible = true;
     public modelMatrix = mat4.create();
@@ -3683,10 +3792,21 @@ abstract class GobjPreviewRenderer implements BaseObject {
     }
 
     public destroy(device: GfxDevice): void {
+        for (const modelInstance of this.getModelInstances())
+            modelInstance.releaseMorphBuffers(device);
     }
 }
 
+const movingScenery = new Set([0x13c, 0x16f, 0x170, 0x1f7, 0x1f8, 0x1f9, 0x1fb, 0x1fc, 0x1fe, 0x1ff, 0x208, 0x209]);
+
 class SimpleObjectRenderer extends GobjPreviewRenderer {
+    private livePose: PlaytestObjectPose | null = null;
+
+    public updateLivePose(read: PlaytestRuntime['readObjectPose']): void {
+        if (movingScenery.has(this.gobj.objectId))
+            this.livePose = read?.(this.gobj.editorIndex, this.gobj.objectId) ?? null;
+    }
+
     constructor(public modelInstance: MDL0ModelInstance, gobj: GOBJ) {
         super(gobj);
     }
@@ -3696,9 +3816,15 @@ class SimpleObjectRenderer extends GobjPreviewRenderer {
     }
 
     public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible)
+        if (!this.visible || this.livePose?.state)
             return;
-        mat4.copy(this.modelInstance.modelMatrix, this.modelMatrix);
+        if (this.livePose) {
+            const { pos, basis, scale } = this.livePose;
+            poseMatrix(this.modelInstance.modelMatrix, pos, basis, scale);
+            mat4.mul(this.modelInstance.modelMatrix, posMtx, this.modelInstance.modelMatrix);
+        } else {
+            mat4.copy(this.modelInstance.modelMatrix, this.modelMatrix);
+        }
         this.modelInstance.prepareToRender(device, renderInstManager, viewerInput);
     }
 }
@@ -3728,9 +3854,15 @@ class MultiObjectRenderer extends GobjPreviewRenderer {
  */
 abstract class GameMotionRenderer<T extends MotionController> extends GobjPreviewRenderer {
     protected livePose: PlaytestObjectPose | null = null;
+    private readPose?: PlaytestRuntime['readObjectPose'];
 
     public updateLivePose(read: PlaytestRuntime['readObjectPose']): void {
+        this.readPose = read;
         this.livePose = read?.(this.gobj.editorIndex, this.gobj.objectId) ?? null;
+    }
+
+    protected partPose(index: number): PlaytestObjectPose | null {
+        return this.readPose?.(this.gobj.editorIndex, this.gobj.objectId, index) ?? null;
     }
 
     public firstDrawn: MDL0ModelInstance | null = null;
@@ -3754,8 +3886,14 @@ abstract class GameMotionRenderer<T extends MotionController> extends GobjPrevie
         this.frame = 0;
     }
 
+    private readonly readCrate = (part?: number): PlaytestObjectPose | null =>
+        this.readPose?.(this.gobj.editorIndex, this.gobj.objectId, part) ?? null;
+
     public stepMotion(kart?: MotionKart): void {
-        this.controller?.step(kart);
+        if (kart && this.readPose && (this.controller instanceof WoodboxController || this.controller instanceof ItemboxWController))
+            this.controller.step(kart, this.readCrate);
+        else
+            this.controller?.step(kart);
         this.frame++;
     }
 
@@ -3795,7 +3933,7 @@ abstract class GameMotionRenderer<T extends MotionController> extends GobjPrevie
     }
 }
 
-/** Binds one CHR0 clip at a given frame, switching clips only when the name changes. */
+// keep the named joint, shape, visibility and material tracks on one clock.
 class ClipPlayer {
     private readonly controller = new AnimationController(60);
     private boundName: string | null = null;
@@ -3805,11 +3943,8 @@ class ClipPlayer {
 
     public play(name: string | null, frame: number): void {
         if (name !== null && name !== this.boundName) {
-            const chr0 = getRresChr0(this.rres, name);
-            if (chr0 !== null)
-                this.instance.bindCHR0(this.controller, chr0);
+            this.instance.bindRRESAnimations(this.controller, this.rres, name);
             if (name === 'bombCore') {
-                this.instance.bindSRT0(this.controller, getRresSrt0(this.rres, name));
                 this.instance.bindCLR0(this.controller, this.rres.clr0.find(c => c.name === 'bombCoreRed') ?? null);
             }
             this.boundName = name;
@@ -3916,8 +4051,9 @@ class CoconutMallCarRenderer extends GameMotionRenderer<CarAController> {
 
     protected drawController(car: CarAController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
         this.wheelController.setTimeInFrames(car.wheelFrame);
+        const { pos, basis } = this.livePose ?? car;
         for (const instance of this.modelInstances)
-            this.drawPose(instance, car.pos, car.basis, device, renderInstManager, viewerInput);
+            this.drawPose(instance, pos, basis, device, renderInstManager, viewerInput, this.livePose?.scale);
     }
 }
 
@@ -3936,12 +4072,15 @@ class RouteCritterRenderer<T extends RoutedPose & { step(): void; anim?: AnimSta
     protected drawController(critter: T, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
         if (this.livePose && (critter instanceof CataquackController || critter instanceof KuriboController)) {
             const { pos, basis, scale, state, frame } = this.livePose;
+            if (critter instanceof KuriboController && frame < 0)
+                return;
             const clip = critter instanceof KuriboController ? (state ? 'walk_r' : 'walk_l') : (state ? 'throw' : 'walk');
             this.clips[0].play(clip, frame);
             this.drawPose(this.modelInstances[0], pos, basis, device, renderInstManager, viewerInput, scale);
             return;
         }
-        if (!critter.visible)
+        const pose = critter instanceof RollingChompController ? this.partPose(0) : this.livePose;
+        if (pose && critter instanceof WoodboxController ? pose.state !== 0 : !critter.visible)
             return;
         if (critter instanceof PenguinController)
             this.particleStates[0] = critter.anim.name === 'slider' ? undefined : 'off';
@@ -3952,7 +4091,9 @@ class RouteCritterRenderer<T extends RoutedPose & { step(): void; anim?: AnimSta
         for (let i = 0; i < this.modelInstances.length; i++) {
             if (critter.anim !== undefined)
                 this.clips[i].play(critter.anim.name, critter.anim.frame);
-            this.drawPose(this.modelInstances[i], critter.pos, critter.basis, device, renderInstManager, viewerInput, critter.scale);
+            const { pos, basis, scale } = pose ?? critter;
+            this.drawPose(this.modelInstances[i], pos, critter instanceof MoleController ? critter.basis : basis, device, renderInstManager, viewerInput,
+                critter instanceof SunController ? critter.scale : scale);
         }
     }
 }
@@ -4027,9 +4168,16 @@ class RouteGroupRenderer extends GameMotionRenderer<MovingGroup> {
     }
 
     protected drawController(group: MovingGroup, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const anchored = group instanceof ChompController;
+        const hopping = group instanceof HoppingChompController;
+        const head = anchored ? this.livePose : hopping ? this.partPose(0) : null;
+        const offset = head ? routeVec.sub(head.pos, group.parts[0].pos) : null;
         for (let i = 0; i < group.parts.length; i++) {
             const part = group.parts[i];
-            if (!part.visible) {
+            const pose = anchored || hopping ? (i === 0 ? head : null) :
+                group instanceof RollingController ? (i === 0 ? this.livePose : null) : this.partPose(i);
+            this.particleStates[i] = undefined;
+            if (pose ? pose.state !== 0 : !part.visible) {
                 this.particleStates[i] = 'hidden';
                 continue;
             }
@@ -4041,7 +4189,12 @@ class RouteGroupRenderer extends GameMotionRenderer<MovingGroup> {
                 this.particleStates[i] = i !== 0 ? 'off' : part.anim?.name === 'head_wait2' ? 'rk_hanaPun' : 'rk_hanaBlow';
             if (part.anim)
                 this.clips[i].play(part.anim.name, part.anim.frame);
-            this.drawPose(this.modelInstances[i], part.pos, part.basis, device, renderInstManager, viewerInput, part.scale);
+            let pos = pose?.pos ?? part.pos;
+            if (offset && anchored && i >= 2)
+                pos = routeVec.add(pos, routeVec.scale(offset, (group.parts.length - i) / (group.parts.length - 2)));
+            if (offset && hopping && i > 0 && i < group.boxStart)
+                pos = routeVec.add(pos, offset);
+            this.drawPose(this.modelInstances[i], pos, pose?.basis ?? part.basis, device, renderInstManager, viewerInput, pose?.scale ?? part.scale);
         }
     }
 }
@@ -4096,11 +4249,14 @@ class RouteCruiserRenderer extends GameMotionRenderer<FloatingController | Heyho
 
     protected drawController(ship: FloatingController | HeyhoShipController | Ship64Controller, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
         const placed = ship instanceof FloatingController && !ship.turns;
+        const pos = this.livePose?.pos ?? ship.pos;
+        // the launcher updates its position only. the ship animates aim and recoil.
+        const basis = ship instanceof HeyhoShipController ? ship.basis : this.livePose?.basis ?? ship.basis;
         for (const instance of this.modelInstances) {
             if (placed)
-                this.drawPlaced(instance, ship.pos, this.gobj.rotationY, device, renderInstManager, viewerInput);
+                this.drawPlaced(instance, pos, this.gobj.rotationY, device, renderInstManager, viewerInput);
             else
-                this.drawPose(instance, ship.pos, ship.basis, device, renderInstManager, viewerInput);
+                this.drawPose(instance, pos, basis, device, renderInstManager, viewerInput, this.livePose?.scale);
         }
     }
 }
@@ -4150,7 +4306,11 @@ class ThwompRenderer extends GameMotionRenderer<ThwompController> {
             const body = bodies[i];
             this.particleStates[i] = body.stomping === 'grounded' ? 'rk_dossun' : 'off';
             this.patControllers[i].setTimeInFrames(body.patFrame ?? 0);
-            this.drawPlaced(this.modelInstances[i], body.pos, body.yaw, device, renderInstManager, viewerInput);
+            const pose = this.partPose(i);
+            if (pose)
+                this.drawPose(this.modelInstances[i], pose.pos, pose.basis, device, renderInstManager, viewerInput, pose.scale);
+            else
+                this.drawPlaced(this.modelInstances[i], body.pos, body.yaw, device, renderInstManager, viewerInput);
         }
     }
 }
@@ -4184,13 +4344,91 @@ class ConveyorItemboxRenderer extends GameMotionRenderer<ItemboxWController> {
     protected drawController(conveyor: ItemboxWController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
         for (let i = 0; i < conveyor.boxes.length && i < this.modelInstances.length; i++) {
             const box = conveyor.boxes[i];
-            if (box.active)
+            const pose = this.kind === 'woodbox' ? this.partPose(i) : null;
+            if (pose && !pose.state)
+                this.drawPose(this.modelInstances[i], pose.pos, pose.basis, device, renderInstManager, viewerInput, pose.scale);
+            else if (!pose && box.active)
                 this.drawPlaced(this.modelInstances[i], box.pos, this.gobj.rotationY, device, renderInstManager, viewerInput, this.kind === 'itembox' ? ITEMBOX_SCALE : undefined);
         }
     }
 }
 
-/** Toad's Factory press line (w_itemboxline): blocks ride in, the stomper turns them into item boxes. */
+class PressRenderer extends GameMotionRenderer<PressController> {
+    private readonly clip = new AnimationController(60);
+    private readonly duration: number;
+
+    constructor(gobj: GOBJ, model: MDL0ModelInstance, rres: BRRES.RRES, private readonly floor: FloorProbe | null) {
+        super(gobj, [model]);
+        const chr = getRresChr0(rres, 'Press');
+        this.duration = chr?.duration ?? 31;
+        if (chr)
+            model.bindCHR0(this.clip, chr);
+    }
+
+    protected createController(): PressController {
+        return new PressController(gobjPosition(this.gobj), gobjSettings(this.gobj), this.floor, this.duration);
+    }
+
+    protected drawController(press: PressController, frame: number, device: GfxDevice, manager: GfxRenderInstManager, input: Viewer.ViewerRenderInput): void {
+        const pose = this.livePose;
+        if (pose?.state)
+            return;
+        this.clip.setTimeInFrames(pose?.frame ?? press.animation);
+        this.drawPose(this.modelInstances[0], pose?.pos ?? press.pos, pose?.basis ?? gobjBasis(this.gobj), device, manager, input, pose?.scale);
+    }
+}
+
+class RotorRenderer extends GameMotionRenderer<RotorController> {
+    protected createController(): RotorController {
+        return new RotorController(this.gobj.objectId === 0x1a1, gobjPosition(this.gobj), gobjBasis(this.gobj), gobjSettings(this.gobj));
+    }
+
+    protected drawController(rotor: RotorController, frame: number, device: GfxDevice, manager: GfxRenderInstManager, input: Viewer.ViewerRenderInput): void {
+        const firstBall = rotor.ring ? 0 : 1;
+        if (firstBall)
+            this.drawPlaced(this.modelInstances[0], gobjPosition(this.gobj), this.gobj.rotationY, device, manager, input);
+        const m = input.camera.worldMatrix;
+        const facing: RouteBasis = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
+        for (let i = firstBall; i < this.modelInstances.length; i++) {
+            const part = i - firstBall;
+            const pose = this.partPose(part);
+            if (pose?.state || (!pose && this.livePose))
+                continue;
+            this.drawPose(this.modelInstances[i], pose?.pos ?? rotor.position(part), facing, device, manager, input, pose?.scale);
+        }
+    }
+}
+
+class FireSnakeRenderer extends GameMotionRenderer<FireSnakeController> {
+    constructor(gobj: GOBJ, models: MDL0ModelInstance[], private readonly floor: FloorProbe | null,
+        private readonly sun?: () => SunController) {
+        super(gobj, models);
+    }
+
+    protected createController(random: MotionRandom): FireSnakeController {
+        return new FireSnakeController(this.gobj.objectId === 0x1a8, gobjPosition(this.gobj), gobjBasis(this.gobj),
+            gobjSettings(this.gobj), this.floor, random.copy(), this.sun?.());
+    }
+
+    protected drawController(snake: FireSnakeController, frame: number, device: GfxDevice, manager: GfxRenderInstManager, input: Viewer.ViewerRenderInput): void {
+        const head = this.livePose;
+        if (head ? head.state !== 0 : !snake.visible)
+            return;
+        const { pos, basis } = head ?? snake;
+        this.drawPose(this.modelInstances[0], pos, basis, device, manager, input, head?.scale);
+        if (this.modelInstances[3])
+            this.drawPose(this.modelInstances[3], pos, basis, device, manager, input, head?.scale);
+        for (let i = 0; i < 2; i++) {
+            const pose = this.partPose(i);
+            const kid = head ? pose : snake.child(i);
+            if (!kid || pose?.state)
+                continue;
+            const s = this.gobj.scaleY * (0.75 - i * 0.25);
+            this.drawPose(this.modelInstances[1 + i], kid.pos, kid.basis, device, manager, input, pose?.scale ?? [s, s, s]);
+        }
+    }
+}
+
 class PressLineRenderer extends GameMotionRenderer<ItemboxLineController> {
     private readonly pressController = new AnimationController(60);
     private readonly pressFrames: number;
@@ -4224,8 +4462,14 @@ class PressLineRenderer extends GameMotionRenderer<ItemboxLineController> {
             else if (box.state === 1 && i < this.itemInstances.length)
                 this.drawPlaced(this.itemInstances[i], box.pos, yaw, device, renderInstManager, viewerInput, ITEMBOX_SCALE);
         }
-        this.pressController.setTimeInFrames(line.pressFrame);
-        this.drawPlaced(this.pressInstance, line.pressPos, yaw, device, renderInstManager, viewerInput);
+        const press = this.partPose(0);
+        if (press?.state)
+            return;
+        this.pressController.setTimeInFrames(press?.frame ?? line.pressFrame);
+        if (press)
+            this.drawPose(this.pressInstance, press.pos, press.basis, device, renderInstManager, viewerInput, press.scale);
+        else
+            this.drawPlaced(this.pressInstance, line.pressPos, yaw, device, renderInstManager, viewerInput);
     }
 }
 
@@ -4327,8 +4571,9 @@ const kartModelAttachmentNames = new Map<string, string[]>([
 
 class Aurora extends SimpleObjectRenderer {
     private nodeIndices: number[] = [];
+    private raceTime?: number;
 
-    constructor(modelInstance: MDL0ModelInstance, gobj: GOBJ) {
+    constructor(modelInstance: MDL0ModelInstance, gobj: GOBJ, private readonly clock: AnimationController) {
         super(modelInstance, gobj);
 
         // Nintendo is really cool lol
@@ -4338,29 +4583,26 @@ class Aurora extends SimpleObjectRenderer {
         }
     }
 
+    public override updateLivePose(read: PlaytestRuntime['readObjectPose']): void {
+        this.raceTime = read?.(this.gobj.editorIndex, this.gobj.objectId)?.frame;
+    }
+
     public override prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
         if (!this.visible)
             return;
 
-        // Update joints.
-        // TODO(jstpierre): Do in a less ugly way lol
-
-        const timeInFrames = (viewerInput.time / 1000) * 60;
+        const timeInFrames = this.raceTime ?? this.clock.getTimeInFrames();
         const jointDist = 416.66000366;
-        const freq = 40.74366379;
 
         for (let i = 0; i < this.nodeIndices.length; i++) {
             const nodeIndex = this.nodeIndices[i];
+            if (nodeIndex < 0)
+                continue;
             const node = this.modelInstance.mdl0Model.mdl0.nodes[nodeIndex];
             const dst = node.modelMatrix;
 
-            const thetaA = (((timeInFrames / 60) - 30) / 60);
-            const theta = Math.min(1.0 + (thetaA * thetaA), 4);
-            const waveFade = (MathConstants.TAU * jointDist * i) / 15000;
-            const wave2 = Math.sin(FIdx2Rad * (freq * ((waveFade * theta) + ((Math.PI * timeInFrames) / 50.0))));
-
             dst[12] = (i + 2) * jointDist;
-            dst[13] = waveFade * wave2 * 80;
+            dst[13] = auroraHeight(jointDist * i, timeInFrames);
             dst[14] = 0;
         }
 
@@ -4375,14 +4617,19 @@ async function loadSZS(buffer: ArrayBufferSlice): Promise<U8.U8Archive> {
 class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
     constructor(public id: string, public name: string) {}
 
-    private static createModelInstanceFromRRES(renderer: MarioKartWiiRenderer, rres: BRRES.RRES, objectName: string): MDL0ModelInstance {
+    private static createModelInstanceFromRRES(renderer: MarioKartWiiRenderer, rres: BRRES.RRES, objectName: string, coursePath?: string): MDL0ModelInstance {
         const modelCache = renderer.modelCache;
         // Look the model up in *this* archive first: a placed model of the same name loaded later
         // must not take over every object preview that uses the name.
         const mdl0Model = assertExists(modelCache.modelsByRRES.get(rres)?.get(objectName) ?? modelCache.modelCache.get(objectName));
         const mdl0Instance = new MDL0ModelInstance(renderer.textureHolder, mdl0Model, objectName);
         mdl0Instance.setSortKeyLayer(GfxRendererLayer.OPAQUE + 1);
-        mdl0Instance.bindRRESAnimations(renderer.animationController, rres, null);
+        if (coursePath) {
+            renderer.registerCoursePlayback(coursePath, rres);
+            renderer.bindEditorAnimations(mdl0Instance, rres, coursePath);
+        } else {
+            mdl0Instance.bindRRESAnimations(renderer.animationController, rres, null);
+        }
         return mdl0Instance;
     }
 
@@ -4901,8 +5148,13 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
                     new MoleController(rail, gobjSettings(g), gobjPosition(g), gobjBasis({ ...g, rotationY: rail ? 0 : g.rotationY, rotationZ: 0 }), obj.collisionRadius * g.scaleX)));
         } else if (objName === `pakkun_f`) {
             spawnSimpleObject(`pakkun_f`);
-        } else if (objName === `WLfirebarGC`) {
-            spawnSimpleObject(`WLfirebarGC`);
+        } else if (objName === 'WLfirebarGC' || objName === 'WLfireringGC' || objName === 'koopaFirebar') {
+            const ring = objName === 'WLfireringGC';
+            const models = ring ? [] : [createModelInstance(objName)];
+            const count = fireballCount(ring, gobjSettings(gobj));
+            for (let i = 0; i < count; i++)
+                models.push(createModelInstance('WLfirebarGC', 'fireBPlane'));
+            renderer.baseObjects.push(new RotorRenderer(gobj, models));
         } else if (objName === `wanwan`) {
             const floor = renderer.routeFloor(arc);
             spawnGroup('wanwan', (g, random) => new ChompController(gobjSettings(g), gobjPosition(g), gobjBasis(g), random, floor));
@@ -4942,21 +5194,21 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
                 spawnSimpleObject(`sanbo`);
             }
         } else if (objName === `Press`) {
-            spawnSimpleObject(`Press`);
-        } else if (objName === `WLfireringGC`) {
-            spawnSimpleObject(`WLfirebarGC`);
+            renderer.baseObjects.push(new PressRenderer(gobj, createModelInstance('Press'), getRRES('Press'), renderer.routeFloor(arc)));
         } else if (objName === `pakkun_dokan`) {
             spawnSimpleObject(`pakkun_dokan`);
         //} else if (objName === `begoman_spike`) {
         //    spawnSimpleObject(`begoman_spike`);
-        } else if (objName === `FireSnake`) {
-            spawnSimpleObject(`FireSnake`);
-        } else if (objName === `koopaFirebar`) {
-            spawnSimpleObject(`koopaFirebar`);
+        } else if (objName === 'FireSnake' || objName === 'FireSnake_v') {
+            const models = Array.from({ length: 3 }, () => createModelInstance('FireSnake'));
+            if (hasModel(getRRES('FireSnake'), 'FireSnake_eye'))
+                models.push(createModelInstance('FireSnake', 'FireSnake_eye'));
+            const sun = objName === 'FireSnake' && allGobjs.find(g => g.objectId === 0x72);
+            const rail = sun && railFromRoute(routes[sun.routeId]);
+            const launcher = sun && rail ? () => new SunController(rail, gobjSettings(sun), gobjPosition(sun), gobjBasis(sun)) : undefined;
+            renderer.baseObjects.push(new FireSnakeRenderer(gobj, models, renderer.routeFloor(arc), launcher));
         } else if (objName === `Epropeller`) {
             spawnSimpleObject(`Epropeller`);
-        } else if (objName === `FireSnake_v`) {
-            spawnSimpleObject(`FireSnake`);
         } else if (objName === `puchi_pakkun`) {
             spawnSimpleObject(`puchi_pakkun`);
         } else if (objName === 'kinoko_ud' || objName === 'kinoko_bend') {
@@ -4996,7 +5248,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `DKturibashiGCc`) {
             spawnSimpleObject(`DKturibashiGC`);
         } else if (objName === `aurora`) {
-            const aurora = new Aurora(createModelInstance(`aurora`), gobj);
+            const aurora = new Aurora(createModelInstance(`aurora`), gobj, renderer.animationController);
             renderer.baseObjects.push(aurora);
         } else if (objName === `venice_saku`) {
             spawnSimpleObject(`venice_saku`);
@@ -5153,7 +5405,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         build.report('scene-course', 'Building the track model', 0.14);
         await build.yieldNow();
         const courseRRES = modelCache.ensureRRES(device, renderer, `./course_model.brres`, arc.findFileData(`./course_model.brres`));
-        const courseInstance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, courseRRES, 'course'), './course_model.brres');
+        const courseInstance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, courseRRES, 'course', './course_model.brres'), './course_model.brres');
         courseInstance.modelInstance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
         renderer.baseObjects.push(courseInstance);
         mat4.copy(courseInstance.modelMatrix, posMtx);
@@ -5161,7 +5413,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         build.report('scene-sky', 'Building the sky', 0.3);
         await build.yieldNow();
         const skyboxRRES = modelCache.ensureRRES(device, renderer, `./vrcorn_model.brres`, arc.findFileData(`./vrcorn_model.brres`));
-        const skyboxInstance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, skyboxRRES, 'vrcorn'), './vrcorn_model.brres');
+        const skyboxInstance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, skyboxRRES, 'vrcorn', './vrcorn_model.brres'), './vrcorn_model.brres');
         skyboxInstance.modelInstance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
         renderer.baseObjects.push(skyboxInstance);
         mat4.copy(skyboxInstance.modelMatrix, posMtx);

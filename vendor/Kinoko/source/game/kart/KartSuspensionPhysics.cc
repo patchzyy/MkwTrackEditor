@@ -9,7 +9,12 @@
 
 #include <egg/math/Math.hh>
 
+#include "game/system/RetroRewind.hh"
+
+#include <algorithm>
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 /// @addr{0x8059940C}
 WheelPhysics::WheelPhysics(u16 wheelIdx, u16 bspWheelIdx)
@@ -164,7 +169,7 @@ void KartSuspensionPhysics::setInitialState() {
     m_tirePhysics->setWheelEdgePos(m_tirePhysics->pos() +
             (m_tirePhysics->effectiveRadius() * move()->totalScale() * unitRotated));
     m_tirePhysics->hitboxGroup()->hitbox(0).setWorldPos(m_tirePhysics->pos());
-    m_tirePhysics->hitboxGroup()->hitbox(0).setLastPos(pos() + 100 * EGG::Vector3f::ey);
+    m_tirePhysics->hitboxGroup()->hitbox(0).setLastPos(pos() + 100 * RR::Up());
     m_topmostPos = rotatedRelPos;
 }
 
@@ -222,22 +227,22 @@ void KartSuspensionPhysics::calcSuspension(const EGG::Vector3f &forward,
     EGG::Vector3f fRot = m_bottomDir * springDamp;
 
     if (isInRespawn()) {
-        fRot.y = std::max(-1.0f, std::min(1.0f, fRot.y));
+        RR::SetHeight(fRot, std::clamp(RR::Height(fRot), -1.0f, 1.0f));
     }
 
     EGG::Vector3f fLinear = fRot;
     EGG::Vector3f rotProj = fRot;
-    rotProj.y = 0.0f;
+    RR::SetHeight(rotProj, 0.0f);
 
     rotProj = rotProj.proj(collisionData.floorNrm);
-    fLinear.y += rotProj.y;
-    fLinear.y = std::min(fLinear.y, param()->stats().maxNormalAcceleration);
+    f32 lift = std::min(RR::Height(fLinear) + RR::Height(rotProj), param()->stats().maxNormalAcceleration);
 
     auto &status = KartObjectProxy::status();
 
-    if (dynamics()->extVel().y > 5.0f || status.onBit(eStatus::JumpPadDisableYsusForce)) {
-        fLinear.y = 0.0f;
+    if (RR::Height(dynamics()->extVel()) > 5.0f || status.onBit(eStatus::JumpPadDisableYsusForce)) {
+        lift = 0.0f;
     }
+    RR::SetHeight(fLinear, lift);
 
     dynamics()->applySuspensionWrench(m_topmostPos, fLinear, fRot,
             status.onBit(eStatus::WheelieRot));

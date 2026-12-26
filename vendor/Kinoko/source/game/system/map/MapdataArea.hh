@@ -64,6 +64,22 @@ public:
         return m_index;
     }
 
+    [[nodiscard]] const SData &raw() const {
+        return *m_rawData;
+    }
+
+    [[nodiscard]] const EGG::Vector3f &position() const {
+        return m_position;
+    }
+
+    [[nodiscard]] const EGG::Vector3f &rotation() const {
+        return m_rotation;
+    }
+
+    [[nodiscard]] const EGG::Vector3f &scale() const {
+        return m_scale;
+    }
+
 protected:
     const SData *m_rawData;
     Type m_type;

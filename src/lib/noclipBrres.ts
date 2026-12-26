@@ -98,6 +98,7 @@ export interface NoclipBrresSummary {
     clr0: string[];
     chr0: string[];
     vis0: string[];
+    shp0: string[];
     scn0: string[];
   };
   /**
@@ -136,7 +137,7 @@ export async function parseNoclipBrresSummary(
     return {
       models: [],
       textures: [],
-      animations: { srt0: [], pat0: [], clr0: [], chr0: [], vis0: [], scn0: [] },
+      animations: { srt0: [], pat0: [], clr0: [], chr0: [], vis0: [], shp0: [], scn0: [] },
       error: error instanceof Error && error.message ? error.message : 'the file is not a readable model archive',
     };
   }
@@ -164,6 +165,7 @@ export async function parseNoclipBrresSummary(
       clr0: rres.clr0.map((animation: any) => animation.name),
       chr0: rres.chr0.map((animation: any) => animation.name),
       vis0: rres.vis0.map((animation: any) => animation.name),
+      shp0: (rres.shp0 ?? []).map((animation: any) => animation.name),
       scn0: rres.scn0.map((animation: any) => animation.name),
     },
   };

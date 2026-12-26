@@ -6,7 +6,7 @@ import type { GxArchiveMaterials, GxMaterialRef, GxTextureSummary } from '../../
 import { materialRefKey } from '../material/materialOutlinerModel';
 import { materialLabel, textureOptions, uniqueAssetLabel } from '../assetLabels';
 
-export type StudioAnimationKind = 'chr0' | 'srt0' | 'pat0' | 'clr0' | 'vis0' | 'scn0';
+export type StudioAnimationKind = 'chr0' | 'srt0' | 'pat0' | 'clr0' | 'vis0' | 'shp0' | 'scn0';
 
 export interface StudioAnimationSummary {
   kind: StudioAnimationKind;
@@ -151,8 +151,10 @@ export function animationKindLabel(kind: StudioAnimationKind): string {
       return 'Colour';
     case 'vis0':
       return 'Visibility';
+    case 'shp0':
+      return 'Shape morph';
     case 'scn0':
-      return 'Scene';
+      return 'Scene lighting';
   }
 }
 
@@ -263,7 +265,7 @@ export function buildStudioTextureList(archives: readonly StudioArchiveSummary[]
   return out;
 }
 
-const TOGGLE_KIND_ORDER: StudioAnimationKind[] = ['srt0', 'pat0', 'clr0', 'vis0', 'scn0'];
+const TOGGLE_KIND_ORDER: StudioAnimationKind[] = ['srt0', 'pat0', 'clr0', 'vis0', 'shp0', 'scn0'];
 
 /** The Animations tab: skeletal clips (one plays at a time) and the rest (each on or off). */
 export function buildStudioAnimationGroups(archives: readonly StudioArchiveSummary[]): StudioAnimationGroups {

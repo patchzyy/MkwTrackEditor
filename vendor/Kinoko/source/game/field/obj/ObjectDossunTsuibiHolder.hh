@@ -14,6 +14,8 @@ public:
     ObjectDossunTsuibiHolder(const System::MapdataGeoObj &params);
     ~ObjectDossunTsuibiHolder() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override;
+
     void init() override;
     void calc() override;
 

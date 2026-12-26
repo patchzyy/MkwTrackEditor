@@ -4,6 +4,10 @@
 
 namespace Kinoko::Field {
 
+const ObjectBase *ObjectDossunTsuibiHolder::editorPart(u32 index) const {
+    return index < m_dossuns.size() ? m_dossuns[index] : nullptr;
+}
+
 /// @addr{0x807614D0}
 ObjectDossunTsuibiHolder::ObjectDossunTsuibiHolder(const System::MapdataGeoObj &params)
     : ObjectCollidable(params), m_stillTimer(static_cast<u32>(params.setting(2))),

@@ -740,13 +740,13 @@ export class Mdl0Editor {
   }
 
   /** Which array entry each display-list vertex of a shape uses, plus its triangle list. */
-  public readShapeGeometry(shape: Mdl0ShapeInfo) {
+  public readShapeGeometry(shape: Mdl0ShapeInfo, attributes: readonly number[] = [GX_ATTR.POS, GX_ATTR.NRM]) {
     const registers = readCpRegisters(this.buffer.subarray(shape.prePrimOffset, shape.prePrimOffset + shape.prePrimSize));
     const vcd = readVertexDescriptor(registers);
     const primitives = readPrimitiveVertices(
       this.buffer.subarray(shape.primOffset, shape.primOffset + shape.primSize),
       vcd,
-      [GX_ATTR.POS, GX_ATTR.NRM],
+      attributes,
     );
     return { vcd, ...primitives };
   }
@@ -909,8 +909,8 @@ export class Mdl0Editor {
     const dic = this.dics.get('byteCode');
     const name = DRAW_LIST_NAMES[list];
     const index = dic?.entries.findIndex((candidate) => candidate.name === name) ?? -1;
-    if (!dic || index < 0) throw new Error(`MDL0: no ${name} bytecode to rewrite.`);
-    const existing = this.readDrawOps(list)!;
+    if (!dic) throw new Error(`MDL0: no ${name} bytecode to rewrite.`);
+    const existing = this.readDrawOps(list);
     const encoded = new Uint8Array(ops.length * 8 + 1);
     const encodedView = new DataView(encoded.buffer);
     ops.forEach((op, i) => {
@@ -922,7 +922,7 @@ export class Mdl0Editor {
     });
     encodedView.setUint8(ops.length * 8, BYTECODE_RET);
 
-    if (ops.length <= existing.length) {
+    if (existing && ops.length <= existing.length) {
       // The original list is at least this long, so it fits; pad with NOPs before the RET.
       const padded = new Uint8Array(existing.length * 8 + 1);
       padded.set(encoded.subarray(0, ops.length * 8), 0);
@@ -933,7 +933,8 @@ export class Mdl0Editor {
       return;
     }
     const offset = this.append(encoded, 0x04);
-    this.writeDic('byteCode', dic.entries.map((entry, i) => (i === index ? { ...entry, offset } : entry)));
+    this.writeDic('byteCode', index < 0 ? [...dic.entries, { name, offset }] :
+      dic.entries.map((entry, i) => (i === index ? { ...entry, offset } : entry)));
   }
 
   // ------------------------------------------------------------------ finishing

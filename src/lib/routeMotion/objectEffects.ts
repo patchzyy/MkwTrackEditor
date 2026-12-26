@@ -37,6 +37,8 @@ const effects: Record<string, EffectSpec> = {
   dc_sandcone: { file: 'dc_sandcone' },
   K_bomb_car: { file: 'K_bomb_car' },
   K_bomb_car1: { file: 'K_bomb_car' },
+  woodbox: { file: 'woodbox' },
+  w_woodbox: { file: 'woodbox', folder: 'woodbox' },
   DKship64: { file: 'DKship64', root: 'DKshipSplash' },
   HeyhoBallGBA: { file: 'HeyhoBallGBA' },
   cruiser: { file: 'cruiser' },
@@ -62,6 +64,9 @@ const effects: Record<string, EffectSpec> = {
 };
 
 export function objectEffect(name: string, setting: number, variant = 0) {
+  if (name === 'itembox' || name === 'f_itembox' || name === 'sin_itembox' ||
+      name === 'w_itembox' || name === 'w_itemboxline' || (name === 'Hwanwan' && (variant & 255)))
+    return { path: './Effect/RKRace', root: 'rk_itemBox', placed: false, ambient: false };
   const spec = effects[name];
   if (!spec || !spec.file) return null;
   // The zero variants use the chimney BRRES alone (806DEBD8, 806DF848).
@@ -136,19 +141,27 @@ function resources(v: DataView, magic: number) {
     const offset = base + v.getUint32(pos);
     const size = v.getUint32(pos + 4);
     // REFT reports image bytes separately from the texture header.
-    result.set(name, slice(v, offset, size + (magic === 0x52454654 ? 32 : 0)));
+    if (magic === 0x52454654) {
+      const paletteSize = v.getUint32(offset + 16);
+      const imageSize = v.getUint32(offset + 8);
+      result.set(name, slice(v, offset, 32 + Math.max(size, imageSize + paletteSize)));
+    } else result.set(name, slice(v, offset, size));
     pos += 8;
   }
   return result;
 }
 
 export function readEffectTextures(v: DataView) {
-  const textures = new Map<string, { width: number; height: number; format: number; data: Uint8Array }>();
+  const textures = new Map<string, { width: number; height: number; format: number; data: Uint8Array; paletteFormat: number; palette: Uint8Array | null }>();
   for (const [name, t] of resources(v, 0x52454654)) {
     const width = t.getUint16(4), height = t.getUint16(6), format = t.getUint8(12);
     const size = t.getUint32(8);
     if (!width || !height || width > 1024 || height > 1024 || size > t.byteLength - 32) continue;
-    textures.set(name, { width, height, format, data: new Uint8Array(t.buffer, t.byteOffset + 32, size) });
+    const paletteFormat = t.getUint8(13), colors = t.getUint16(14);
+    const indexed = format >= 8 && format <= 10;
+    if (indexed && (!colors || paletteFormat > 2 || colors * 2 > t.getUint32(16))) continue;
+    const palette = indexed ? new Uint8Array(t.buffer, t.byteOffset + 32 + size, colors * 2) : null;
+    textures.set(name, { width, height, format, data: new Uint8Array(t.buffer, t.byteOffset + 32, size), paletteFormat, palette });
   }
   return textures;
 }
@@ -204,6 +217,53 @@ function readCurves(t: DataView, curves: Map<number, Curve>, life: number) {
   });
 }
 
+// nw4r::ef::DrawStrategyImpl::_InitTev and _SetupTevReg
+function readDrawSettings(v: DataView, p: number, end: number) {
+  const d = 0x9c;
+  const byte = (i: number) => v.getUint8(d + i);
+  const flags = v.getUint16(d);
+  const wrap = v.getUint16(p + 116);
+  const textures: { name: string; index: number; wrapS: number; wrapT: number }[] = [];
+  let pos = p + 136;
+  for (let i = 0; i < 3 && pos + 2 <= end; i++) {
+    const length = v.getUint16(pos);
+    if (!length || pos + length + 2 > end) throw new RangeError('Invalid effect texture');
+    const name = nameAt(v, pos);
+    pos += 2 + length;
+    if (!name || (i && !(flags & (16 << i)))) continue;
+    textures.push({ name, index: i, wrapS: (wrap >> (4 * i)) & 3, wrapT: (wrap >> (4 * i + 2)) & 3 });
+  }
+  const inputs = (offset: number, max: number) => {
+    const values: [number, number, number, number] = [byte(offset), byte(offset + 1), byte(offset + 2), byte(offset + 3)];
+    if (values.some(n => n > max)) throw new RangeError('Invalid particle color input');
+    return values;
+  };
+  const operation = (offset: number): [number, number, number, boolean, number] => {
+    const op = byte(offset);
+    if (op > 15 || (op > 1 && op < 8) || byte(offset + 1) > 3 || byte(offset + 2) > 3 || byte(offset + 4) > 3)
+      throw new RangeError('Invalid particle color operation');
+    return [op, byte(offset + 1), byte(offset + 2), !!byte(offset + 3), byte(offset + 4)];
+  };
+  if (byte(5) > 4) throw new RangeError('Too many particle stages');
+  const stages = Array.from({ length: byte(5) }, (_, i) => ({
+    texture: textures.findIndex(t => t.index === byte(8 + i)),
+    color: inputs(12 + i * 4, 15), alpha: inputs(48 + i * 4, 7),
+    colorOp: operation(28 + i * 5), alphaOp: operation(64 + i * 5),
+    konst: byte(84 + i), konstAlpha: byte(88 + i), indirect: !!(byte(7) & (1 << i)),
+  }));
+  const indirect = textures.findIndex(t => t.index === 2);
+  const indMatrix = Array.from({ length: 6 }, (_, i) => v.getFloat32(d + 144 + i * 4) * 2 ** v.getInt8(d + 168));
+  if (indirect !== -1 && !indMatrix.every(Number.isFinite)) throw new RangeError('Invalid indirect texture matrix');
+  return {
+    textures, stages, indirect, indMatrix, flags, zCompare: byte(112) & 7,
+    alphaTest: [byte(2) & 7, v.getUint8(p + 119), byte(4) & 3, byte(3) & 7, v.getUint8(p + 120)],
+    blend: [byte(92) & 3, byte(93) & 7, byte(94) & 7, byte(95) & 15],
+    sources: Array.from({ length: 8 }, (_, i) => ({ rgb: byte(96 + i), alpha: byte(104 + i) })),
+    colors: Array.from({ length: 16 }, (_, i) => v.getUint8(p + i)),
+    uv: Array.from({ length: 15 }, (_, i) => v.getFloat32(p + 44 + i * 4)),
+  };
+}
+
 // nw4r::ef::Emitter::InitializeDatas (80027F90).
 function readEmitter(v: DataView) {
   const p = 12 + v.getUint32(4);
@@ -249,6 +309,7 @@ function readEmitter(v: DataView) {
   }
   const texture = nameAt(v, p + 136);
   return {
+    draw: readDrawSettings(v, p, p + v.getUint32(p - 4)),
     form: v.getUint8(15), life: v.getUint16(0x12), span: v.getUint16(0x10),
     interval: v.getUint16(0x20) + 1, delay: v.getUint16(0x1c), rate: f(0x18),
     divisions: (v.getUint32(12) & 0x20000) ? v.getUint16(0x3c) : 0,

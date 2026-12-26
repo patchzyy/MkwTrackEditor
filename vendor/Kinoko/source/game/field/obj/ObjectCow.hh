@@ -152,6 +152,13 @@ public:
     ObjectCowHerd(const System::MapdataGeoObj &params);
     ~ObjectCowHerd() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        if (index == 0) {
+            return m_leader;
+        }
+        return index <= m_followers.size() ? m_followers[index - 1] : nullptr;
+    }
+
     void init() override;
     void calc() override;
 

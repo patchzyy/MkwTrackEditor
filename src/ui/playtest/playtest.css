@@ -130,6 +130,17 @@
   background: var(--surface-hover);
 }
 
+.playtestHudRate {
+  width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+
+.playtestHudFrame {
+  align-self: center;
+  font-size: var(--font-size-sm);
+  text-shadow: var(--playtest-shadow);
+}
+
 .playtestHudButton:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);

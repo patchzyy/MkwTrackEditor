@@ -87,9 +87,14 @@ public:
             const EGG::Vector3f &prevPos, KCLTypeMask mask, CollisionInfo *info,
             KCLTypeMask *maskOut, u32 timeOffset) override;
 
-    void addBlock(const System::MapdataGeoObj &params);
+    ObjectObakeBlock *addBlock(const System::MapdataGeoObj &params);
+    ObjectObakeBlock *firstBlock() const {
+        return m_blocks.front();
+    }
 
 private:
+    bool triggerFall(ObjectObakeBlock *block, KCLTypeMask mask);
+    bool m_race = false;
     static constexpr size_t CACHE_SIZE_X = 122;
     static constexpr size_t CACHE_SIZE_Z = 116;
     static constexpr f32 SPECIAL_WALL_BOUNDING_RADIUS = 85.0f;

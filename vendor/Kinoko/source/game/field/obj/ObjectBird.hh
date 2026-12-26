@@ -17,6 +17,8 @@ public:
     ObjectBird(const System::MapdataGeoObj &params);
     ~ObjectBird() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override;
+
     void calc() override;
 
     /// @addr{0x8077CCF4}
@@ -66,6 +68,7 @@ public:
     void createCollision() override {}
 
 protected:
+    void startFlying();
     ObjectBird *m_bird;
 };
 

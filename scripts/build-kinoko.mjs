@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const kinokoRoot = path.join(repoRoot, 'vendor', 'Kinoko');
 const shimRoot = path.join(repoRoot, 'native', 'kinoko-shim');
-const buildRoot = path.join(repoRoot, 'native', 'kinoko-shim', 'build');
+const buildRoot = process.env.KINOKO_BUILD_DIR ? path.resolve(process.env.KINOKO_BUILD_DIR) : path.join(shimRoot, 'build');
 const outDir = path.join(repoRoot, 'src', 'lib', 'playtest', 'wasm');
 
 const args = process.argv.slice(2);
@@ -124,6 +124,7 @@ const exportedFunctions = [
   '_kinoko_load_course',
   '_kinoko_set_inputs',
   '_kinoko_set_infinite_items',
+  '_kinoko_collect_item_box',
   '_kinoko_step',
   '_kinoko_frame',
   '_kinoko_read_kart_state',
@@ -131,6 +132,7 @@ const exportedFunctions = [
   '_kinoko_read_camera_state',
   '_kinoko_probe_floor',
   '_kinoko_read_object_pose',
+  '_kinoko_object_active',
   '_kinoko_read_kart_visual_state',
   '_kinoko_restart',
   '_kinoko_shutdown',
@@ -178,9 +180,8 @@ mkdirSync(buildRoot, { recursive: true });
 mkdirSync(outDir, { recursive: true });
 
 const rel = (p) => path.relative(buildRoot, p).replaceAll('\\', '/');
-// Ninja treats ':' as a path separator in build statements, so absolute Windows paths have to
-// stay relative to the build directory.
-const escape = (s) => s.replaceAll('$', '$$').replaceAll(' ', '$ ');
+// source and build directories can be on different drives.
+const escape = (s) => s.replaceAll('$', '$$').replaceAll(':', '$:').replaceAll(' ', '$ ');
 
 const objSuffix = debug ? '.d.o' : '.o';
 const lines = [];
@@ -225,7 +226,7 @@ console.log(`[kinoko] emscripten: ${emscriptenDir}`);
 console.log(`[kinoko] ${sources.length} translation units, ${debug ? 'debug' : 'release'} build`);
 
 const started = Date.now();
-const build = spawnSync(ninja, ['-C', buildRoot], { stdio: 'inherit' });
+const build = spawnSync(ninja, ['-C', buildRoot, '-k', '0', '-j', '8'], { stdio: 'inherit' });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
 const wasm = path.join(outDir, 'kinoko.wasm');

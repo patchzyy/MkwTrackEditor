@@ -8,7 +8,7 @@ import { Color, colorCopy } from '../Color.js';
 import { drawWorldSpaceLine, getDebugOverlayCanvas2D } from '../DebugJunk.js';
 import { AABB, IntersectionState } from "../Geometry.js";
 import { GfxBufferCoalescerCombo } from '../gfx/helpers/BufferHelpers.js';
-import { GfxDevice, GfxIndexBufferDescriptor, GfxInputLayout, GfxTexture, GfxVertexBufferDescriptor } from "../gfx/platform/GfxPlatform.js";
+import { GfxBuffer, GfxBufferFrequencyHint, GfxBufferUsage, GfxDevice, GfxIndexBufferDescriptor, GfxInputLayout, GfxTexture, GfxVertexBufferDescriptor } from "../gfx/platform/GfxPlatform.js";
 import { arrayCopy } from '../gfx/platform/GfxPlatformObjUtil.js';
 import { GfxRenderCache } from '../gfx/render/GfxRenderCache.js';
 import { GfxRendererLayer, GfxRenderInst, GfxRenderInstManager, makeSortKey, setSortKeyBias, setSortKeyDepth } from "../gfx/render/GfxRenderInstManager.js";
@@ -140,6 +140,7 @@ class ShapeData {
 }
 
 export class MDL0Model {
+    private readonly morphBuffers = new Set<GfxBuffer>();
     public shapeData: ShapeData[] = [];
     public materialData: MaterialData[] = [];
     private bufferCoalescer: GfxBufferCoalescerCombo;
@@ -198,7 +199,21 @@ export class MDL0Model {
         return true;
     }
 
+    public createMorphBuffer(device: GfxDevice, size: number): GfxBuffer {
+        const buffer = device.createBuffer(size, GfxBufferUsage.Vertex, GfxBufferFrequencyHint.Dynamic);
+        this.morphBuffers.add(buffer);
+        return buffer;
+    }
+
+    public releaseMorphBuffer(device: GfxDevice, buffer: GfxBuffer): void {
+        if (this.morphBuffers.delete(buffer))
+            device.destroyBuffer(buffer);
+    }
+
     public destroy(device: GfxDevice): void {
+        for (const buffer of this.morphBuffers)
+            device.destroyBuffer(buffer);
+        this.morphBuffers.clear();
         this.bufferCoalescer.destroy(device);
     }
 }
@@ -240,10 +255,39 @@ export interface ShapeInstanceEditorOverride {
 }
 
 export class ShapeInstance {
+    private morph?: { bytes: Uint8Array, buffers: GfxVertexBufferDescriptor[], clip?: BRRES.SHP0, frame?: number };
+    private get vertexBuffers(): GfxVertexBufferDescriptor[] {
+        return this.morph?.clip ? this.morph.buffers : this.shapeData.vertexBuffers;
+    }
     public sortKeyBias = 0;
     public editorOverride: ShapeInstanceEditorOverride | null = null;
 
     constructor(public shape: BRRES.MDL0_ShapeEntry, public shapeData: ShapeData, public sortVizNode: BRRES.MDL0_NodeEntry, public materialInstance: MaterialInstance) {
+    }
+
+    public releaseMorphBuffer(device: GfxDevice, model: MDL0Model): void {
+        if (this.morph)
+            model.releaseMorphBuffer(device, this.morph.buffers[0].buffer);
+        this.morph = undefined;
+    }
+
+    public applyMorph(device: GfxDevice, model: MDL0Model, clip: BRRES.SHP0, frame: number): void {
+        if (!this.shape.morphs?.has(clip) || !this.shape.loadedVertexData.totalVertexCount) {
+            if (this.morph)
+                this.morph.clip = undefined;
+            return;
+        }
+        if (!this.morph) {
+            const bytes = new Uint8Array(this.shape.loadedVertexData.vertexBuffers[0].byteLength);
+            this.morph = { bytes, buffers: [{ buffer: model.createMorphBuffer(device, bytes.byteLength) }] };
+        }
+        const morph = this.morph;
+        if (morph.clip !== clip || morph.frame !== frame) {
+            BRRES.sampleSHP0(this.shape, clip, frame, morph.bytes);
+            device.uploadBufferData(morph.buffers[0].buffer, 0, morph.bytes);
+            morph.frame = frame;
+            morph.clip = clip;
+        }
     }
 
     private fillEditorPosMtx(dst: mat4, extraWorldMatrix: mat4 | null, camera: Camera, instanceStateData: InstanceStateData): void {
@@ -275,7 +319,7 @@ export class ShapeInstance {
         template.sortKey = materialInstance.sortKey;
         template.sortKey = setSortKeyDepth(template.sortKey, depth);
         template.sortKey = setSortKeyBias(template.sortKey, this.sortKeyBias);
-        template.setVertexInput(this.shapeData.inputLayout, this.shapeData.vertexBuffers, this.shapeData.indexBuffer);
+        template.setVertexInput(this.shapeData.inputLayout, this.vertexBuffers, this.shapeData.indexBuffer);
 
         materialInstance.setOnRenderInst(renderInstManager.gfxRenderCache, template, instanceStateData.lightSetting);
 
@@ -303,7 +347,7 @@ export class ShapeInstance {
                 drawParams.clear();
                 this.fillEditorPosMtx(drawParams.u_PosMtx[0], componentDraw.extraWorldMatrix ?? editorOverride.extraWorldMatrix, camera, instanceStateData);
                 const renderInst = renderInstManager.newRenderInst();
-                renderInst.setVertexInput(this.shapeData.inputLayout, this.shapeData.vertexBuffers, componentDraw.indexBuffer);
+                renderInst.setVertexInput(this.shapeData.inputLayout, this.vertexBuffers, componentDraw.indexBuffer);
                 materialInstance.materialHelper.allocateDrawParamsDataOnInst(renderInst, drawParams);
                 renderInst.setDrawCount(componentDraw.indexCount, 0);
                 renderInstManager.submitRenderInst(renderInst);
@@ -363,7 +407,7 @@ export class ShapeInstance {
                 if (copy.indexCount === 0)
                     continue;
                 const renderInst = renderInstManager.newRenderInst();
-                renderInst.setVertexInput(this.shapeData.inputLayout, this.shapeData.vertexBuffers, copy.indexBuffer);
+                renderInst.setVertexInput(this.shapeData.inputLayout, this.vertexBuffers, copy.indexBuffer);
                 materialInstance.materialHelper.allocateDrawParamsDataOnInst(renderInst, drawParams);
                 renderInst.setDrawCount(copy.indexCount, 0);
                 renderInstManager.submitRenderInst(renderInst);
@@ -919,6 +963,7 @@ export class MDL0ModelInstance {
     /** Editor extension: poses nodes before (and instead of) the bound CHR0. See `setNodesAnimator`. */
     private customNodesAnimator: NodesAnimator | null = null;
     private vis0NodeAnimator: BRRES.VIS0NodesAnimator | null = null;
+    private shapeAnimation?: { controller: AnimationController, clip: BRRES.SHP0 };
     private instanceStateData = new InstanceStateData();
     private fogSettings: RRESFogSettings | null = null;
 
@@ -1101,6 +1146,16 @@ export class MDL0ModelInstance {
         this.vis0NodeAnimator = BRRES.bindVIS0Animator(animationController, vis0, this.mdl0Model.mdl0.nodes);
     }
 
+    public bindSHP0(controller: AnimationController, clip: BRRES.SHP0): void {
+        if (this.shapeInstances.some(s => s.shape.morphs?.has(clip)))
+            this.shapeAnimation = { controller, clip };
+    }
+
+    public releaseMorphBuffers(device: GfxDevice): void {
+        for (const shape of this.shapeInstances)
+            shape.releaseMorphBuffer(device, this.mdl0Model);
+    }
+
     /**
      * Binds {@param srt0} (texture animations) to this model instance.
      *
@@ -1185,6 +1240,10 @@ export class MDL0ModelInstance {
         for (let i = 0; i < rres.vis0.length; i++)
             if (rres.vis0[i].name === name || name === null)
                 this.bindVIS0(animationController, rres.vis0[i]);
+
+        for (const clip of rres.shp0 ?? [])
+            if (clip.name === name || name === null)
+                this.bindSHP0(animationController, clip);
     }
 
     public setColorOverride(i: ColorKind, color: Color): void {
@@ -1306,6 +1365,8 @@ export class MDL0ModelInstance {
             if (!shapeVisibility)
                 continue;
 
+            if (this.shapeAnimation)
+                shapeInstance.applyMorph(device, this.mdl0Model, this.shapeAnimation.clip, this.shapeAnimation.controller.getTimeInFrames());
             shapeInstance.prepareToRender(renderInstManager, depth, camera, this.instanceStateData);
         }
     }

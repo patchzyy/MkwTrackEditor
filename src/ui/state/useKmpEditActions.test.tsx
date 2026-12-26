@@ -107,6 +107,44 @@ describe('Retro Rewind track edits', () => {
 });
 
 describe('routed objects', () => {
+  it('moves a tangent neighbour without also moving the selected anchor', () => {
+    const before = trackRef.current!;
+    const route = before.kmpFile!.routes[0];
+    const points = [...route.points, { position: { x: 0, y: 1, z: 2 }, setting1: 0, setting2: 0 }];
+    const track = replaceCourseKmp(before, writeKmpFile({ ...before.kmpFile!, routes: [{ ...route, smooth: 1, points }] }));
+    history.applyEditorChange(track, 'POTI-0-0', false, ['POTI-0-0']);
+    const neighbour = track.kmp!.entities.find(entity => entity.id === 'POTI-0-1')!;
+    const target = { x: 500, y: 300, z: 200 };
+    history.beginEditSession();
+    actions.moveEntity(neighbour, target);
+    history.endEditSession();
+    const saved = trackRef.current!.kmpFile!.routes[0].points;
+    expect(saved[0]).toEqual(points[0]);
+    expect(saved[1].position).toEqual(target);
+    expect(selection.selectedIdRef.current).toBe('POTI-0-0');
+    history.undoEdit();
+    expect(trackRef.current!.kmpFile!.routes[0].points).toEqual(points);
+  });
+
+  it('snaps and aligns a selection in one undo step', () => {
+    const track: TrackDocument = { ...trackRef.current!, kcl: {
+      triangles: [{
+        a: { x: -1000, y: 0, z: -1000 }, b: { x: 0, y: 0, z: 1000 }, c: { x: 1000, y: 0, z: -1000 },
+        flag: 0, typeName: 'Road', normal: { x: 0, y: 0.8, z: 0.6 },
+      }], warnings: [],
+    } };
+    history.applyEditorChange(track, 'GOBJ-0', false, ['GOBJ-0', 'GOBJ-1']);
+    useKmpEditActions({ ...context, track }).snapAndAlign();
+    const objects = trackRef.current!.kmpFile!.objects;
+    expect(objects[0].position.y).toBeCloseTo(0);
+    expect(objects[1].position.y).toBeCloseTo(0);
+    expect(objects[2].position.y).toBe(20);
+    expect(objects[0].rotation.x).toBeCloseTo(36.87);
+    expect(objects[1].scale).toEqual(track.kmpFile!.objects[1].scale);
+    history.undoEdit();
+    expect(trackRef.current!.kmp!.original).toEqual(track.kmp!.original);
+  });
+
   it.each([
     { objectId: 0x191, defaults: [600, 40, 120, 0, 0, 0, 0, 0] },
     { objectId: 0xd1, defaults: [0, 30, 70, 0, 0, 0, 0, 0] },

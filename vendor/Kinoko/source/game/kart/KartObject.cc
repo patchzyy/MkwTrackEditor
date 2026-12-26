@@ -11,6 +11,7 @@
 
 #include "game/system/RaceConfig.hh"
 #include "game/system/RaceManager.hh"
+#include "game/system/RetroRewind.hh"
 
 namespace Kinoko::Kart {
 
@@ -108,7 +109,9 @@ void KartObject::prepare() {
     EGG::Vector3f euler_angles_deg, position;
 
     System::RaceManager::Instance()->findKartStartPoint(position, euler_angles_deg);
-    move()->setInitialPhysicsValues(position, euler_angles_deg);
+    EGG::Vector3f up;
+    const bool field = System::RetroRewind::SampleUp(position, up);
+    move()->setInitialPhysicsValues(position, euler_angles_deg, field ? &up : nullptr);
 }
 
 /// @addr{0x8058E804}

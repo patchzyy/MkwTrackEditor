@@ -4,8 +4,10 @@ import type { RRES } from '../../vendor/noclip.website/src/rres/brres';
 import { BRRES_MODELS_GROUP, BRRES_PALETTES_GROUP, findSubFile, makeSubFileNameReader, readBrresRaw } from './brres/brresRaw';
 import { parseWithNoclip } from './brres/brresFixtures.testdata';
 import { Mdl0Editor } from './brres/mdl0Raw';
-import { addTexture, appendTextureResources, applyMaterial, decodeMaterial, listArchiveMaterials, texturePaletteNames } from './gxMaterial/archive';
+import { addTexture, appendTextureResources, applyMaterial, decodeMaterial, listArchiveMaterials, paletteForTexture, texturePaletteNames } from './gxMaterial/archive';
 import { listObjectArchives } from './gxMaterial/materialFixtures.testdata';
+import { createPassThroughStage } from './gxMaterial/defaults';
+import { applyMaterialAnimations, createEmptyMaterialAnimDoc, decodeMaterialAnimations } from './gxMaterial/materialAnim';
 import { listModelSlots } from './materialSlots';
 import { copyTrackMaterial } from './materialCopy';
 import { decodeTextureImage } from './noclipBrres';
@@ -80,6 +82,31 @@ function withIndices(bytes: Uint8Array, format = TexFormat.C4) {
 
 describe.skipIf(!pair)('indexed surface drops', () => {
   const drop = { archivePath: './source.brres', textureName: indexed };
+
+  it('imports flipbook-only textures and rewrites a same-name palette collision', () => {
+    const { target, surface } = pair!;
+    const local = withPalette(target, indexed, 0x001f);
+    const source = withPalette(withIndices(target), indexed, 0xf800);
+    const motion = createEmptyMaterialAnimDoc();
+    motion.pattern[0] = { duration: 60, loop: true, keys: [{ frame: 0, texture: indexed, palette: indexed }] };
+    const animated = applyMaterialAnimations(source, surface.modelName, surface.materialName, motion, { archivePath: 'course_model.brres' });
+    const track = trackWith([{ path: surface.archivePath, data: local }, { path: drop.archivePath, data: animated.brres }]);
+    const result = dropMaterialOnSurface(library, track, null, surface, { ...surface, archivePath: drop.archivePath, materialIndex: 0 }, 'surface');
+    const key = decodeMaterialAnimations(result.bytes, surface.modelName, result.materialName).pattern[0]!.keys[0];
+    expect(key.texture).toBe(indexed);
+    expect(findBrresTexture(result.bytes, key.texture)).not.toBeNull();
+    expect(key.palette).not.toBe(indexed);
+    const palette = findSubFile(readBrresRaw(result.bytes), BRRES_PALETTES_GROUP, key.palette)!;
+    expect([...readPalette(palette)!.data.slice(0, 2)]).toEqual([248, 0]);
+  });
+
+  it('resolves instance texture overrides independently of the previous sampler palette', () => {
+    const { target, source, texture } = pair!;
+    const indexedBytes = withIndices(target);
+    expect(() => paletteForTexture(indexedBytes, indexed)).toThrow(/Missing palette/);
+    expect(paletteForTexture(withPalette(indexedBytes, indexed, 0xf800), indexed)).toBe(indexed);
+    expect(paletteForTexture(source, texture)).toBe('');
+  });
 
   it.each([TexFormat.C4, TexFormat.C8, TexFormat.C14X2])('keeps the palette both across and within files for format %i', async (format) => {
     const { target, surface } = pair!;
@@ -186,6 +213,25 @@ describe.skipIf(!pair)('indexed surface drops', () => {
 });
 
 describe.skipIf(!pair)('surface drops', () => {
+  it('creates a textured material just for the hit draw call, including on flat materials', () => {
+    const { target, source, surface, texture } = pair!;
+    const { archivePath, modelName, materialName, drawOpIndex } = surface;
+    const doc = decodeMaterial(target, modelName, materialName);
+    const flat = applyMaterial(target, modelName, materialName, { ...doc, samplers: [], texGens: [], texSrts: [],
+      tevStages: [createPassThroughStage()], indTexStages: [] }).brres;
+    for (const data of [target, flat]) {
+      const track = trackWith([{ path: archivePath, data }, { path: './source.brres', data: source }]);
+      const result = dropTextureOnSurface(library, track, null, surface, { archivePath: './source.brres', textureName: texture }, 'surface');
+      expect(result.materialName).not.toBe(materialName);
+      expect(decodeMaterial(result.bytes, modelName, result.materialName).samplers[0].texture).toBe(texture);
+      expect(decodeMaterial(result.bytes, modelName, materialName)).toEqual(decodeMaterial(data, modelName, materialName));
+      const names = listModelSlots(data, modelName).map(slot => slot.materialName);
+      names[drawOpIndex] = result.materialName;
+      expect(listModelSlots(result.bytes, modelName).map(slot => slot.materialName)).toEqual(names);
+      expect(result.reloadTextures).toBe(true);
+    }
+  });
+
   it('creates a draggable material without changing the model until it is assigned', () => {
     const { target, surface } = pair!;
     const { archivePath, modelName, materialName, drawOpIndex } = surface;
@@ -237,6 +283,15 @@ describe.skipIf(!pair)('surface drops', () => {
     expect(doc.samplers.map((sampler) => sampler.texture)).toEqual(sourceDoc.samplers.map((sampler) => sampler.texture));
     for (const sampler of doc.samplers) expect(findBrresTexture(bytes, sampler.texture)).not.toBeNull();
     expect(result.assignedInPlace).toBe(false);
+  });
+
+  it('isolates imported looks from the original material and follows the assigned draw operation', () => {
+    const { target, source, surface, sourceSurface } = pair!;
+    const track = trackWith([{ path: './target.brres', data: target }, { path: './source.brres', data: source }]);
+    const result = dropMaterialOnSurface(library, track, null, surface, { ...sourceSurface, materialIndex: 0 }, 'surface');
+    expect(result.materialName).not.toBe(surface.materialName);
+    expect(listModelSlots(result.bytes, surface.modelName)[result.drawOpIndex].materialName).toBe(result.materialName);
+    expect(decodeMaterial(result.bytes, surface.modelName, surface.materialName)).toEqual(decodeMaterial(target, surface.modelName, surface.materialName));
   });
 
   it('refuses a texture the surface already uses', () => {

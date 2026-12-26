@@ -67,12 +67,15 @@ void ObjectHeyhoShipManager::init() {
 
 /// @addr{0x806D2868}
 void ObjectHeyhoShipManager::calc() {
+    if (!m_launcher->conditionActive()) {
+        return;
+    }
     s32 idx = m_launcher->launchPointIdx();
 
     if (idx != -1) {
         s16 pointIdx = m_pointIdxs[idx];
 
-        if (pointIdx != -1) {
+        if (pointIdx != -1 && m_projectiles[pointIdx]->conditionActive()) {
             m_projectiles[pointIdx]->onLaunch();
         }
     }

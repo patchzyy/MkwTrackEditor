@@ -4,6 +4,9 @@ import {
   Circle,
   Flame,
   Gem,
+  Leaf,
+  MonitorPlay,
+  Nut,
   GlassWater,
   Layers,
   Lightbulb,
@@ -15,6 +18,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ShaderGraphPreset } from '../../lib/gxMaterial';
+import type { ReactNode } from 'react';
 import { Tooltip } from '../components';
 
 const LOOK_ICONS: Record<string, LucideIcon> = {
@@ -29,6 +33,10 @@ const LOOK_ICONS: Record<string, LucideIcon> = {
   pulse: Activity,
   'two-textures': Layers,
   water: Waves,
+  metal: Nut,
+  lava: Flame,
+  grass: Leaf,
+  sign: MonitorPlay,
   'solid-colour': PaintBucket,
 };
 
@@ -37,6 +45,7 @@ export function lookIcon(id: string | null): LucideIcon {
 }
 
 export interface LookGalleryProps {
+  swatch?: (look: ShaderGraphPreset) => ReactNode;
   looks: readonly ShaderGraphPreset[];
   /** The look the material matches; null shows a highlighted "Custom" tile. */
   current: ShaderGraphPreset | null;
@@ -47,7 +56,7 @@ export interface LookGalleryProps {
 }
 
 /** One-click looks as a grid of tiles, Blueprint style. Each tile's tooltip says what it is for. */
-export function LookGallery({ looks, current, onApply, disabled = false, compact = false }: LookGalleryProps) {
+export function LookGallery({ looks, current, onApply, disabled = false, compact = false, swatch }: LookGalleryProps) {
   return (
     <div className={compact ? 'lookGallery is-compact' : 'lookGallery'} role="radiogroup" aria-label="Look">
       {current === null && (
@@ -74,7 +83,7 @@ export function LookGallery({ looks, current, onApply, disabled = false, compact
                 if (!active) onApply(look);
               }}
             >
-              <Icon size={compact ? 14 : 16} aria-hidden="true" />
+              {swatch?.(look) ?? <Icon size={compact ? 14 : 16} aria-hidden="true" />}
               <span className="lookTileName">{look.title}</span>
             </button>
           </Tooltip>

@@ -4,6 +4,7 @@
 #include "game/field/ObjectDrivableDirector.hh"
 #include "game/field/obj/ObjectRegistry.hh"
 
+#include "game/item/ItemDirector.hh"
 #include "game/kart/KartObject.hh"
 
 #include "game/system/CourseMap.hh"
@@ -24,11 +25,15 @@ void ObjectDirector::init() {
 /// @addr{0x8082A8F4}
 void ObjectDirector::calc() {
     for (auto *&obj : m_calcObjects) {
-        obj->calc();
+        if (obj->conditionActive()) {
+            obj->calc();
+        }
     }
 
     for (auto *&obj : m_calcObjects) {
-        obj->calcModel();
+        if (obj->conditionActive()) {
+            obj->calcModel();
+        }
     }
 
     ObjectDrivableDirector::Instance()->calc();
@@ -64,6 +69,40 @@ void ObjectDirector::addManagedObject(ObjectCollidable *obj) {
     m_managedObjects.push_back(obj);
 }
 
+bool ObjectDirector::hitItem(const EGG::Vector3f &position, f32 radius, bool blast) {
+    ObjectCollisionSphere item(radius, EGG::Vector3f::zero);
+    EGG::Matrix34f matrix;
+    matrix.makeT(position);
+    item.transform(matrix, EGG::Vector3f::unit);
+    bool hit = false;
+    for (auto *entry : m_collisionObjects) {
+        auto *obj = static_cast<ObjectCollidable *>(entry);
+        const auto id = obj->id();
+        if (!ObjectCarTGE::IsCar(id) && id != ObjectId::Kuribo && id != ObjectId::Woodbox &&
+                id != ObjectId::W_Woodbox && id != ObjectId::DKRockGC && id != ObjectId::Pylon) {
+            continue;
+        }
+        const auto *unit = obj->getUnit();
+        if (!obj->conditionActive() || !unit || unit->m_flag.onBit(eBoxColFlag::Intangible)) {
+            continue;
+        }
+        const f32 reach = radius + unit->m_radius + 500.0f;
+        if ((position - obj->pos()).squaredLength() > reach * reach) {
+            continue;
+        }
+        obj->calcCollisionTransform();
+        EGG::Vector3f depth;
+        if (item.check(*obj->collision(), depth)) {
+            obj->onItemHit(depth, blast);
+            hit = true;
+            if (!blast) {
+                break;
+            }
+        }
+    }
+    return hit;
+}
+
 /// @addr{0x8082AB04}
 size_t ObjectDirector::checkKartObjectCollision(Kart::KartObject *kartObj,
         ObjectCollisionConvexHull *convexHull) {
@@ -80,11 +119,19 @@ size_t ObjectDirector::checkKartObjectCollision(Kart::KartObject *kartObj,
             continue;
         }
 
-        // We have a collision, process it
-        // Assume that we are not in a star, mega, or bullet
         Kart::Reaction reactionOnKart = m_hitTableKart.reaction(m_hitTableKart.slot(obj->id()));
         Kart::Reaction reactionOnObj =
                 m_hitTableKartObject.reaction(m_hitTableKartObject.slot(obj->id()));
+
+        auto *items = Item::ItemDirector::Instance();
+        if (items && items->kartItem(0).invincible()) {
+            obj->onItemHit(m_hitDepths[count], true);
+            if (reactionOnKart != Kart::Reaction::Wall && reactionOnKart != Kart::Reaction::Wall2 &&
+                    reactionOnKart != Kart::Reaction::WallSpark &&
+                    reactionOnKart != Kart::Reaction::RubberWall) {
+                continue;
+            }
+        }
 
         // The object might change the reaction states
         obj->processKartReactions(kartObj, reactionOnKart, reactionOnObj);
@@ -171,7 +218,6 @@ void ObjectDirector::createObjects() {
 
     auto *objDrivableDir = ObjectDrivableDirector::Instance();
     auto course = System::RaceConfig::Instance()->raceScenario().course;
-    bool rGV2 = course == Course::SNES_Ghost_Valley_2;
     std::array<ObjectCarTGE *, MAX_UNIT_COUNT> traffic;
     size_t trafficCount = 0;
     bool sun = false;
@@ -209,25 +255,25 @@ void ObjectDirector::createObjects() {
         }
 
         // rGV2's blocks are created outside of the factory function
-        if (rGV2) {
-            switch (static_cast<ObjectId>(pObj->id())) {
-            case ObjectId::ObakeBlockSFCc:
-            case ObjectId::ObakeBlock2SFCc:
-            case ObjectId::ObakeBlock3SFCc: {
-                // Create the manager if this is the first block.
-                auto *obakeManager = objDrivableDir->obakeManager();
-                if (!obakeManager) {
-                    objDrivableDir->createObakeManager(*pObj);
-                } else {
-                    obakeManager->addBlock(*pObj);
-                }
-            } break;
-            default:
-                break;
+        const auto id = static_cast<ObjectId>(pObj->id());
+        if (id == ObjectId::ObakeBlockSFCc || id == ObjectId::ObakeBlock2SFCc ||
+                id == ObjectId::ObakeBlock3SFCc) {
+            if (auto *manager = objDrivableDir->obakeManager()) {
+                m_courseObjects[i] = manager->addBlock(*pObj);
+            } else {
+                objDrivableDir->createObakeManager(*pObj);
+                m_courseObjects[i] = objDrivableDir->obakeManager()->firstBlock();
             }
         } else {
-            const auto id = static_cast<ObjectId>(pObj->id());
-            if (id == ObjectId::HeyhoShipGBA || id == ObjectId::Kuribo || ObjectCarTGE::IsCar(id)) {
+            if (id == ObjectId::HeyhoShipGBA || id == ObjectId::Kuribo || ObjectCarTGE::IsCar(id) ||
+                    id == ObjectId::SunDS || id == ObjectId::ItemboxLine ||
+                    id == ObjectId::Seagull || id == ObjectId::Cow || id == ObjectId::Crab ||
+                    id == ObjectId::CarA1 || id == ObjectId::CarA2 || id == ObjectId::CarA3 ||
+                    id == ObjectId::PenguinS || id == ObjectId::PenguinM || id == ObjectId::Heyho ||
+                    id == ObjectId::W_Woodbox || id == ObjectId::Hanachan ||
+                    id == ObjectId::Hwanwan || id == ObjectId::TruckWagon ||
+                    id == ObjectId::DKRockGC || id == ObjectId::Basabasa ||
+                    (id == ObjectId::Dossunc && pObj->setting(1) != 0)) {
                 const auto *route = courseMap->getPointInfo(pObj->pathId());
                 if (!route || route->pointCount() < 2) {
                     continue;
@@ -239,8 +285,13 @@ void ObjectDirector::createObjects() {
                 }
                 hasShipTarget = true;
             }
+            const size_t firstPart = m_objects.size();
             ObjectBase *object = createObject(*pObj);
             object->load();
+            // named children such as stakes and dirt have no map record of their own.
+            for (size_t j = firstPart; j < m_objects.size(); ++j) {
+                m_objects[j]->setConditionSource(pObj);
+            }
             m_courseObjects[i] = object;
             if (ObjectCarTGE::IsCar(id)) {
                 traffic[trafficCount++] = static_cast<ObjectCarTGE *>(object);

@@ -1,11 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildEditorProjectState,
+  sameProjectArchives,
   patchBrresMeshMatrixIndex,
   patchBrresMeshSlotBinding,
   patchBrresNodeBillboardSettings,
   patchBrresNodeTransform,
   patchBrresNodeVisibility,
 } from './brresEditor';
+import type { TrackDocument } from './track';
+
+describe('model project invalidation', () => {
+  const model = { type: 'file' as const, path: './course_model.BRRES', data: Uint8Array.of(1) };
+  const kmp = { type: 'file' as const, path: './course.kmp', data: Uint8Array.of(2) };
+  it('ignores changes outside models and detects replacements, additions and renames', () => {
+    expect(sameProjectArchives(null, [])).toBe(false);
+    expect(sameProjectArchives([model, kmp], [{ ...kmp, data: Uint8Array.of(4) }, { ...model }])).toBe(true);
+    expect(sameProjectArchives([model], [{ ...model, data: model.data.slice() }])).toBe(false);
+    expect(sameProjectArchives([model], [model, model])).toBe(false);
+    expect(sameProjectArchives([model], [{ ...model, path: './other.brres' }])).toBe(false);
+    expect(sameProjectArchives([model], [])).toBe(false);
+  });
+
+  it('keeps parsed models whose buffers survive an archive update', async () => {
+    const archive = { path: model.path, meshes: [], nodes: [], models: [] };
+    const track: TrackDocument = {
+      fileName: 'track', compressed: false, archiveEntries: [model, kmp],
+      warnings: [], brresFiles: [model.path], brresSummaries: {},
+    };
+    const result = await buildEditorProjectState(track, {
+      entries: [model, { ...model, path: './removed.brres' }],
+      state: { archives: [archive], archiveNodes: [], sceneNodes: [], models: [], archiveMeshes: [] },
+    });
+    expect(result.archives).toHaveLength(1);
+    expect(result.archives[0]).toBe(archive);
+  });
+});
 
 describe('BRRES editor patch helpers', () => {
   it('patches MDL0 node scale, rotation, and translation at the recorded source offset', () => {

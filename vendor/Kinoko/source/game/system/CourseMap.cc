@@ -1,12 +1,15 @@
 #include "CourseMap.hh"
+#include "game/item/ItemRoute.hh"
 
 #include "game/system/ResourceManager.hh"
+#include "game/system/RetroRewind.hh"
 
 namespace Kinoko::System {
 
 /// @addr{0x805127EC}
 void CourseMap::init() {
-    void *buffer = LoadFile("course.kmp");
+    size_t size = 0;
+    void *buffer = ResourceManager::Instance()->getFile("course.kmp", &size, ArchiveId::Course);
     m_course = EGG::egg_new<MapdataFileAccessor>(
             reinterpret_cast<const MapdataFileAccessor::SData *>(buffer));
 
@@ -32,6 +35,9 @@ void CourseMap::init() {
 
     ASSERT(m_area);
     m_area->sort();
+    RetroRewind::Init(*this, m_course->sectionBytes(CHECK_POINT_SIGNATURE, size));
+    Item::InitItemRoutes(m_course->sectionBytes(0x49545054, size),
+            m_course->sectionBytes(0x49545048, size));
 
     MapdataStageInfo *stageInfo = getStageInfo();
     constexpr u8 TRANSLATION_MODE_NARROW = 1;
@@ -167,6 +173,17 @@ s16 CourseMap::findRecursiveSector(const EGG::Vector3f &pos, s16 depth, bool sea
 /// @addr{0x80511E7C}
 u16 CourseMap::getCheckPointEntryOffsetMs(u16 i, const EGG::Vector3f &pos,
         const EGG::Vector3f &prevPos) const {
+    if (const auto *normal = RetroRewind::GateNormal(i)) {
+        constexpr f32 frame = 1000.0f / 59.94f;
+        const f32 step = (pos - prevPos).dot(*normal) / frame;
+        f32 distance = RetroRewind::GateDistance(i, prevPos) + step;
+        u16 ms = 1;
+        while (ms < frame && distance < 0.0f) {
+            distance += step;
+            ++ms;
+        }
+        return ms;
+    }
     EGG::Vector2f prevPos_ = EGG::Vector2f(prevPos.x, prevPos.z);
     EGG::Vector2f pos_ = EGG::Vector2f(pos.x, pos.z);
 
@@ -177,6 +194,10 @@ u16 CourseMap::getCheckPointEntryOffsetMs(u16 i, const EGG::Vector3f &pos,
 
 f32 CourseMap::getCheckPointEntryOffsetExact(u16 i, const EGG::Vector3f &pos,
         const EGG::Vector3f &prevPos) const {
+    if (const auto *normal = RetroRewind::GateNormal(i)) {
+        const f32 step = (pos - prevPos).dot(*normal) / (1000.0f / 59.94f);
+        return step != 0.0f ? -RetroRewind::GateDistance(i, prevPos) / step : 0.0f;
+    }
     EGG::Vector2f prevPos_ = EGG::Vector2f(prevPos.x, prevPos.z);
     EGG::Vector2f pos_ = EGG::Vector2f(pos.x, pos.z);
 

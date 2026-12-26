@@ -10,8 +10,10 @@ class KartBoost {
 public:
     enum class Type {
         AllMt,
+        Star,
         MushroomAndBoostPanel,
         TrickAndZipper,
+        MegaOrCloud,
         Max,
     };
 

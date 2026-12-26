@@ -1,7 +1,7 @@
 import { ArrowLeft, Boxes, Clock, Download, FolderOpen, Library, PanelLeftOpen, PanelRightClose, PanelRightOpen, Redo2, Sparkles, Undo2, Workflow } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { GxMaterialRef, GxMaterialSummary } from '../../lib/gxMaterial';
-import { Button, ConfirmDialog, IconButton, LoadingOverlay, Tabs, useToast, type MenuSection } from '../components';
+import { Button, ConfirmDialog, IconButton, LoadingOverlay, Select, Tabs, useToast, type MenuSection } from '../components';
 import { downloadBytes } from '../downloadFile';
 import { MaterialInspector } from '../material/MaterialInspector';
 import type { MaterialDockTab } from '../material/ShaderGraphDock';
@@ -16,7 +16,12 @@ import type { StudioTextureSources } from './StudioTextureThumb';
 import { StudioTransportBar } from './StudioTransportBar';
 import { StudioViewport, type StudioViewportApi } from './StudioViewport';
 import { StudioViewportChrome } from './StudioViewportChrome';
-import { exportStudioBrres, exportStudioDocument } from './studioDocument';
+import { exportStudioBrres, exportStudioDocument, openStudioDocument } from './studioDocument';
+import { StudioImport, type StudioImportChoice } from './StudioImport';
+import { BoneKeyframes, StudioKeyframes } from './StudioKeyframes';
+import { StudioUvPanel } from './StudioUvPanel';
+import { importSources, studioMaterialMime } from './studioGeometry';
+import { studioMeshKey } from './studioScene';
 import { buildStudioAnimationGroups, buildStudioTextureList, studioMaterialLabels } from './studioOutlinerModel';
 import { describeStudioTextures, isImageFile, isModelFile } from './studioTextures';
 import { readStudioLayout, storeStudioLayout, clampStudioSize, STUDIO_LAYOUT_LIMITS } from './studioLayout';
@@ -55,6 +60,10 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
   const [dockTab, setDockTab] = useState<MaterialDockTab>('graph');
   const [dragKind, setDragKind] = useState<'model' | null>(null);
   const [imageOverViewport, setImageOverViewport] = useState(false);
+  const [materialDrag, setMaterialDrag] = useState(false);
+  const [importing, setImporting] = useState<StudioImportChoice | null>(null);
+  const [tool, setTool] = useState<'uv' | 'keys' | 'bones' | null>(null);
+  const importInput = useRef<HTMLInputElement | null>(null);
   /** "Copy look to other materials": the materials ticked in the dialog, or null when it is closed. */
   const [copyTargets, setCopyTargets] = useState<ReadonlySet<string> | null>(null);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
@@ -84,17 +93,30 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
 
   useEffect(() => {
     setGraphOpen(false);
+    setTool(null);
+    setImporting(null);
     setDockTab('graph');
     setCopyTargets(null);
   }, [session.doc?.sourceBytes]);
 
   useEffect(() => {
-    if (session.selectedTexture) setGraphOpen(false);
-  }, [session.selectedTexture]);
+    if (session.selectedTexture || session.instance?.link) setGraphOpen(false);
+  }, [session.selectedTexture, session.instance?.link]);
 
   useEffect(() => {
     if (!graphOpen) session.setPreviewNodeId(null);
+    if (graphOpen) setTool(null);
   }, [graphOpen, session.setPreviewNodeId]);
+
+  useEffect(() => {
+    if ((tool !== 'bones' && session.selectedTexture) || (tool === 'uv' && !session.selectedMesh) || (tool === 'keys' && session.instance?.link)) setTool(null);
+  }, [session.selectedTexture, session.selectedMesh, session.instance?.link, tool]);
+
+  function toggleTool(next: 'uv' | 'keys' | 'bones') {
+    setGraphOpen(false);
+    if (next !== 'uv' && tool !== next) session.setTransport({ ...session.transport, playing: false, frame: Math.round(session.transport.frame) });
+    setTool(tool === next ? null : next);
+  }
 
   // ------------------------------------------------------------------ derived
 
@@ -105,6 +127,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
   }, [session.doc, session.materials]);
 
   const clips = useMemo(() => buildStudioAnimationGroups(session.archives).clips, [session.archives]);
+  const activeClip = clips.find(clip => clip.enabled);
   // The transport shows while something plays or a clip can be picked; a file whose animations
   // are all off has them in the Animations tab instead.
   const animates = clips.length > 0 || session.timelineDuration > 0;
@@ -268,7 +291,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
       const target = event.target as HTMLElement | null;
       const typing = target instanceof HTMLElement && (target.isContentEditable || target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLInputElement && ['text', 'search', 'number', 'url', 'email', 'password'].includes(target.type)));
-      if (copyTargets || pendingAction) return;
+      if (copyTargets || pendingAction || importing) return;
       const ctrl = event.ctrlKey || event.metaKey;
       if (ctrl && event.key.toLowerCase() === 's') {
         event.preventDefault();
@@ -302,7 +325,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [animates, copyTargets, exportDocument, frameSelection, pendingAction, session]);
+  }, [animates, copyTargets, exportDocument, frameSelection, importing, pendingAction, session]);
 
   // ------------------------------------------------------------------ dev hook
 
@@ -349,6 +372,8 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
       materialDoc: () => sessionRef.current.materialDoc,
       updateMaterial: (next: unknown, status?: string) => sessionRef.current.updateMaterial(next as never, { status }),
       meshes: () => sessionRef.current.selectedMeshes,
+      selectedMesh: () => sessionRef.current.selectedMesh,
+      isolated: () => sessionRef.current.isolated,
       materials: () =>
         sessionRef.current.archives.flatMap((archive) =>
           (archive.materials?.models ?? []).flatMap((model) =>
@@ -469,7 +494,9 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
   }
 
   function handleViewportDragOver(event: ReactDragEvent<HTMLDivElement>) {
-    if (!dragIsImage(event)) return;
+    const material = event.dataTransfer.types.includes(studioMaterialMime);
+    if (!material && !dragIsImage(event)) return;
+    setMaterialDrag(material);
     event.preventDefault();
     event.stopPropagation();
     setImageOverViewport(true);
@@ -479,19 +506,45 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
 
   function handleViewportDrop(event: ReactDragEvent<HTMLDivElement>) {
     const image = Array.from(event.dataTransfer?.files ?? []).find(isImageFile);
-    if (!image) return;
+    const material = event.dataTransfer.getData(studioMaterialMime);
+    if (!image && !material) return;
     event.preventDefault();
     event.stopPropagation();
     setImageOverViewport(false);
     setDragKind(null);
     const pick = viewportApiRef.current?.pickAt(event.clientX, event.clientY) ?? null;
     if (!pick) {
-      session.setStatus('Drop the image on a part of the model.');
+      session.setStatus('Drop onto a visible mesh.');
       return;
     }
+    if (material) {
+      try {
+        const source = JSON.parse(material);
+        const ref = [session.selectedRef, ...copyCandidates].find(candidate => candidate &&
+          candidate.archivePath === source.archivePath && candidate.modelName === source.modelName && candidate.materialName === source.materialName);
+        if (ref) session.assignMaterial(pick, ref);
+        else session.setStatus('Choose a material in the open file.');
+      } catch {
+        session.setStatus('Choose a material in the open file.');
+      }
+      return;
+    }
+    if (!image) return;
     const ref = { archivePath: pick.archivePath, modelName: pick.modelName, materialName: pick.materialName };
-    session.selectMaterial(ref);
+    session.selectMesh(pick);
     void session.replaceMaterialTexture(ref, image);
+  }
+
+  async function importFile(file?: File) {
+    if (!file || !session.doc) return;
+    try {
+      const sources = importSources(openStudioDocument(file.name, new Uint8Array(await file.arrayBuffer())));
+      const targets = importSources(session.doc);
+      if (!sources.length || !targets.length) throw new Error('Both files need a model with geometry.');
+      setImporting({ sources, targets });
+    } catch (reason) {
+      toast.showToast({ tone: 'error', title: 'Could not import geometry', detail: String(reason) });
+    }
   }
 
   // ------------------------------------------------------------------ header
@@ -501,6 +554,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
       id: 'open',
       items: [
         { id: 'file', label: 'Open file…', icon: <FolderOpen size={14} />, shortcut: 'Ctrl+O', onSelect: () => fileInputRef.current?.click() },
+        { id: 'import', label: 'Import geometry…', icon: <Boxes size={14} />, disabled: !session.doc, onSelect: () => importInput.current?.click() },
         { id: 'demo', label: 'Demo character', icon: <Sparkles size={14} />, onSelect: () => beforeLeaving(() => void session.openDemo()) },
       ],
     },
@@ -592,7 +646,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         <IconButton tooltip={redoTip} shortcut="Ctrl+Y" size="sm" variant="ghost" icon={<Redo2 size={14} />} disabled={session.historyState.redo === 0} onClick={session.redo} />
         <span className="studioHeaderDivider" aria-hidden="true" />
         <StudioMenuButton icon={<FolderOpen size={14} />} label="Open" menuLabel="Open" sections={openSections} minWidth={240} />
-        <Button size="sm" icon={<Workflow size={14} />} active={graphOpen} aria-pressed={graphOpen} disabled={!session.selectedRef} onClick={toggleGraph} tooltip="Show the selected material's node graph under the viewport">
+        <Button size="sm" icon={<Workflow size={14} />} active={graphOpen} aria-pressed={graphOpen} disabled={!session.selectedRef || !!session.instance?.link} onClick={toggleGraph} tooltip={session.instance?.link ? 'Open the parent material to edit its graph' : "Show the selected material's node graph under the viewport"}>
           Shader graph
         </Button>
         <span className="studioSplit">
@@ -609,6 +663,11 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
           </Button>
           <StudioMenuButton variant="primary" menuLabel="Export options" tooltip="More ways to export" sections={exportSections} align="end" minWidth={260} disabled={session.doc === null} className="studioSplitArrow" />
         </span>
+        <input ref={importInput} type="file" accept=".brres,.szs,.u8,.arc" className="studioFileInput" aria-label="Import geometry"
+          onChange={event => {
+            void importFile(event.currentTarget.files?.[0]);
+            event.currentTarget.value = '';
+          }} />
         <input
           ref={fileInputRef}
           type="file"
@@ -665,9 +724,10 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
               onReady={(api) => {
                 viewportApiRef.current = api;
               }}
-              onPickMesh={(pick) => {
+              onPickMesh={(pick, selectMaterial) => {
                 if (!pick) return;
-                session.selectMaterial({ archivePath: pick.archivePath, modelName: pick.modelName, materialName: pick.materialName });
+                if (selectMaterial) session.selectMaterial({ archivePath: pick.archivePath, modelName: pick.modelName, materialName: pick.materialName });
+                else session.selectMesh(pick);
               }}
               onHoverMesh={session.setHoveredMesh}
               overlay={
@@ -680,21 +740,45 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
                     frameTooltip={session.selectedMeshes.length > 0 ? 'Frame the selected part' : 'Frame the model'}
                   />
                   {session.selectedRef && session.selectedTexture === null && (
-                    <p className="studioViewSelection">
-                      <strong title={session.selectedRef.materialName}>{selectedLabel}</strong>
-                      <span>
-                        {session.selectedMeshes.length} mesh{session.selectedMeshes.length === 1 ? '' : 'es'}
-                      </span>
-                    </p>
+                    <div className="studioViewSelection">
+                      {session.selectedMesh ? <>
+                        <strong title={session.selectedMesh.shapeName}>{session.selectedMesh.shapeName}</strong>
+                        <Button size="sm" variant="ghost" tooltip="Select all meshes using this material" shortcut="Ctrl+click"
+                          onClick={() => session.selectMaterial(session.selectedRef)}>Material</Button>
+                        <Select label="Assign material to selected mesh" size="sm" value={materialKey}
+                          onChange={value => {
+                            const next = copyCandidates.find(ref => materialRefKey(ref) === value);
+                            if (next && session.selectedMesh) session.assignMaterial(session.selectedMesh, next);
+                          }}>
+                          <option value={materialKey}>{selectedLabel}</option>
+                          {copyCandidates.map(ref => <option key={materialRefKey(ref)} value={materialRefKey(ref)}>{labelForMaterial(ref)}</option>)}
+                        </Select>
+                      </> : <>
+                        <strong title={session.selectedRef.materialName}>{selectedLabel}</strong>
+                        <span>{session.selectedMeshes.length} mesh{session.selectedMeshes.length === 1 ? '' : 'es'}</span>
+                      </>}
+                      <Button size="sm" active={session.isolated} aria-pressed={session.isolated} disabled={!session.selectedMeshes.length}
+                        onClick={() => session.setIsolated(!session.isolated)}>{session.isolated ? 'Show all' : 'Isolate'}</Button>
+                      {session.selectedMesh && <Button size="sm" active={tool === 'uv'} aria-pressed={tool === 'uv'} onClick={() => toggleTool('uv')}>UVs</Button>}
+                      {!session.instance?.link && !!session.materialDoc?.samplers.length && <Button size="sm" active={tool === 'keys'}
+                        aria-pressed={tool === 'keys'} onClick={() => toggleTool('keys')} tooltip="Edit texture keyframes">UV keys</Button>}
+                    </div>
                   )}
-                  {imageOverViewport && <p className="studioViewDropHint">{session.hoveredMesh ? `Put the image on ${labelForMaterial(session.hoveredMesh)}` : 'Drop on a part of the model'}</p>}
+                  {imageOverViewport && <p className="studioViewDropHint">{session.hoveredMesh
+                    ? materialDrag ? 'Assign to ' + session.hoveredMesh.shapeName : 'Put the image on ' + labelForMaterial(session.hoveredMesh)
+                    : 'Drop on a part of the model'}</p>}
                 </>
               }
             />
           </div>
 
+          {tool === 'uv' && session.selectedMesh && archiveBytes &&
+            <StudioUvPanel key={studioMeshKey(session.selectedMesh) + ':' + session.textureRevision} bytes={archiveBytes} session={session} sources={sources} />}
+          {tool === 'keys' && <StudioKeyframes key={materialKey} session={session} />}
+          {tool === 'bones' && activeClip && <BoneKeyframes key={activeClip.id} session={session} clip={activeClip} />}
           {animates && (
-            <StudioTransportBar transport={session.transport} onChange={session.setTransport} duration={session.timelineDuration} clips={clips} onPlayClip={session.playClip} />
+            <StudioTransportBar transport={session.transport} onChange={session.setTransport} duration={session.timelineDuration} clips={clips}
+              onPlayClip={session.playClip} keysOpen={tool === 'bones'} onToggleKeys={() => toggleTool('bones')} />
           )}
 
           {graphOpen && session.selectedRef && (
@@ -781,6 +865,8 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
               ) : (
                 <MaterialInspector
                   key={materialKey}
+                  instance={session.instance}
+                  onFrameGeometry={session.selectedMeshes.length ? () => viewportApiRef.current?.frameMesh(session.selectedMeshes[0]) : undefined}
                   materialRef={session.selectedRef}
                   displayName={selectedLabel}
                   doc={session.materialDoc}
@@ -824,6 +910,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         {linkedTrack && <span className="studioStatusHint">Edits go into {linkedTrack.origin.trackName}</span>}
       </div>
 
+      {importing && <StudioImport models={importing} session={session} close={() => setImporting(null)} />}
       {pendingAction && (
         <ConfirmDialog
           title="Export your changes?"

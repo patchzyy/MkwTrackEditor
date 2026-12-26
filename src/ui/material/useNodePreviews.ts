@@ -16,7 +16,7 @@ const NODES_PER_FRAME = 4;
 /** Decoded layer images by archive bytes and texture name, so an edit does not decode again. */
 const imageCache = new WeakMap<Uint8Array, Map<string, Promise<PreviewImage | null>>>();
 
-function decodedImage(archiveBytes: Uint8Array, texture: VisualTextureInfo, palette: string): Promise<PreviewImage | null> {
+export function decodedImage(archiveBytes: Uint8Array, texture: VisualTextureInfo, palette: string): Promise<PreviewImage | null> {
   let byName = imageCache.get(archiveBytes);
   if (!byName) {
     byName = new Map();

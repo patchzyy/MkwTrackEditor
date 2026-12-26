@@ -45,3 +45,14 @@ export function issueCounts(rows: readonly IssueRow[]): { errors: number; warnin
   const errors = rows.filter((row) => row.level === 'error').length;
   return { errors, warnings: rows.length - errors };
 }
+
+export type IssueFilter = 'all' | 'error' | 'warning' | 'repairable';
+
+export function filterIssueRows(rows: readonly IssueRow[], filter: IssueFilter, search: string) {
+  const query = search.trim().toLowerCase();
+  if (!query && filter === 'all') return rows;
+  return rows.filter(row => {
+    if (filter === 'repairable' ? !row.fix : filter !== 'all' && row.level !== filter) return false;
+    return !query || [row.text, row.detail, row.entityId, row.fix?.label].some(value => value?.toLowerCase().includes(query));
+  });
+}

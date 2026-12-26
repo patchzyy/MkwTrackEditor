@@ -489,6 +489,7 @@ export function findMatchingEntity(document: KmpDocument, template: KmpEntity): 
 
 export function getSelectionIdAfterRoutePointDeletion(before: KmpDocument, after: KmpDocument, deleted: KmpEntity): string | null {
   if (deleted.routePoint) {
+    if (after.routes.length < before.routes.length) return null;
     const route = after.routes[deleted.routePoint.routeIndex];
     if (!route || route.points.length === 0) return null;
     const nextPointIndex = Math.max(0, Math.min(deleted.routePoint.pointIndex - 1, route.points.length - 1));

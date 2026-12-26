@@ -13,6 +13,9 @@ public:
     void init() override {
         ObjectBreakable::init();
         m_state = 0;
+        if (getUnit()) {
+            disableCollision();
+        }
     }
 
     void calc() override;
@@ -24,9 +27,10 @@ public:
 
     /// @addr{0x8077E444}
     void enableCollision() override {
-        ObjectBreakable::enableCollision();
+        ObjectWoodbox::enableCollision();
         m_railInterpolator->init(0.0f, 0);
         m_railInterpolator->setPerPointVelocities(true);
+        setPos(m_railInterpolator->curPos());
     }
 
 private:

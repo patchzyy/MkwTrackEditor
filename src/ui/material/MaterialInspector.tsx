@@ -11,9 +11,11 @@ import type { GraphNodeChange } from './AnimationNodeDetails';
 import { GraphNodeDetails } from './GraphNodeDetails';
 import { NODE_SUMMARY, nodeCaption, nodeTitle, type EditorGraphNode, type EditorShaderGraph } from './graphModel';
 import type { MaterialEdit } from './looks';
+import type { InstanceControls } from './instances';
+import { MaterialPreview, MaterialSwatch } from './MaterialPreview';
 import { addLayer, MAX_SAMPLERS, patchSampler } from './materialDoc';
 import { nodeViews } from './nodes/views';
-import { AppearanceCategory, BlockedLine, LookCategory, MaterialAdvancedCategory, materialFacts, TexturesCategory } from './SimpleMaterialSections';
+import { AppearanceCategory, BlockedLine, InstanceRows, LookCategory, MaterialAdvancedCategory, materialFacts, TexturesCategory } from './SimpleMaterialSections';
 import { useArchiveTextures } from './useArchiveTextures';
 import { useSimpleMaterial } from './useSimpleMaterial';
 import './details.css';
@@ -32,6 +34,8 @@ export interface ImportedTexture {
 }
 
 export interface MaterialInspectorProps {
+  instance?: InstanceControls;
+  onFrameGeometry?: () => void;
   materialRef: GxMaterialRef | null;
   displayName?: string;
   doc: GxMaterialDoc | null;
@@ -172,6 +176,8 @@ function BackBar({ name, onBack }: { name: string; onBack?: () => void }) {
 }
 
 function MaterialOverview({
+  instance,
+  onFrameGeometry,
   importLayer,
   displayName,
   doc,
@@ -208,8 +214,10 @@ function MaterialOverview({
     onImportTexture,
   });
   const main = textureInfos.find((entry) => entry.name === doc.samplers[0]?.texture) ?? null;
+  const preview = material.library && material.ctx ? { library: material.library, ctx: material.ctx, textures: textureInfos, bytes: archiveBytes } : null;
+  const link = instance?.link;
   const menu = [
-    ...(onResetMaterial ? [{ id: 'reset', label: 'Reset to original', icon: <RotateCcw size={14} />, onSelect: onResetMaterial }] : []),
+    ...(onResetMaterial && !link ? [{ id: 'reset', label: 'Reset to original', icon: <RotateCcw size={14} />, onSelect: onResetMaterial }] : []),
     ...(onCopyLook ? [{ id: 'copy', label: 'Copy look to other materials', icon: <Copy size={14} />, onSelect: onCopyLook }] : []),
   ];
   return (
@@ -220,7 +228,7 @@ function MaterialOverview({
           title={doc.name}
           displayName={displayName}
           onRename={(name) => onChange({ ...doc, name }, { status: `Renamed the material to ${name}.` })}
-          typeName={materialFacts(doc, material.ctx?.graph ?? null)}
+          typeName={link ? 'Material instance' : materialFacts(doc, material.ctx?.graph ?? null)}
           badge={meshCount > 1 ? `${meshCount} meshes` : undefined}
           description={material.current ? `${material.current.title} look. ${material.current.description}` : undefined}
           media={main ? <TexturePreview archivePath={archivePath} archiveBytes={archiveBytes} texture={main} revision={textureRevision} /> : <Palette size={18} aria-hidden="true" />}
@@ -228,30 +236,45 @@ function MaterialOverview({
         />
       }
     >
-      <BlockedLine material={material} onEditShaderGraph={onEditShaderGraph} />
-      <LookCategory material={material} onEditShaderGraph={onEditShaderGraph} />
-      <TexturesCategory
-        material={material}
-        doc={doc}
-        textures={textureInfos}
-        archivePath={archivePath}
-        archiveBytes={archiveBytes}
-        onChange={onChange}
-        onReplaceTexture={onReplaceTexture}
-        onSaveTexture={onSaveTexture}
-        textureRevision={textureRevision}
-      />
-      <AppearanceCategory material={material} doc={doc} textures={textureInfos} onChange={onChange} />
-      <MaterialAdvancedCategory
-        doc={doc}
-        graph={material.ctx?.graph ?? null}
-        issues={issues}
-        summary={summary}
-        textures={textureInfos}
-        onChange={onChange}
-        onImportTexture={importLayer}
-        onChangeGraph={graph ? onChangeGraph : undefined}
-      />
+      {preview && <MaterialPreview {...preview} onFrameGeometry={onFrameGeometry} />}
+      {link ? (
+        <DetailsCategory name="Instance parameters" badge={String(Object.keys(link.overrides).length) + ' overrides'}>
+          <InstanceRows {...instance} link={link} doc={doc} textureNames={textureNames} />
+        </DetailsCategory>
+      ) : (
+        <>
+          {instance && <div className="materialInstanceActions">
+            <Button size="sm" icon={<Copy size={12} />} disabled={!instance.create} onClick={instance.create}
+              tooltip="Link a new material to this one. Links stay in this browser. Each copy exports as a Wii material.">Make instance</Button>
+            {!!instance.count && <span>{instance.count} linked</span>}
+          </div>}
+          <BlockedLine material={material} onEditShaderGraph={onEditShaderGraph} />
+          <LookCategory material={material} onEditShaderGraph={onEditShaderGraph}
+            swatch={preview ? preset => <MaterialSwatch {...preview} preset={preset} /> : undefined} />
+          <TexturesCategory
+            material={material}
+            doc={doc}
+            textures={textureInfos}
+            archivePath={archivePath}
+            archiveBytes={archiveBytes}
+            onChange={onChange}
+            onReplaceTexture={onReplaceTexture}
+            onSaveTexture={onSaveTexture}
+            textureRevision={textureRevision}
+          />
+          <AppearanceCategory material={material} doc={doc} textures={textureInfos} onChange={onChange} />
+          <MaterialAdvancedCategory
+            doc={doc}
+            graph={material.ctx?.graph ?? null}
+            issues={issues}
+            summary={summary}
+            textures={textureInfos}
+            onChange={onChange}
+            onImportTexture={importLayer}
+            onChangeGraph={graph ? onChangeGraph : undefined}
+          />
+        </>
+      )}
     </DetailsSheet>
   );
 }

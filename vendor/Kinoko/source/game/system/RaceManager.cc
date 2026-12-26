@@ -1,4 +1,6 @@
 #include "RaceManager.hh"
+#include "EditorStart.hh"
+#include "game/system/RetroRewind.hh"
 
 #include "game/system/CourseMap.hh"
 #include "game/system/KPadDirector.hh"
@@ -19,6 +21,11 @@ void RaceManager::init() {
 /// @addr{0x805362DC}
 /// @todo When expanding to other gamemodes, we will need to pass the player index
 void RaceManager::findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles) {
+    if (EditorStart::enabled) {
+        pos = EditorStart::position;
+        angles = EGG::Vector3f(0.0f, EditorStart::yaw, 0.0f);
+        return;
+    }
     u32 placement = 1;
     u32 playerCount = 1;
     u32 startPointIdx = 0;
@@ -127,12 +134,36 @@ void RaceManager::Player::init() {
     auto *courseMap = CourseMap::Instance();
 
     if (courseMap->getCheckPointCount() != 0 && courseMap->getCheckPathCount() != 0) {
-        const EGG::Vector3f &pos = Kart::KartObjectManager::Instance()->object(0)->pos();
-        f32 distanceRatio;
-        s16 checkpointId = courseMap->findSector(pos, 0, distanceRatio);
+        const auto &pos = EditorStart::enabled ? EditorStart::position :
+                Kart::KartObjectManager::Instance()->object(0)->pos();
+        f32 distanceRatio = 0.0f;
+        s16 checkpointId = -1;
+        if (EditorStart::enabled) {
+            // a custom start can be far beyond the normal local sector search
+            for (u16 i = 0; i < courseMap->getCheckPointCount(); ++i) {
+                if (!courseMap->checkPath()->findCheckpathForCheckpoint(i)) continue;
+                if (courseMap->getCheckPoint(i)->checkSectorAndDistanceRatio(pos, distanceRatio) ==
+                        MapdataCheckPoint::SectorOccupancy::InsideSector) {
+                    checkpointId = i;
+                    break;
+                }
+            }
+        } else {
+            checkpointId = courseMap->findSector(pos, 0, distanceRatio);
+        }
 
         m_checkpointId = std::max<s16>(0, checkpointId);
-        m_jugemId = courseMap->getCheckPoint(m_checkpointId)->jugemIndex();
+        const auto *sector = courseMap->getCheckPoint(m_checkpointId);
+        m_jugemId = sector->jugemIndex();
+        if (EditorStart::enabled && checkpointId >= 0) {
+            bool beforeFinish = false;
+            for (u16 i = 0; i < sector->nextCount(); ++i) {
+                beforeFinish |= sector->nextPoint(i)->isFinishLine();
+            }
+            m_currentLap = beforeFinish ? 0 : 1;
+            calcCheckpoint(m_checkpointId, distanceRatio);
+            m_raceCompletion = static_cast<f32>(m_currentLap) + m_lapCompletion;
+        }
     } else {
         m_jugemId = 0;
     }
@@ -158,6 +189,7 @@ void RaceManager::Player::calc() {
     System::MapdataCheckPoint *checkpoint = nullptr;
 
     if (m_checkpointFactor < 0.0f || m_checkpointId != checkpointId) {
+        if (!courseMap->checkPath()->findCheckpathForCheckpoint(checkpointId)) return;
         checkpoint = calcCheckpoint(checkpointId, distanceRatio);
     } else {
         checkpoint = CourseMap::Instance()->getCheckPoint(m_checkpointId);
@@ -168,7 +200,12 @@ void RaceManager::Player::calc() {
     m_raceCompletion = std::min(m_raceCompletion, static_cast<f32>(m_currentLap) + 0.99999f);
 
     const EGG::Vector3f &bodyFront = kart->bodyFront();
-    if (bodyFront.x != 0.0f && bodyFront.z != 0.0f) {
+    if (const auto *normal = RetroRewind::GateNormal(checkpoint->id())) {
+        auto front = bodyFront;
+        if (front.normalise() > 0.0f) {
+            m_drivingWrongWay = normal->dot(front) <= -0.5f;
+        }
+    } else if (bodyFront.x != 0.0f && bodyFront.z != 0.0f) {
         EGG::Vector2f frontXZ = EGG::Vector2f(bodyFront.x, bodyFront.z);
         frontXZ.normalise();
         m_drivingWrongWay = checkpoint->dir().dot(frontXZ) <= -0.5f;
@@ -200,6 +237,7 @@ MapdataCheckPoint *RaceManager::Player::calcCheckpoint(u16 checkpointId, f32 dis
     auto *courseMap = CourseMap::Instance();
 
     u16 oldCheckpointId = m_checkpointId;
+    const bool initialize = EditorStart::enabled && m_checkpointFactor < 0.0f;
     m_checkpointId = checkpointId;
 
     f32 lapProportion = courseMap->checkPath()->lapProportion();
@@ -213,6 +251,10 @@ MapdataCheckPoint *RaceManager::Player::calcCheckpoint(u16 checkpointId, f32 dis
     f32 deltaLapCompletion = m_lapCompletion - newLapCompletion;
 
     MapdataCheckPoint *newCheckpoint = courseMap->getCheckPoint(checkpointId);
+    if (initialize) {
+        m_lapCompletion = newLapCompletion;
+        return newCheckpoint;
+    }
     const MapdataCheckPoint *oldCheckpoint = courseMap->getCheckPoint(oldCheckpointId);
 
     s8 newJugemIdx = newCheckpoint->jugemIndex();
@@ -286,7 +328,10 @@ void RaceManager::Player::incrementLap() {
     ASSERT(static_cast<size_t>(m_maxLap - 1) < m_lapTimers.size());
     m_lapTimers[m_maxLap - 1] = timer;
 
-    if (m_maxLap >= 3) {
+    const auto *stage = CourseMap::Instance()->getStageInfo();
+    const u8 count = stage ? stage->lapCount() : 0;
+    const int laps = count && count <= m_lapTimers.size() ? count : 3;
+    if (m_maxLap >= laps) {
         endRace(timer);
     } else {
         m_maxLap = m_currentLap;

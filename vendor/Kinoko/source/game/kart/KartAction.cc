@@ -9,7 +9,10 @@
 
 #include <egg/math/Math.hh>
 
+#include "game/system/RetroRewind.hh"
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 /// @addr{0x805672CC}
 KartAction::KartAction()
@@ -48,6 +51,8 @@ void KartAction::calcVehicleSpeed() {
 /// @return Whether or not the action was started.
 bool KartAction::start(Action action) {
     ASSERT(action != Action::None);
+    auto *items = Item::ItemDirector::Instance();
+    if (items && items->kartItem(0).invincible()) return false;
 
     auto &status = KartObjectProxy::status();
 
@@ -127,7 +132,7 @@ void KartAction::calcSideFromHitDepthAndTranslation() {
     calcSideFromHitDepth();
 
     EGG::Vector3f cross = m_translation.cross(m_side);
-    f32 sign = (cross.y > 0.0f) ? 1.0f : -1.0f;
+    f32 sign = (RR::Height(cross) > 0.0f) ? 1.0f : -1.0f;
 
     EGG::Vector3f worldSide = EGG::Vector3f::ey.cross(m_translation);
     worldSide.normalise();
@@ -225,7 +230,7 @@ void KartAction::startLaunch(f32 extVelScalar, f32 extVelKart, f32 extVelBike, f
     m_targetRot = 360.0f * numRotations;
 
     EGG::Vector3f extVel = EGG::Vector3f::zero;
-    extVel.y = isBike() ? extVelBike : extVelKart;
+    RR::SetHeight(extVel, isBike() ? extVelBike : extVelKart);
 
     if (param6 == 0) {
         m_hitDepth = move()->dir();
@@ -424,7 +429,7 @@ bool KartAction::calcAction4() {
     if (status.onBit(eStatus::GroundStart)) {
         if (m_groundStartLaunchTimer++ == 0) {
             EGG::Vector3f extVel = dynamics()->extVel();
-            extVel.y = 25.0f;
+            RR::SetHeight(extVel, 25.0f);
             dynamics()->setExtVel(extVel);
         }
     }
@@ -490,14 +495,14 @@ bool KartAction::calcLargeFlipAction() {
     auto &status = KartObjectProxy::status();
     bool touchingGround = status.onBit(eStatus::TouchingGround);
 
-    if (m_flags.offBit(eFlags::LandingFromFlip) && touchingGround && move()->up().y > 0.0f &&
+    if (m_flags.offBit(eFlags::LandingFromFlip) && touchingGround && RR::Height(move()->up()) > 0.0f &&
             m_frame > 50) {
         m_flags.setBit(eFlags::LandingFromFlip);
         dynamics()->setExtVel(move()->up().proj(EGG::Vector3f::ey) * BOUNCE_FACTOR);
     }
 
     if ((m_currentAction != Action::UNK_8 && m_frame < 10) || !touchingGround) {
-        dynamics()->setExtVel(EGG::Vector3f(0.0f, dynamics()->extVel().y, 0.0f));
+        dynamics()->setExtVel(RR::Up() * RR::Height(dynamics()->extVel()));
     }
 
     if ((touchingGround && move()->up().dot(EGG::Vector3f::ey) > 0.0f) || m_frame >= 300) {
@@ -534,7 +539,7 @@ bool KartAction::calcLargeFlipAction() {
 /// @addr{0x80569A1C}
 bool KartAction::calcPressAction() {
     EGG::Vector3f extVel = KartObjectProxy::extVel();
-    extVel.y = std::min(0.0f, extVel.y);
+    RR::SetHeight(extVel, std::min(0.0f, RR::Height(extVel)));
     dynamics()->setExtVel(extVel);
 
     return m_frame > m_crushTimer;

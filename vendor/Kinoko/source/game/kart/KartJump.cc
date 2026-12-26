@@ -10,7 +10,10 @@
 
 #include <egg/math/Math.hh>
 
+#include "game/system/RetroRewind.hh"
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 /// @addr{0x80575A44}
 KartJump::KartJump(KartMove *move) : m_move(move) {
@@ -189,8 +192,8 @@ void KartJump::setAngle(const EGG::Vector3f &left) {
             }},
     }};
 
-    f32 vel1YDot = m_move->vel1Dir().dot(EGG::Vector3f::ey);
-    EGG::Vector3f vel1YCross = m_move->vel1Dir().cross(EGG::Vector3f::ey);
+    f32 vel1YDot = m_move->vel1Dir().dot(RR::Up());
+    EGG::Vector3f vel1YCross = m_move->vel1Dir().cross(RR::Up());
     f32 vel1YCrossMag = vel1YCross.length();
     f32 pitch = EGG::Mathf::abs(EGG::Mathf::atan2(vel1YCrossMag, vel1YDot));
     f32 angle = 90.0f - (pitch * RAD2DEG);

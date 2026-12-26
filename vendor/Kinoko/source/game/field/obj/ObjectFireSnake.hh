@@ -10,6 +10,10 @@ public:
     ObjectFireSnakeKid(const System::MapdataGeoObj &params);
     ~ObjectFireSnakeKid() override;
 
+    [[nodiscard]] bool editorVisible() const override {
+        return getUnit() != nullptr;
+    }
+
     /// @addr{0x806C2B60}
     [[nodiscard]] u32 loadFlags() const override {
         return 1;
@@ -23,6 +27,14 @@ public:
 
     void init() override;
     void calc() override;
+
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        return index < m_kids.size() ? m_kids[index] : nullptr;
+    }
+
+    [[nodiscard]] bool editorVisible() const override {
+        return m_currentStateId >= 1 && m_currentStateId <= 4;
+    }
 
     /// @addr{0x806C2A5C}
     [[nodiscard]] u32 loadFlags() const override {
@@ -49,7 +61,7 @@ public:
 protected:
     void calcChildren();
 
-    EGG::Vector3f m_sunPos;
+    EGG::Vector3f m_sunPos = EGG::Vector3f::zero;
     EGG::Vector3f m_initialPos;
     EGG::Vector3f m_initRot;
     EGG::Vector3f m_visualPos;

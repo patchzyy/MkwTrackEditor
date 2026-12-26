@@ -7,6 +7,7 @@
 export {
   listArchiveMaterials,
   decodeMaterial,
+  paletteForTexture,
   applyMaterial,
   addTexture,
   removeTexture,
@@ -37,7 +38,8 @@ export { COMPILE_PASSES, createCompilePassContext, originOf, edgeOriginOf } from
 export type { CompilePass, CompilePassContext, CompilePassState, CompileFinisher } from './compilePipeline';
 export { flattenGraph, flattenReroutes, expandMacros, needsFlatten } from './graphFlatten';
 export type { FlattenResult } from './graphFlatten';
-export { previewGraph, renderNodePreview } from './nodePreview';
+export { previewGraph, renderNodePreview, renderMaterialPreview } from './nodePreview';
+export { packColor, unpackColor } from './graphAnimation';
 export type { NodePreview, NodePreviewOptions, PreviewImage } from './nodePreview';
 export { allNodeCores, nodeCore, graphNodeSpec, isPolymorphicNodeType, nodeTypeEmitsStage, defineNodeCore, ROUTE_NODE_TYPES, UNKNOWN_NODE_SPEC } from './nodes';
 export type { NodeCoreDef, GraphExpansion, ExpandContext, NodeLowerApi, NodeOperand, NodeStageOptions } from './nodes';
@@ -68,7 +70,7 @@ export {
 } from './graphLayout';
 export type { GraphNodeSize, MeasureGraphNode } from './graphLayout';
 export { SHADER_GRAPH_PRESETS, PRESET_WANTS_LIGHTING } from './presets';
-export { BUNDLED_REFLECTION_MAPS, encodeReflectionMap, looksLikeReflectionMap } from './reflectionMaps';
+export { BUNDLED_REFLECTION_MAPS, drawReflectionMap, encodeReflectionMap, looksLikeReflectionMap } from './reflectionMaps';
 export type { BundledReflectionMap } from './reflectionMaps';
 
 export { GX_LIMITS, collectMaterialIssues, validateMaterialDoc } from './materialCodec';

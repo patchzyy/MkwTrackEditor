@@ -1,6 +1,7 @@
 #include "ObjectKuribo.hh"
 
 #include "game/field/CollisionDirector.hh"
+#include "game/item/ItemDirector.hh"
 
 #include <cmath>
 
@@ -43,8 +44,53 @@ void ObjectKuribo::calc() {
     m_animTimer = ::fmodf(static_cast<f32>(m_frameCount) * m_animStep, m_maxAnimTimer);
 
     StateManager::calc();
+    if (m_hitAge >= 0) {
+        calcDamage();
+    }
 
     ++m_frameCount;
+}
+
+void ObjectKuribo::onItemHit(EGG::Vector3f &, bool) {
+    if (m_hitAge >= 0) {
+        return;
+    }
+    disableCollision();
+    m_hitAge = 0;
+    m_squashFrames = 0;
+    m_reviveFrame = -1;
+    m_hitAnimFrame = m_animTimer;
+    m_normalScale = scale();
+    if (auto *items = Item::ItemDirector::Instance()) {
+        items->kartItem(0).dropMushroom(pos());
+    }
+}
+
+// 0x806dc5e0 and 0x806dc9f4. rail motion continues throughout the squash and rebound.
+void ObjectKuribo::calcDamage() {
+    if (!m_squashFrames) {
+        const f32 amplitude = scale().y < m_normalScale.y ? 1.0f : 0.5f;
+        const f32 height = 1.0f + amplitude * EGG::Mathf::SinFIdx(m_hitAge * (256.0f / 20.0f));
+        if (height < 0.1f) {
+            m_squashFrames = m_hitAge;
+            setScale(EGG::Vector3f(m_normalScale.x * 1.5f, m_normalScale.y * 0.1f,
+                    m_normalScale.z * 1.5f));
+        } else {
+            const f32 width = std::min(1.5f, 1.0f + 0.1f * std::max(0, m_hitAge - 10));
+            setScale(EGG::Vector3f(m_normalScale.x * width, m_normalScale.y * height,
+                    m_normalScale.z * width));
+        }
+    } else if (m_hitAge > static_cast<s16>(m_mapObj->setting(0))) {
+        const f32 height = 1.5f * EGG::Mathf::SinFIdx(++m_reviveFrame * (256.0f / 40.0f));
+        if (m_reviveFrame > 10 && height <= 1.0f) {
+            m_hitAge = -1;
+            setScale(m_normalScale);
+            enableCollision();
+            return;
+        }
+        setScale(EGG::Vector3f(m_normalScale.x, m_normalScale.y * height, m_normalScale.z));
+    }
+    ++m_hitAge;
 }
 
 /// @addr{0x806dd278}

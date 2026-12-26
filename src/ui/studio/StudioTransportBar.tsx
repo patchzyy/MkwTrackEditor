@@ -1,5 +1,5 @@
 import { ChevronsLeft, ChevronsRight, Pause, Play, Repeat, SkipBack } from 'lucide-react';
-import { IconButton, Select } from '../components';
+import { Button, IconButton, Select } from '../components';
 import {
   clampFrame,
   formatTransportPosition,
@@ -20,6 +20,8 @@ export interface StudioTransportBarProps {
   /** Skeletal clips; the dropdown picks which one plays. */
   clips: readonly StudioAnimationEntry[];
   onPlayClip: (archivePath: string, name: string) => void;
+  keysOpen?: boolean;
+  onToggleKeys?: () => void;
 }
 
 /**
@@ -27,7 +29,7 @@ export interface StudioTransportBarProps {
  * runs everything that is on, because the game plays a driver's skeleton and its kart's texture
  * motion together. The host hides the bar when nothing in the file animates.
  */
-export function StudioTransportBar({ transport, onChange, duration, clips, onPlayClip }: StudioTransportBarProps) {
+export function StudioTransportBar({ transport, onChange, duration, clips, onPlayClip, keysOpen, onToggleKeys }: StudioTransportBarProps) {
   const disabled = duration <= 0;
   const frame = clampFrame(transport.frame, duration);
   const files = new Set(clips.map((clip) => clip.archivePath));
@@ -56,6 +58,8 @@ export function StudioTransportBar({ transport, onChange, duration, clips, onPla
           ))}
         </Select>
       )}
+      {active && onToggleKeys && <Button size="sm" active={keysOpen} aria-pressed={keysOpen} onClick={onToggleKeys}
+        tooltip="Edit position, rotation and scale keyframes for this clip">Bone keys</Button>}
       <IconButton
         tooltip="Back to the start"
         tooltipSide="top"

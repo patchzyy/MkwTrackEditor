@@ -4,7 +4,7 @@ import { listBrresTextures } from '../../lib/tex0Brres';
 import type { TrackDocument } from '../../lib/track';
 
 export type VisualArchiveRole = 'course' | 'skybox' | 'minimap' | 'object';
-export type VisualAnimationKind = 'srt0' | 'pat0' | 'clr0' | 'chr0' | 'vis0' | 'scn0';
+export type VisualAnimationKind = 'srt0' | 'pat0' | 'clr0' | 'chr0' | 'vis0' | 'shp0' | 'scn0';
 
 export interface VisualMaterialInfo {
   index: number;
@@ -199,6 +199,7 @@ export async function readVisualArchive(path: string, bytes: Uint8Array): Promis
   pushAnimations('clr0', rres.clr0);
   pushAnimations('chr0', rres.chr0);
   pushAnimations('vis0', rres.vis0);
+  pushAnimations('shp0', rres.shp0);
   pushAnimations('scn0', rres.scn0);
 
   return { ...base, models, textures, animations };
@@ -285,6 +286,7 @@ const ANIMATION_KIND_LABELS: Record<VisualAnimationKind, string> = {
   clr0: 'Colour',
   chr0: 'Bone',
   vis0: 'Visibility',
+  shp0: 'Shape morph',
   scn0: 'Scene lighting',
 };
 
@@ -304,7 +306,7 @@ export type VisualSelection =
 export interface VisualAnimationRow extends VisualAnimationInfo {
   /** True when the renderer is currently playing this animation. */
   enabled: boolean;
-  /** False when the renderer cannot play this kind (SCN0) or has not loaded the archive. */
+  /** false for clips with no playable targets or for unloaded archives */
   togglable: boolean;
 }
 

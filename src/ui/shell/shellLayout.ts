@@ -5,8 +5,14 @@
 
 export type DrawerTab = 'content' | 'timeline' | 'issues';
 export type SideTab = 'details' | 'world';
+export type DockSide = 'left' | 'right';
+export type DockPanel = 'outliner' | 'inspector' | 'drawer';
 
 export interface ShellLayout {
+  inspectorDock: DockSide;
+  outlinerDock: DockSide;
+  outlinerWidth: number;
+  drawerDock: 'top' | 'bottom';
   /** Width of the right column (Outliner over Details/World), in px. */
   sideWidth: number;
   sideOpen: boolean;
@@ -30,6 +36,10 @@ export const OUTLINER_MIN_SHARE = 0.15;
 export const OUTLINER_MAX_SHARE = 0.85;
 
 export const DEFAULT_SHELL_LAYOUT: ShellLayout = {
+  inspectorDock: 'right',
+  outlinerDock: 'right',
+  outlinerWidth: 300,
+  drawerDock: 'bottom',
   sideWidth: 360,
   sideOpen: true,
   outlinerShare: 0.42,
@@ -81,6 +91,10 @@ export function parseShellLayout(raw: string | null): ShellLayout {
   }
   const d = DEFAULT_SHELL_LAYOUT;
   return {
+    inspectorDock: readChoice(parsed.inspectorDock, ['left', 'right'], d.inspectorDock),
+    outlinerDock: readChoice(parsed.outlinerDock, ['left', 'right'], d.outlinerDock),
+    outlinerWidth: readNumber(parsed.outlinerWidth, d.outlinerWidth, SIDE_MIN_WIDTH, SIDE_MAX_WIDTH),
+    drawerDock: readChoice(parsed.drawerDock, ['top', 'bottom'], d.drawerDock),
     sideWidth: readNumber(parsed.sideWidth, d.sideWidth, SIDE_MIN_WIDTH, SIDE_MAX_WIDTH),
     sideOpen: readBoolean(parsed.sideOpen, d.sideOpen),
     outlinerShare: readNumber(parsed.outlinerShare, d.outlinerShare, OUTLINER_MIN_SHARE, OUTLINER_MAX_SHARE),
@@ -89,6 +103,22 @@ export function parseShellLayout(raw: string | null): ShellLayout {
     drawerHeight: readNumber(parsed.drawerHeight, d.drawerHeight, DRAWER_MIN_HEIGHT, DRAWER_MAX_HEIGHT),
     drawerOpen: readBoolean(parsed.drawerOpen, d.drawerOpen),
     drawerTab: readChoice(parsed.drawerTab, DRAWER_TABS, d.drawerTab),
+  };
+}
+
+// stack narrow layouts temporarily without changing the saved docks
+export function fitShellLayout(layout: ShellLayout, width: number, height: number) {
+  const canSplit = width >= SIDE_MIN_WIDTH * 2 + 364;
+  const split = layout.outlinerOpen && layout.outlinerDock !== layout.inspectorDock && canSplit;
+  const sideWidth = fitSideWidth(layout.sideWidth, width - (split ? SIDE_MIN_WIDTH + 2 : 0));
+  const outlinerWidth = fitSideWidth(layout.outlinerWidth, width - sideWidth - 2);
+  return {
+    ...layout,
+    sideWidth,
+    outlinerWidth,
+    drawerHeight: fitDrawerHeight(layout.drawerHeight, height),
+    canSplit,
+    split,
   };
 }
 

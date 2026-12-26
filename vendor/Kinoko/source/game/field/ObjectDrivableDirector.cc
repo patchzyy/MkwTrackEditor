@@ -13,11 +13,15 @@ void ObjectDrivableDirector::init() {
 /// @addr{0x8081B618}
 void ObjectDrivableDirector::calc() {
     for (auto *&obj : m_calcObjects) {
-        obj->calc();
+        if (obj->conditionActive()) {
+            obj->calc();
+        }
     }
 
     for (auto *&obj : m_calcObjects) {
-        obj->calcModel();
+        if (obj->conditionActive()) {
+            obj->calcModel();
+        }
     }
 }
 

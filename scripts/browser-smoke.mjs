@@ -148,7 +148,7 @@ try {
     } catch (error) {
       failures.push(`[${profile.name}] ${error.message}`);
     } finally {
-      cleanupUserDataDir(userDataDir);
+      if (!process.env.SMOKE_KEEP_PROFILE) cleanupUserDataDir(userDataDir);
     }
   }
 

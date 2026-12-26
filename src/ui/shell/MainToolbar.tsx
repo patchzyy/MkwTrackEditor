@@ -1,4 +1,4 @@
-import { Download, Eye, Gamepad2, Keyboard, MousePointer2, PenLine, Plus, Spline } from 'lucide-react';
+import { Download, Eye, Gamepad2, Keyboard, MousePointer2, PenLine, Plus, Search, Spline } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button, IconButton } from '../components/Button';
 import { Select } from '../components/Select';
@@ -30,6 +30,7 @@ export function MainToolbar({
   gameView,
   onToggleGameView,
   onShowShortcuts,
+  onShowCommands,
 }: {
   canExport: boolean;
   unsaved: boolean;
@@ -40,10 +41,15 @@ export function MainToolbar({
   canAdd: boolean;
   /** The Play split button. */
   play: ReactNode;
-  lapPreview?: { lap: number; count: number; onChange: (lap: number) => void };
+  lapPreview?: {
+    lap: number; count: number; onChange: (lap: number) => void;
+    percent?: number; onProgress: (progress: number) => void;
+    region: number; regions: number[]; onRegion: (region: number) => void;
+  };
   gameView: boolean;
   onToggleGameView: () => void;
   onShowShortcuts: () => void;
+  onShowCommands?: () => void;
 }) {
   const info = TOOL_INFO[tool];
   return (
@@ -80,10 +86,24 @@ export function MainToolbar({
       />
       {play}
       <span className="shellToolbarSpacer" />
+      {onShowCommands && <IconButton icon={<Search size={14} />} tooltip="Find a command" shortcut="Ctrl+K" onClick={onShowCommands} />}
+      {lapPreview && lapPreview.lap > 0 && lapPreview.percent !== undefined && (
+        <label className="shellLapProgress" title="Progress through this lap">
+          <input type="range" min={0} max={99} step={1} aria-label="Lap progress" value={lapPreview.percent}
+            onChange={event => lapPreview.onProgress(event.currentTarget.valueAsNumber)} />
+          <output>{lapPreview.percent}%</output>
+        </label>
+      )}
+      {lapPreview && lapPreview.lap > 0 && lapPreview.regions.length > 0 && (
+        <Select label="Checkpoint region" className="shellLapPreview" size="sm" value={lapPreview.region}
+          onChange={value => lapPreview.onRegion(Number(value))}>
+          {lapPreview.regions.map(i => <option key={i} value={i}>Region {i}</option>)}
+        </Select>
+      )}
       {lapPreview && (
         <Select
           label="Lap preview"
-          title="Preview conditional objects at the start of a lap. All laps shows every variant."
+          title="Preview objects and routes on a lap. All laps shows every variant."
           size="sm"
           className="shellLapPreview"
           value={lapPreview.lap}

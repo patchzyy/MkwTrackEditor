@@ -124,12 +124,11 @@ export function useTrackDataTools(ctx: TrackDataToolsContext) {
       case 'object.never-visible':
         return entityId ? { label: 'Show it everywhere', run: () => graph.makeObjectAlwaysPresent(indexOf(entityId)) } : null;
       case 'object.route-required':
-      case 'camera.route-missing':
         return entityId && entityId.startsWith('GOBJ') ? { label: 'Create a route for it', run: () => graph.createRouteForObject(indexOf(entityId)) } : null;
       case 'checkpoint.no-respawn':
       case 'checkpoint.respawn-out-of-range':
-        return (trackRef.current ?? track)?.kmpFile?.respawnPoints.length
-          ? { label: 'Use the nearest respawn everywhere', run: () => graph.assignAllNearestRespawns(false) }
+        return entityId && (trackRef.current ?? track)?.kmpFile?.respawnPoints.length
+          ? { label: 'Use the nearest respawn', run: () => graph.assignNearestRespawn(indexOf(entityId)) }
           : null;
       case 'checkpoint.keys-out-of-order':
       case 'checkpoint.duplicate-key':
@@ -152,7 +151,8 @@ export function useTrackDataTools(ctx: TrackDataToolsContext) {
         const issue = remaining.find((candidate) => !attempted.has(`${candidate.code}:${candidate.entityId ?? ''}`) && quickFix(candidate));
         if (!issue) break;
         attempted.add(`${issue.code}:${issue.entityId ?? ''}`);
-        quickFix(issue)!.run();
+        if (issue.code === 'checkpoint.no-respawn' || issue.code === 'checkpoint.respawn-out-of-range') graph.assignAllNearestRespawns(false);
+        else quickFix(issue)!.run();
         remaining = validateTrack(trackRef.current!, { common: ctx.commonArchive });
       }
     } finally {

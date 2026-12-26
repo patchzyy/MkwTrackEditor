@@ -29,6 +29,7 @@
 import * as Viewer from '../viewer.js';
 import { placePreviewBikePart } from '../../../../src/lib/playtest/previewBike.js';
 import * as BRRES from '../rres/brres.js';
+import { ArchivePlayback } from './ArchivePlayback.js';
 import * as GX from '../gx/gx_enum.js';
 import * as GX_Texture from '../gx/gx_texture.js';
 import ArrayBufferSlice from '../ArrayBufferSlice.js';
@@ -51,7 +52,7 @@ import {
     type MeshBounds,
 } from '../../../../src/lib/meshPick.js';
 
-export type StudioAnimationKind = 'chr0' | 'srt0' | 'pat0' | 'clr0' | 'vis0' | 'scn0';
+export type StudioAnimationKind = 'chr0' | 'srt0' | 'pat0' | 'clr0' | 'vis0' | 'shp0' | 'scn0';
 
 /** One animation in a loaded archive, as the studio's transport lists it. */
 export interface StudioAnimationInfo {
@@ -60,7 +61,6 @@ export interface StudioAnimationInfo {
     duration: number;
     loopMode: number;
     enabled: boolean;
-    /** False for kinds the BRRES renderer cannot play (SCN0). */
     supported: boolean;
 }
 
@@ -192,6 +192,7 @@ class StudioTextures extends RRESTextureHolder {
 
 interface StudioArchive {
     archivePath: string;
+    playback: ArchivePlayback;
     textures: StudioTextures;
     rres: BRRES.RRES;
     models: StudioModel[];
@@ -287,7 +288,10 @@ export class StudioScene implements Viewer.SceneGfx {
         const rres = BRRES.parse(buffer);
         const textures = new StudioTextures(this.archives);
         textures.addRRESTextures(device, rres);
-        const archive: StudioArchive = { archivePath, rres, textures, models: [] };
+        const archive: StudioArchive = {
+            archivePath, rres, textures, models: [],
+            playback: new ArchivePlayback(this.animationController, rres, previous?.playback),
+        };
         for (let i = 0; i < rres.mdl0.length; i++) {
             const mdl0 = rres.mdl0[i];
             const model = new MDL0Model(device, cache, mdl0);
@@ -313,6 +317,8 @@ export class StudioScene implements Viewer.SceneGfx {
             const hasClip = this.archives.some((other) => other !== archive &&
                 this.listEditorAnimations(other.archivePath).some((entry) => entry.kind === 'chr0' && entry.enabled));
             for (const info of this.listEditorAnimations(archivePath)) {
+                if (info.kind === 'shp0' || info.kind === 'scn0')
+                    continue;
                 const key = this.animationKey(archivePath, info.kind, info.name);
                 if (!(hasClip && info.kind === 'chr0') && defaults.some((entry) => entry.kind === info.kind && entry.name === info.name))
                     this.disabledAnimations.delete(key);
@@ -548,7 +554,7 @@ export class StudioScene implements Viewer.SceneGfx {
         push('pat0', archive.rres.pat0, true);
         push('clr0', archive.rres.clr0, true);
         push('vis0', archive.rres.vis0, true);
-        push('scn0', archive.rres.scn0, false);
+        out.push(...archive.playback.list());
         return out;
     }
 
@@ -558,6 +564,13 @@ export class StudioScene implements Viewer.SceneGfx {
             return false;
         if (!this.listEditorAnimations(archivePath).some((entry) => entry.supported && entry.kind === kind && entry.name === name))
             return false;
+        if (kind === 'shp0' || kind === 'scn0') {
+            if (!archive.playback.set(kind, name, enabled))
+                return false;
+            if (kind === 'shp0')
+                this.applyArchiveAnimations(archive);
+            return true;
+        }
         const key = this.animationKey(archivePath, kind, name);
         if (enabled)
             this.disabledAnimations.delete(key);
@@ -596,6 +609,7 @@ export class StudioScene implements Viewer.SceneGfx {
             next.setVisible(previous.visible);
             mat4.copy(next.modelMatrix, previous.modelMatrix);
             this.bindAnimations(next, archive, model.modelName);
+            previous.releaseMorphBuffers(this.renderHelper.device);
             model.instance = next;
         }
         this.applyRenderToggles();
@@ -610,6 +624,7 @@ export class StudioScene implements Viewer.SceneGfx {
      * the archive is bound to all of them.
      */
     private bindAnimations(instance: MDL0ModelInstance, archive: StudioArchive, modelName: string): void {
+        archive.playback.bindShapes(instance);
         const modelNames = new Set(archive.models.map((model) => model.modelName));
         const applies = (name: string) => (modelNames.has(name) ? name === modelName : true);
         const isEnabled = (kind: string, name: string) => !this.disabledAnimations.has(this.animationKey(archive.archivePath, kind, name));
@@ -1143,6 +1158,12 @@ export class StudioScene implements Viewer.SceneGfx {
                 this.timeFrames = duration;
         }
         this.animationController.setTimeInFrames(this.timeFrames);
+
+        for (const archive of this.archives) {
+            const lighting = archive.playback.updateLights() ?? this.lightSetting;
+            for (const model of archive.models)
+                model.instance.bindLightSetting(lighting);
+        }
 
         mat4.invert(this.worldFromClipMatrix, viewerInput.camera.clipFromWorldMatrix);
         vec3.set(this.cameraWorldPosition, viewerInput.camera.worldMatrix[12], viewerInput.camera.worldMatrix[13], viewerInput.camera.worldMatrix[14]);

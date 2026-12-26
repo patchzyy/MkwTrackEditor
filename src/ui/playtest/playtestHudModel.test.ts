@@ -95,6 +95,15 @@ describe('buildPlaytestHudView', () => {
     expect(buildPlaytestHudView(racing, { speed: 0, mushrooms: 3 }, undefined, true).mushrooms).toBe('∞');
   });
 
+  it('distinguishes a held item from a timed effect', () => {
+    const racing = race({ stage: 'race' });
+    const item = { id: 16, count: 2, activeId: 9, frames: 61 };
+    const view = buildPlaytestHudView(racing, { speed: 0, item });
+    expect(view.held).toBe('Green shell ×2');
+    expect(view.active).toBe('Star 2s');
+    expect(playtestHudViewsEqual(view, buildPlaytestHudView(racing, { speed: 0, item: { ...item, frames: 60 } }))).toBe(false);
+  });
+
   it('never shows lap 0 of 0', () => {
     const view = buildPlaytestHudView(race({ stage: 'intro', lap: 0, maxLap: 0 }), { speed: 0 });
     expect(view.lap).toBe('1/1');

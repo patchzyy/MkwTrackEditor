@@ -31,6 +31,7 @@ public:
     void addObject(ObjectCollidable *obj);
     void addObjectNoImpl(ObjectBase *obj);
     void addManagedObject(ObjectCollidable *obj);
+    bool hitItem(const EGG::Vector3f &position, f32 radius, bool blast = false);
 
     size_t checkKartObjectCollision(Kart::KartObject *kartObj,
             ObjectCollisionConvexHull *convexHull);

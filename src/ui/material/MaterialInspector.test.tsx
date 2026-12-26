@@ -9,6 +9,7 @@ import {
   type ShaderGraphPreset,
 } from '../../lib/gxMaterial';
 import { MaterialInspector } from './MaterialInspector';
+import type { InstanceControls } from './instances';
 import { ShaderGraphDock } from './ShaderGraphDock';
 import { StagesTable } from './StagesTable';
 import { addLayer } from './materialDoc';
@@ -59,11 +60,12 @@ function renderInspector(
   materialRef: GxMaterialRef | null = ref,
   hasTrack = true,
   issues: MaterialIssue[] = [],
-  selection: { graph?: ShaderGraph; selectedNodeIds?: string[]; displayName?: string } = {},
+  selection: { graph?: ShaderGraph; selectedNodeIds?: string[]; displayName?: string; instance?: InstanceControls } = {},
 ): string {
   return renderToStaticMarkup(
     <MaterialInspector
       materialRef={materialRef}
+      instance={selection.instance}
       displayName={selection.displayName}
       doc={doc}
       issues={issues}
@@ -106,6 +108,24 @@ function renderSelected(...selectedNodeIds: string[]): string {
 }
 
 describe('MaterialInspector', () => {
+  it('shows visual presets and the Wii budget in the material overview', () => {
+    const markup = renderInspector(docWithLayer(), ref, true, [], { instance: { create: noop } });
+    for (const label of ['Make instance', 'Sphere', 'Plane', 'Wii hardware limits', 'Water', 'Lava', 'Grass', 'Glass', 'Metal', 'Moving sign', 'Glow']) {
+      expect(markup).toContain(label);
+    }
+  });
+  it('edits an instance through named controls and a parent link without showing the graph', () => {
+    const graph = detailsGraph();
+    graph.nodes[1].parameter = { name: 'Pattern' };
+    const markup = renderInspector(docWithLayer(), ref, true, [], {
+      graph,
+      instance: { link: { graph, model: ref.modelName, parent: 'Road paint', child: ref.materialName, overrides: { Pattern: { kind: 'texture', texture: 'markings' } } }, openParent: noop },
+    });
+    expect(markup).toContain('Road paint');
+    expect(markup).toContain('Reset Pattern');
+    expect(markup).not.toContain('data-category="Look"');
+    expect(markup).not.toContain('data-category="Advanced"');
+  });
   it('keeps the studio label in the header and node back button while retaining the real name', () => {
     const selection = { graph: detailsGraph(), displayName: 'Lightmap (2)' };
     const markup = renderInspector(docWithLayer(), ref, true, [], selection);

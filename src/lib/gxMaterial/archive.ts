@@ -304,17 +304,22 @@ function syncSamplerLinks(
 }
 
 /** Moves this material's draw ops between `DrawOpa` and `DrawXlu` when its pass changed. */
-function syncDrawPass(editor: Mdl0Editor, materialIndex: number, translucent: boolean): boolean {
+function syncDrawPass(editor: Mdl0Editor, materialIndex: number, translucent: boolean): number[] | undefined {
   const from = translucent ? 'opaque' : 'translucent';
   const to = translucent ? 'translucent' : 'opaque';
   const fromOps = editor.readDrawOps(from);
-  const toOps = editor.readDrawOps(to);
-  if (!fromOps || !toOps) return false;
+  const toOps = editor.readDrawOps(to) ?? [];
+  if (!fromOps) return;
   const moving = fromOps.filter((op) => op.materialId === materialIndex);
-  if (moving.length === 0) return false;
-  editor.writeDrawOps(from, fromOps.filter((op) => op.materialId !== materialIndex));
-  editor.writeDrawOps(to, [...toOps, ...moving]);
-  return true;
+  if (moving.length === 0) return;
+  const kept = fromOps.filter(op => op.materialId !== materialIndex);
+  const destination = [...toOps, ...moving];
+  editor.writeDrawOps(from, kept);
+  editor.writeDrawOps(to, destination);
+  const before = translucent ? [...fromOps, ...toOps] : [...toOps, ...fromOps];
+  const after = translucent ? [...kept, ...destination] : [...destination, ...kept];
+  const order = new Map(after.map((op, index) => [op, index]));
+  return before.map(op => order.get(op)!);
 }
 
 export function applyMaterial(
@@ -485,7 +490,8 @@ export function applyMaterial(
   syncSamplerLinks(editor, 'palette', located.offset, palettes);
 
   const wasTranslucent = (viewOf(located.block).getUint32(MAT.flags) & 0x80000000) !== 0;
-  if (wasTranslucent !== doc.translucent && syncDrawPass(editor, located.index, doc.translucent)) {
+  const indexMap = wasTranslucent !== doc.translucent ? syncDrawPass(editor, located.index, doc.translucent) : undefined;
+  if (indexMap) {
     warnings.push(`"${doc.name}" now draws in the ${doc.translucent ? 'translucent' : 'opaque'} pass.`);
   }
 
@@ -516,7 +522,7 @@ export function applyMaterial(
     warnings.push(...animations.warnings);
   }
 
-  return { brres: out, warnings, affectedMaterials };
+  return { brres: out, warnings, affectedMaterials, indexMap };
 }
 
 function alignUp(value: number, alignment: number): number {
@@ -593,6 +599,17 @@ export function defaultTexturePalette(raw: BrresRaw, texture: string): string | 
   if (findSubFile(raw, BRRES_PALETTES_GROUP, texture)) return texture;
   const names = texturePaletteNames(raw, texture);
   return names.size > 1 ? null : [...names][0] ?? texture;
+}
+
+export function paletteForTexture(bytes: Uint8Array, texture: string): string {
+  const raw = readBrresRaw(bytes);
+  const image = findSubFile(raw, BRRES_TEXTURES_GROUP, texture);
+  if (!image || image.data.length < 0x30) throw new GxMaterialError('Missing texture ' + texture + '.');
+  if (!isIndexedTexture(viewOf(image.data).getUint32(0x20))) return '';
+  const name = defaultTexturePalette(raw, texture);
+  if (!name) throw new GxMaterialError('Several palettes use ' + texture + '. Choose a material with the desired palette.');
+  if (!findSubFile(raw, BRRES_PALETTES_GROUP, name)) throw new GxMaterialError('Missing palette ' + name + '.');
+  return name;
 }
 
 function texturesGroup(raw: BrresRaw, name = BRRES_TEXTURES_GROUP): { entries: BrresSubFileRaw[] } {

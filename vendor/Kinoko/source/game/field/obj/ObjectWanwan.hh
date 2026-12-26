@@ -65,9 +65,8 @@ private:
     void calcBounce();
 
     /// @addr{0x806E79E4}
-    void calcWanderTimer() {
-        calcWanderEnd();
-    }
+    void calcWanderTimer();
+    void calcPlayerTarget();
 
     /// @addr{0x806E7B7C}
     void calcWanderEnd() {
@@ -125,6 +124,8 @@ private:
     u32 m_wanderTimer;  ///< How long the chain chomp has been wandering for
     bool m_attackStill; ///< True when lurched forward and stationary
     u32 m_idleDuration;
+    bool m_race = false;
+    bool m_attacked = false;
     f32 m_attackArc; ///< Half of size of the arc the chain chomp can lurch within (in degrees)
     EGG::Vector3f m_backDir;
 

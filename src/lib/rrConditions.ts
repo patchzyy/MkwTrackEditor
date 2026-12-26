@@ -1,4 +1,5 @@
 import { patchKmpGobjPresenceFlags, type KmpDocument, type KmpEntity } from './kmp';
+import type { TrackIssue } from './kmpValidation';
 
 export type ObjectConditionField = 'mode' | 'start' | 'end' | 'startPercent' | 'endPercent';
 
@@ -20,41 +21,125 @@ export function readObjectCondition({ presenceFlags = 0, extendedPresence = 0 }:
   };
 }
 
-/** Retro Rewind evaluates lap and progress ranges on an eight-lap cycle. */
-export function lapPreview(document: KmpDocument, requestedLap: number) {
+type Condition = ReturnType<typeof readObjectCondition>;
+type Rules = { objects: boolean; routes: boolean };
+const objectRules = { objects: true, routes: false };
+
+function progressStep(lap: number, percent: number) {
+  return Math.min(799, (lap - 1) * 100 + percent);
+}
+
+function activeAt(rule: Condition, lap: number, percent: number, region: number) {
+  if (!rule.mode || (rule.checkpoint && region < 0)) return true;
+  let { start, end } = rule;
+  let value = rule.checkpoint ? region : lap;
+  if (rule.progress) {
+    value = progressStep(lap, percent);
+    start = progressStep(start, rule.startPercent);
+    end = progressStep(end, rule.endPercent);
+  }
+  const inside = start <= end ? value >= start && value <= end : value >= start || value <= end;
+  return inside !== rule.inverted;
+}
+
+function routeEnabled(flags: number, lap: number) {
+  return !(flags & GROUP_LAPS) || !!(flags & (1 << lap)) === !!(flags & GROUP_INVERT);
+}
+
+export function previewRanges(document: KmpDocument, rules: Rules) {
+  const regions = new Set<number>();
+  const gates = document.entities.filter(e => e.checkpoint);
+  let progress = false, checkpoints = false;
+  if (rules.objects) {
+    for (const entity of document.entities) {
+      if (entity.section !== 'GOBJ') continue;
+      const rule = readObjectCondition(entity);
+      progress ||= rule.progress;
+      checkpoints ||= rule.checkpoint;
+    }
+  }
+  if (checkpoints) for (const gate of gates) regions.add(Math.floor(gate.index * 8 / gates.length));
+  const finish = gates.find(e => e.checkpoint?.type === 0)?.index ?? 0;
+  return { progress, regions: [...regions], initial: gates.length ? Math.floor(finish * 8 / gates.length) : -1 };
+}
+
+export function lapPreview(document: KmpDocument, requestedLap: number, rules: Rules = objectRules, percent = 0, region?: number) {
   const { entities } = document;
   const lapCount = Math.min(9, entities.find(e => e.stage)?.stage?.lapCount || 3);
   const lap = Math.min(requestedLap, lapCount);
   const cycleLap = (lap - 1) % Math.min(8, lapCount) + 1;
   const hidden = new Set<string>();
   let hasConditions = false;
-  let startRegion: number | undefined;
   for (const entity of entities) {
-    if (entity.section !== 'GOBJ') continue;
-    const condition = readObjectCondition(entity);
-    if (!condition.mode) continue;
-    hasConditions = true;
-    if (!lap) break;
-
-    let { start, end } = condition;
-    let value = cycleLap;
-    if (condition.progress) {
-      value = (cycleLap - 1) * 100;
-      start = Math.min(799, (start - 1) * 100 + condition.startPercent);
-      end = Math.min(799, (end - 1) * 100 + condition.endPercent);
-    } else if (condition.checkpoint) {
-      if (startRegion === undefined) {
-        const gates = entities.filter(e => e.checkpoint);
-        const finish = gates.find(e => e.checkpoint?.type === 0)?.index ?? 0;
-        startRegion = gates.length ? Math.floor(finish * 8 / gates.length) : -1;
-      }
-      if (startRegion < 0) continue;
-      value = startRegion;
+    if (rules.objects && entity.section === 'GOBJ') {
+      const rule = readObjectCondition(entity);
+      if (!rule.mode) continue;
+      hasConditions = true;
+      if (!lap) break;
+      if (rule.checkpoint) region ??= previewRanges(document, rules).initial;
+      if (!activeAt(rule, cycleLap, percent, region ?? -1)) hidden.add(entity.id);
+    } else if (rules.routes && (entity.section === 'ENPT' || entity.section === 'ITPT')) {
+      const flags = entity.routeGroup?.linkFlags ?? 0;
+      if (!(flags & GROUP_LAPS)) continue;
+      hasConditions = true;
+      if (!lap) break;
+      if (!routeEnabled(flags, cycleLap)) hidden.add(entity.id);
     }
-    const inside = start <= end ? value >= start && value <= end : value >= start || value <= end;
-    if (inside === condition.inverted) hidden.add(entity.id);
   }
   return hasConditions ? { lapCount, lap, hidden } : null;
+}
+
+export function conditionIssues(document: KmpDocument, rules: Rules): TrackIssue[] {
+  const issues: TrackIssue[] = [];
+  if (!rules.objects && !rules.routes) return issues;
+  const { entities } = document;
+  const count = Math.min(8, entities.find(e => e.stage)?.stage?.lapCount || 3);
+  const laps = Array.from({ length: count }, (_, i) => i + 1);
+  const { regions } = previewRanges(document, rules);
+  const overlaps = new Map<string, { rule: Condition; entity: KmpEntity }[]>();
+  const warn = (entity: KmpEntity, code: string, message: string) =>
+    issues.push({ level: 'warning', code, entityId: entity.id, message });
+  for (const entity of entities) {
+    if (entity.section !== 'GOBJ' || !rules.objects) continue;
+    const rule = readObjectCondition(entity);
+    if (!rule.mode) continue;
+    const anyMatch = (other?: Condition) => {
+      const points = [0];
+      for (const range of [rule, other]) {
+        if (range?.progress) points.push(range.startPercent % 100, (range.endPercent + 1) % 100);
+      }
+      const zones = rule.checkpoint || other?.checkpoint ? regions : [-1];
+      return laps.some(lap => points.some(percent => zones.some(region =>
+        activeAt(rule, lap, percent, region) && (!other || activeAt(other, lap, percent, region)))));
+    };
+    if (!anyMatch() || !(entity.presenceFlags! & 7)) {
+      warn(entity, 'rr.object-unreachable', `Object ${entity.index + 1} cannot appear with these lap, checkpoint and player settings.`);
+      continue;
+    }
+    const { x, y, z } = entity.position;
+    const key = [entity.objectId, x, y, z, entity.routeIndex, entity.rotation?.x, entity.rotation?.y, entity.rotation?.z].join('/');
+    const siblings = overlaps.get(key) ?? [];
+    const conflict = siblings.find(other => (other.entity.presenceFlags! & entity.presenceFlags! & 7) && anyMatch(other.rule));
+    if (conflict) warn(entity, 'rr.object-overlap', `Objects ${conflict.entity.index + 1} and ${entity.index + 1} can appear in the same spot at the same time.`);
+    siblings.push({ entity, rule });
+    overlaps.set(key, siblings);
+  }
+  if (rules.routes) for (const graph of document.pathGraphs) {
+    if (graph.pointSection !== 'ENPT' && graph.pointSection !== 'ITPT') continue;
+    const points = entities.filter(e => e.section === graph.pointSection);
+    const flags = graph.groups.map(group => points[group.startIndex]?.routeGroup?.linkFlags ?? 0);
+    for (const group of graph.groups) {
+      const entity = points[group.startIndex];
+      if (!entity) continue;
+      const label = (graph.pointSection === 'ENPT' ? 'Driver' : 'Item') + ' route ' + (group.index + 1);
+      const enabled = laps.filter(lap => routeEnabled(flags[group.index], lap));
+      if (!enabled.length) warn(entity, 'rr.route-unreachable', label + ' is disabled on every lap.');
+      const next = group.nextGroups.filter(i => i < flags.length);
+      const blocked = enabled.filter(lap => next.length && !next.some(i => routeEnabled(flags[i], lap)));
+      if (blocked.length) warn(entity, 'rr.route-blocked', label + ' has no enabled exit on lap ' + blocked.join(', ') + '.');
+    }
+  }
+  return issues;
 }
 
 export function patchObjectCondition(document: KmpDocument, entity: KmpEntity, field: ObjectConditionField, value: number): Uint8Array {

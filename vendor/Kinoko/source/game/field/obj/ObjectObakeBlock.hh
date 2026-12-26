@@ -19,6 +19,12 @@ public:
 
     void calc() override;
 
+    [[nodiscard]] bool editorVisible() const override {
+        return m_fallState != FallState::FinishedFalling;
+    }
+
+    ObjectObakeBlock *nextInCell = nullptr;
+
     /// @addr{0x8080BDE0}
     void load() override {}
 

@@ -4,8 +4,11 @@
 // another model has its look copied over the surface's material, with any texture it samples
 // copied into the archive. A texture becomes the surface material's main (first) texture.
 
-import type { ApplyMaterialResult, GxMaterialDoc, GxSamplerDoc } from './gxMaterial/types';
+import type { ApplyMaterialResult, GxMaterialAnimDoc, GxMaterialDoc, GxSamplerDoc } from './gxMaterial/types';
+import { applyMaterialAnimations, decodeMaterialAnimations } from './gxMaterial/materialAnim';
 import { appendTextureResources, defaultTexturePalette } from './gxMaterial/archive';
+import { createDefaultMaterialDoc } from './gxMaterial/defaults';
+import { copyTrackMaterial } from './materialCopy';
 import { BRRES_PALETTES_GROUP, BRRES_TEXTURES_GROUP, findSubFile, readBrresRaw, type BrresSubFileRaw } from './brres/brresRaw';
 import type { CommonResourceArchive } from './objflow';
 import { normalizeArchivePath } from './brres/bakeCourseModel';
@@ -15,6 +18,7 @@ import {
   ensureTrackLocalArchive,
   findCommonArchiveEntry,
   findTrackArchiveEntry,
+  remapDrawOpIndices,
   replaceArchiveFile,
   type TrackDocument,
 } from './track';
@@ -68,7 +72,7 @@ function sameResource(a: BrresSubFileRaw, b: BrresSubFileRaw): boolean {
   return true;
 }
 
-function copySamplers(target: Uint8Array, source: Uint8Array, samplers: GxSamplerDoc[]) {
+function copySamplers(target: Uint8Array, source: Uint8Array, samplers: GxSamplerDoc[], flipbooks: GxMaterialAnimDoc['pattern'] = []) {
   const from = readBrresRaw(source);
   const to = source === target ? from : readBrresRaw(target);
   const added: BrresSubFileRaw[] = [];
@@ -86,7 +90,7 @@ function copySamplers(target: Uint8Array, source: Uint8Array, samplers: GxSample
     }
   }
 
-  const mapped = samplers.map((sampler) => {
+  function copyLayer<T extends { texture: string; palette: string }>(sampler: T) {
     const name = sampler.texture;
     const original = findSubFile(from, BRRES_TEXTURES_GROUP, name);
     const tex = original ?? findSubFile(to, BRRES_TEXTURES_GROUP, name);
@@ -106,8 +110,10 @@ function copySamplers(target: Uint8Array, source: Uint8Array, samplers: GxSample
       palette = copy(BRRES_PALETTES_GROUP, entry);
     }
     return { ...sampler, texture, palette };
-  });
-  return { bytes: added.length ? appendTextureResources(to, added) : target, samplers: mapped };
+  }
+  const mapped = samplers.map(copyLayer);
+  const pattern = flipbooks.map(clip => clip && { ...clip, keys: clip.keys.map(copyLayer) });
+  return { bytes: added.length ? appendTextureResources(to, added) : target, samplers: mapped, pattern };
 }
 
 const sameArchive = (a: string, b: string) => normalizeArchivePath(a) === normalizeArchivePath(b);
@@ -118,6 +124,7 @@ export function dropMaterialOnSurface(
   common: CommonResourceArchive | null | undefined,
   surface: DropSurface,
   material: { archivePath: string; modelName: string; materialIndex: number; materialName: string },
+  scope: 'material' | 'surface' = 'material',
 ): SurfaceDropResult {
   if (sameArchive(material.archivePath, surface.archivePath) && material.modelName === surface.modelName) {
     if (material.materialName === surface.materialName) throw new SurfaceDropError('This surface already uses that material.');
@@ -139,23 +146,32 @@ export function dropMaterialOnSurface(
     };
   }
 
-  // Another model's material: its look is written over the surface's own material.
+  // another model's material is written over the target slot
   const source = archiveBytes(track, common, material.archivePath);
   const doc = library.decodeMaterial(source, material.modelName, material.materialName);
-  const local = ensureTrackLocalArchive(track, common, surface.archivePath);
+  const isolated = scope === 'surface' ? copyTrackMaterial(track, common ?? null, surface) : null;
+  const name = isolated?.materialName ?? surface.materialName;
+  const local = ensureTrackLocalArchive(isolated?.track ?? track, common, surface.archivePath);
   const target = findTrackArchiveEntry(local.track, local.path)!.data!;
-  const copy = copySamplers(target, source, doc.samplers);
-  const applied = library.applyMaterial(copy.bytes, surface.modelName, surface.materialName, { ...doc, samplers: copy.samplers, name: surface.materialName });
-  const others = applied.affectedMaterials.filter((name) => name !== surface.materialName).length;
+  const animations = decodeMaterialAnimations(source, material.modelName, material.materialName);
+  const copy = copySamplers(target, source, doc.samplers, animations.pattern);
+  const applied = library.applyMaterial(copy.bytes, surface.modelName, name, { ...doc, samplers: copy.samplers, name });
+  const motion = applyMaterialAnimations(applied.brres, surface.modelName, name,
+    { ...animations, pattern: copy.pattern }, { archivePath: local.path });
+  const others = applied.affectedMaterials.filter((other) => other !== name).length;
+  const assigned = isolated?.drawOpIndex ?? surface.drawOpIndex;
+  const updated = replaceArchiveFile(local.track, local.path, motion.brres);
+  const message = isolated ? 'Copied the material to this surface.' : `Copied the look to all surfaces using this material.${others ? ` Updated ${others} other shared shader material${others === 1 ? '' : 's'}.` : ''}`;
   return {
-    track: replaceArchiveFile(local.track, local.path, applied.brres),
+    track: applied.indexMap ? remapDrawOpIndices(updated, local.path, surface.modelName, applied.indexMap) : updated,
     path: local.path,
-    bytes: applied.brres,
-    drawOpIndex: surface.drawOpIndex,
-    materialName: surface.materialName,
+    bytes: motion.brres,
+    drawOpIndex: applied.indexMap?.[assigned] ?? assigned,
+    materialName: name,
+    materialIndex: isolated?.materialIndex,
     assignedInPlace: false,
-    reloadTextures: copy.samplers.some((sampler) => !!sampler.palette),
-    message: `Copied the look to all surfaces using this material.${others ? ` Updated ${others} other shared shader material${others === 1 ? '' : 's'}.` : ''}`,
+    reloadTextures: true,
+    message: [message, ...motion.warnings].join(' '),
   };
 }
 
@@ -165,28 +181,36 @@ export function dropTextureOnSurface(
   common: CommonResourceArchive | null | undefined,
   surface: DropSurface,
   texture: { archivePath: string; textureName: string },
+  scope: 'material' | 'surface' = 'material',
 ): SurfaceDropResult {
   const local = ensureTrackLocalArchive(track, common, surface.archivePath);
   const target = findTrackArchiveEntry(local.track, local.path)!.data!;
   const doc = library.decodeMaterial(target, surface.modelName, surface.materialName);
-  if (doc.samplers.length === 0) throw new SurfaceDropError('This material has a flat colour. Edit the material to add a texture layer first.');
+  const textured = doc.samplers.length > 0 && doc.tevStages.some(stage => stage.texMap === 0);
+  const base = textured ? doc : { ...createDefaultMaterialDoc(doc.name), cullMode: doc.cullMode, fogIndex: doc.fogIndex,
+    translucent: doc.translucent, blend: doc.blend, alphaTest: doc.alphaTest, depth: doc.depth };
   const source = archiveBytes(local.track, common, texture.archivePath);
-  const first = doc.samplers[0];
+  const first = base.samplers[0];
   const copy = copySamplers(target, source, [{ ...first, texture: texture.textureName, palette: '' }]);
   const next = copy.samplers[0];
   if (first.texture === next.texture && first.palette === next.palette && copy.bytes === target) {
     throw new SurfaceDropError('This material already uses that texture.');
   }
-  const samplers = [next, ...doc.samplers.slice(1)];
-  const applied = library.applyMaterial(copy.bytes, surface.modelName, surface.materialName, { ...doc, samplers });
+  const samplers = [next, ...base.samplers.slice(1)];
+  const isolated = scope === 'surface' ? copyTrackMaterial(replaceArchiveFile(local.track, local.path, copy.bytes),
+    common ?? null, { ...surface, archivePath: local.path }) : null;
+  const name = isolated?.materialName ?? surface.materialName;
+  const targetBytes = isolated ? findTrackArchiveEntry(isolated.track, local.path)!.data! : copy.bytes;
+  const applied = library.applyMaterial(targetBytes, surface.modelName, name, { ...base, name, samplers });
   return {
-    track: replaceArchiveFile(local.track, local.path, applied.brres),
+    track: replaceArchiveFile(isolated?.track ?? local.track, local.path, applied.brres),
     path: local.path,
     bytes: applied.brres,
-    drawOpIndex: surface.drawOpIndex,
-    materialName: surface.materialName,
+    drawOpIndex: isolated?.drawOpIndex ?? surface.drawOpIndex,
+    materialName: name,
+    materialIndex: isolated?.materialIndex,
     assignedInPlace: false,
-    reloadTextures: !!next.palette,
-    message: 'Updated the main texture on all surfaces using this material.',
+    reloadTextures: !!isolated || !!next.palette,
+    message: isolated ? `Made ${name} with ${next.texture} for this surface.` : 'Updated the main texture on all surfaces using this material.',
   };
 }

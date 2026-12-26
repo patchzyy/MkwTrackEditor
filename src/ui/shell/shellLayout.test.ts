@@ -1,7 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SHELL_LAYOUT, SIDE_MAX_WIDTH, clickDrawerTab, fitDrawerHeight, fitSideWidth, parseShellLayout, showDrawerTab } from './shellLayout';
+import { DEFAULT_SHELL_LAYOUT, SIDE_MAX_WIDTH, clickDrawerTab, fitDrawerHeight, fitShellLayout, fitSideWidth, parseShellLayout, showDrawerTab } from './shellLayout';
 
 describe('shell layout', () => {
+  it('keeps preferred docks when a small window temporarily stacks them', () => {
+    const stored = parseShellLayout(JSON.stringify({ inspectorDock: 'left', outlinerDock: 'right', drawerDock: 'top', outlinerWidth: 450, sideWidth: 500 }));
+    expect(stored.drawerDock).toBe('top');
+    expect(fitShellLayout(stored, 900, 420)).toMatchObject({ split: false, drawerHeight: 218 });
+    expect(fitShellLayout(stored, 1600, 900)).toMatchObject({ split: true, inspectorDock: 'left', outlinerDock: 'right', outlinerWidth: 450, sideWidth: 500 });
+    const fitted = fitShellLayout(stored, 1024, 600);
+    expect(fitted.split).toBe(true);
+    expect(fitted.sideWidth + fitted.outlinerWidth).toBeLessThanOrEqual(1024 - 364);
+    expect(fitShellLayout({ ...stored, outlinerOpen: false }, 1600, 900).split).toBe(false);
+  });
+
+  it('rejects invalid dock directions and keeps older preferences', () => {
+    const layout = parseShellLayout(JSON.stringify({ sideWidth: 444, inspectorDock: 'top', outlinerDock: 1, drawerDock: ['top'], outlinerWidth: 'foo' }));
+    expect(layout).toEqual({ ...DEFAULT_SHELL_LAYOUT, sideWidth: 444 });
+  });
+
   it('keeps the viewport usable after moving to a smaller window', () => {
     expect(fitSideWidth(720, 840)).toBe(478);
     expect(fitDrawerHeight(800, 500)).toBe(298);

@@ -26,7 +26,7 @@ export function prepareStudioEdit(
   let archive = bytes;
   for (const texture of textures) archive = library.addTexture(archive, texture);
   const written = writeMaterialState(library, archive, ref, doc, animations, !animDocEquals(animations, beforeAnimations));
-  const relist = textures.length > 0 || doc.name !== ref.materialName || before?.tevStages.length !== doc.tevStages.length ||
+  const relist = textures.length > 0 || doc.name !== ref.materialName || before?.translucent !== doc.translucent || before?.tevStages.length !== doc.tevStages.length ||
     JSON.stringify(before?.samplers.map((sampler) => sampler.texture)) !== JSON.stringify(doc.samplers.map((sampler) => sampler.texture));
   return { ...written, listing: relist ? library.listArchiveMaterials(ref.archivePath, written.brres) : null };
 }

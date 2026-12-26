@@ -49,6 +49,21 @@ describe('Camera mode picking', () => {
   });
 });
 
+describe('Alt-click route insertion', () => {
+  it('uses the actual smooth closing segment', () => {
+    const points = [[0, 0], [10000, 0], [10000, 10000], [0, 10000]].map(([x, z]) => ({
+      position: { x, y: 0, z }, setting1: 0, setting2: 0,
+    }));
+    const route = { smooth: 1, forwardBackward: 0, points };
+    const kmp = parseKmp(writeKmpFile({ ...createEmptyKmpFile(), routes: [route] }));
+    const cursor = { x: -750, y: 0, z: 5000 };
+    const candidate = getRouteInsertCandidate(kmp, 'POTI-0-0', cursor, 0, 0, {} as HTMLCanvasElement, {} as Viewer);
+    expect(candidate?.target).toEqual({ section: 'POTI', routeIndex: 0, afterPointIndex: 3 });
+    expect(candidate?.position.x).toBeCloseTo(cursor.x);
+    expect(candidate?.position.z).toBeCloseTo(cursor.z);
+  });
+});
+
 describe('Alt-click checkpoint insert / fork target', () => {
   it('still forks off a group whose checkpoint links all leave it', () => {
     let kmp = parseKmp(writeKmpFile(createEmptyKmpFile()));

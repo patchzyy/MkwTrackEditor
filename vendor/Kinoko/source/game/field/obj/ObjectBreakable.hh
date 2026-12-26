@@ -26,6 +26,9 @@ public:
     /// @addr{0x8076ED70}
     virtual void enableCollision() {
         m_state = 1;
+        if (getUnit()) {
+            ObjectBase::enableCollision();
+        }
     }
 
 protected:

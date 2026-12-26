@@ -85,6 +85,21 @@ describe('playtest motion', () => {
 });
 
 describe('box pickup', () => {
+  it('uses native crate hits for debris and ignores intact conveyor departures', () => {
+    const kart = player(10000);
+    const bursts: V3[] = [];
+    kart.breakBox = pos => bursts.push([...pos]);
+    const crate = new WoodboxController([0, 0, 0], identityBasis(), false, 130);
+    const belt = new ItemboxWController(rail, [10, 0, 0, 0, 1, 100, 2], 'woodbox');
+    for (const state of [0, 2, 2, 0, 2]) {
+      crate.step(kart, () => ({ state, pos: [1, 2, 3] }));
+      belt.step(kart, part => part === 0
+        ? { state: state === 2 ? 1 : 0, pos: [30000, 0, 0] }
+        : { state, pos: [100, 0, 0] });
+    }
+    expect(bursts).toEqual([[1, 2, 3], [100, 0, 0], [1, 2, 3], [100, 0, 0]]);
+  });
+
   it('respects wooden crate respawn and removes moving crates until their next release', () => {
     const crate = new WoodboxController([0, 0, 0], identityBasis(), false, 130);
     const once = new WoodboxController([0, 0, 0], identityBasis(), true, 130);
@@ -101,6 +116,19 @@ describe('box pickup', () => {
     expect(belt.boxes[0].active).toBe(false);
     advance(belt, 100);
     expect(belt.boxes[0].active).toBe(true);
+  });
+
+  it('awards only the player setting once per visible box and ignores crates', () => {
+    const kart = player(0);
+    const rewards: number[] = [];
+    const bursts: V3[] = [];
+    kart.collectItemBox = value => rewards.push(value);
+    kart.breakBox = pos => bursts.push([...pos]);
+    advance(new ItemboxController([0, 180, 0], [0, 4, 2]), 60, kart);
+    advance(new ItemboxWController(rail, [10, 5, 2, 0, 1, 100, 1]), 20, kart);
+    advance(new ItemboxWController(rail, [10, 6, 2, 0, 1, 100, 1], 'woodbox'), 20, kart);
+    expect(rewards).toEqual([4, 5]);
+    expect(bursts).toEqual([[0, 180, 0], [0, 180, 0], [0, 0, 0]]);
   });
 
   it.each([[0, 150], [4, 600], [5, 600], [6, 900]])('respects the respawn delay for type %i', (type, delay) => {

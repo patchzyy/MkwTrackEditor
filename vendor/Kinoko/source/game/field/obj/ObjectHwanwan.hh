@@ -82,6 +82,10 @@ public:
     ObjectHwanwanManager(const System::MapdataGeoObj &params);
     ~ObjectHwanwanManager() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        return index == 0 ? m_hwanwan : nullptr;
+    }
+
     void init() override;
     void calc() override;
 

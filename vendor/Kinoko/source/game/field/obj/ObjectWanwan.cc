@@ -4,6 +4,7 @@
 #include "game/field/ObjectDirector.hh"
 
 #include "game/kart/KartObject.hh"
+#include "game/kart/KartObjectManager.hh"
 
 #include "game/system/RaceConfig.hh"
 
@@ -75,6 +76,9 @@ ObjectWanwan::~ObjectWanwan() = default;
 
 /// @addr{0x806E4B9C}
 void ObjectWanwan::init() {
+    const auto &player = System::RaceConfig::Instance()->raceScenario().players[0];
+    m_race = player.type == System::RaceConfig::Player::Type::Local;
+    m_attacked = false;
     setPos(m_initPos);
     m_chainAttachPos = m_initPos;
     m_vel.setZero();
@@ -163,7 +167,12 @@ void ObjectWanwan::enterAttack() {
     m_chainTaut = false;
     m_anchor.y += 30.0f;
 
-    calcRandomTarget();
+    if (m_race) {
+        calcPlayerTarget();
+        m_attacked = true;
+    } else {
+        calcRandomTarget();
+    }
 }
 
 /// @addr{0x806E73C4}
@@ -401,6 +410,62 @@ void ObjectWanwan::calcUp(f32 t) {
     } else {
         m_up = EGG::Vector3f::ey;
     }
+}
+
+void ObjectWanwan::calcWanderTimer() {
+    if (!m_race) {
+        calcWanderEnd();
+        return;
+    }
+
+    const u32 cooldown = m_mapObj->setting(1);
+    const u32 timer = m_wanderTimer++;
+    if (timer < cooldown || (m_attacked && timer <= 4 * cooldown)) {
+        return;
+    }
+    const auto &kart = *Kart::KartObjectManager::Instance()->object(0);
+    EGG::Vector3f center(m_attackArcTargetX != 0.0f ? m_attackArcTargetX : m_initPos.x, pos().y,
+            m_attackArcTargetZ != 0.0f ? m_attackArcTargetZ : m_initPos.z);
+    const auto delta = kart.pos() - center;
+    if (delta.squaredLength() < m_attackDistance * m_attackDistance &&
+            delta.dot(kart.velocity()) < 0.0f) {
+        m_nextStateId = 1;
+    }
+}
+
+// 0x806e8520
+void ObjectWanwan::calcPlayerTarget() {
+    const auto &kart = *Kart::KartObjectManager::Instance()->object(0);
+    auto delta = kart.pos() - pos();
+    auto velocity = kart.velocity();
+    delta.y = velocity.y = 0.0f;
+    f32 speed = std::max(0.01f, 1.3f * velocity.normalise());
+    if (speed > 120.0f && velocity.dot(delta) > 0.0f) {
+        speed = 60.0f;
+    }
+    velocity *= speed;
+    const f32 a = 120.0f * 120.0f - speed * speed;
+    const f32 b = -velocity.dot(delta);
+    const f32 c = -delta.squaredLength();
+    const f32 disc = b * b - a * c;
+    f32 time = 100.0f;
+    auto accept = [&time](f32 t) {
+        if (t > 0.0f && t <= 100000.0f) {
+            time = t;
+        }
+    };
+    if (a == 0.0f) {
+        if (b != 0.0f) {
+            accept(-c / (2.0f * b));
+        }
+    } else if (disc >= 0.0f) {
+        const f32 root = EGG::Mathf::sqrt(disc);
+        accept((-b + root) / a);
+        accept((-b - root) / a);
+    }
+    m_targetDir = delta + velocity * time;
+    m_target = pos() + m_targetDir;
+    m_targetDir.normalise2();
 }
 
 /// @addr{0x806E87C8}

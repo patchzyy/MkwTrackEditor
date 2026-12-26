@@ -47,13 +47,11 @@ void ObjectPylon::init() {
     auto &managedObjs = objDir->managedObjects();
 
     for (auto *&obj : managedObjs) {
-        if ((obj->pos() - pos()).length() >= NEIGHBOR_SQUARE_RADIUS) {
+        if (obj->id() != ObjectId::Pylon || (obj->pos() - pos()).length() >= NEIGHBOR_SQUARE_RADIUS) {
             continue;
         }
 
-        // The base game assumes that each managed object is pylon.
-        ASSERT(obj->id() == ObjectId::Pylon);
-        auto *&pylon = reinterpret_cast<ObjectPylon *&>(obj);
+        auto *pylon = static_cast<ObjectPylon *>(obj);
         for (auto *&neighbor : m_neighbors) {
             if (!neighbor) {
                 neighbor = pylon;
@@ -173,7 +171,7 @@ void ObjectPylon::checkIntraCollision(const EGG::Vector3f &hitDepth) {
 
     EGG::Vector3f dist;
     for (auto *&neighbor : m_neighbors) {
-        if (neighbor && collision()->check(*neighbor->collision(), dist)) {
+        if (neighbor && neighbor->conditionActive() && collision()->check(*neighbor->collision(), dist)) {
             addPos(dist);
         }
     }
@@ -218,6 +216,11 @@ void ObjectPylon::startHit(f32 velFactor, EGG::Vector3f &hitDepth) {
     m_vel.y = 0.85f;
     m_vel *= velFactor * VEL_SCALAR;
     hitDepth.normalise2();
+}
+
+void ObjectPylon::onItemHit(EGG::Vector3f &depth, bool) {
+    startHit(1.0f, depth);
+    m_stateStartFrame = System::RaceManager::Instance()->timer();
 }
 
 void ObjectPylon::calcHit() {

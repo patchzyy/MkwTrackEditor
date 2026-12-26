@@ -94,6 +94,7 @@ export interface PlaytestMiniTurbo {
 
 /** Pose and motion of the player kart after the most recent `step()`. */
 export interface PlaytestKartState {
+  gravityUp?: PlaytestVec3;
   position: PlaytestVec3;
   /** Full body rotation (`KartObjectProxy::fullRot()`), including lean/tilt. */
   rotation: PlaytestQuat;
@@ -115,6 +116,8 @@ export interface PlaytestKartState {
   miniTurbo: PlaytestMiniTurbo;
   /** Mushrooms left in the item slot. Time trials start with three; 0 once they are used up. */
   mushrooms: number;
+  item?: { id: number; count: number; activeId: number; frames: number };
+  hazards?: { id: number; position: PlaytestVec3; velocity: PlaytestVec3; life: number; exploding: boolean }[];
 }
 
 export type PlaytestStage = 'intro' | 'countdown' | 'race' | 'finished';
@@ -141,6 +144,7 @@ export interface PlaytestRaceState {
 
 /** Camera pose computed by Kinoko's own chase camera (`Render::KartCamera`), when available. */
 export interface PlaytestCameraState {
+  up?: PlaytestVec3;
   position: PlaytestVec3;
   target: PlaytestVec3;
   /** Vertical field of view in degrees. */
@@ -346,6 +350,8 @@ export function isPlaytestBike(vehicle: number): boolean {
 }
 
 export interface PlaytestCourseOptions {
+  retroRewind?: boolean;
+  startAt?: PlaytestVec3 & { yaw: number };
   character: PlaytestCharacter;
   vehicle: PlaytestVehicle;
   /** Automatic drift (no hop; drifts by steering). */
@@ -368,7 +374,9 @@ export const DEFAULT_PLAYTEST_COURSE_OPTIONS: Readonly<PlaytestCourseOptions> = 
 export interface PlaytestRuntime {
   /** Includes drivable objects at their current simulation poses. */
   readonly probeFloor?: FloorProbe;
-  readonly readObjectPose?: (index: number, id: number) => PlaytestObjectPose | null;
+  readonly readObjectPose?: (index: number, id: number, part?: number) => PlaytestObjectPose | null;
+  readonly collectItemBox?: (setting: number) => void;
+  readonly objectActive?: (index: number) => boolean;
   /**
    * Loads a course archive (a `.szs`, Yaz0-compressed or with an uncompressed Yaz0 wrapper) and
    * starts a race with a single local player. Throws `PlaytestError` if the archive cannot be

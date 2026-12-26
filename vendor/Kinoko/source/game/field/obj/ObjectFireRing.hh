@@ -13,6 +13,10 @@ public:
     void init() override;
     void calc() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        return index < m_fireballs.size() ? m_fireballs[index] : nullptr;
+    }
+
     /// @addr{0x80768740}
     [[nodiscard]] u32 loadFlags() const override {
         return 1;

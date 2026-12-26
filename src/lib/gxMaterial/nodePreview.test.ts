@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultMaterialDoc, createDefaultSampler } from './defaults';
-import { previewGraph, renderNodePreview, type PreviewImage } from './nodePreview';
+import { previewGraph, renderMaterialPreview, renderNodePreview, type PreviewImage } from './nodePreview';
 import type { GraphNode, GxMaterialDoc, ShaderGraph } from './types';
 
 const at = { x: 0, y: 0 };
@@ -32,6 +32,16 @@ const graph = graphOf(
 const pixel = (image: PreviewImage, x: number, y: number) => [...image.pixels.slice((y * image.width + x) * 4, (y * image.width + x) * 4 + 4)];
 
 describe('node previews', () => {
+  it('uses the material stages for a plane and clips the sphere to its silhouette', () => {
+    const doc = material();
+    const plane = renderMaterialPreview(doc, 'plane', 8, [stripes], 'opaque');
+    expect(pixel(plane, 0, 0)).toEqual([255, 0, 0, 255]);
+    expect(pixel(plane, 7, 0)).toEqual([0, 0, 255, 255]);
+    const sphere = renderMaterialPreview(doc, 'sphere', 8, [stripes], 'opaque');
+    expect(pixel(sphere, 0, 0)[3]).toBe(0);
+    expect(pixel(sphere, 4, 4)[3]).toBe(255);
+    expect(pixel(sphere, 4, 4)[2]).toBeGreaterThan(0);
+  });
   it('keeps only the node and what feeds it, wired into a bare Material node', () => {
     const preview = previewGraph(graph, 'm')!;
     expect(preview.nodes.map((node) => node.id).sort()).toEqual(['__preview_output', 'k', 'm', 't']);

@@ -9,6 +9,9 @@ const idle = { cameraLook: false };
 
 describe('resolveEditorShortcut', () => {
   it('maps the Ctrl shortcuts', () => {
+    expect(resolveEditorShortcut(key('k', { ctrlKey: true }), idle)).toBe('commands');
+    expect(resolveEditorShortcut(key('P', { metaKey: true, shiftKey: true }), idle)).toBe('commands');
+    expect(resolveEditorShortcut(key('p', { ctrlKey: true }), idle)).toBeNull();
     expect(resolveEditorShortcut(key('z', { ctrlKey: true }), idle)).toBe('undo');
     expect(resolveEditorShortcut(key('Z', { ctrlKey: true, shiftKey: true }), idle)).toBe('redo');
     expect(resolveEditorShortcut(key('y', { metaKey: true }), idle)).toBe('redo');

@@ -1,11 +1,13 @@
 #include "ObjectFirebar.hh"
 
+#include <algorithm>
+
 namespace Kinoko::Field {
 
 /// @addr{0x807678F4}
 ObjectFirebar::ObjectFirebar(const System::MapdataGeoObj &params) : ObjectCollidable(params) {
     m_spokes = std::max<u32>(1, params.setting(3));
-    size_t fireballCount = std::max<u32>(1, params.setting(0) * m_spokes);
+    size_t fireballCount = std::clamp<u32>(params.setting(0) * m_spokes, 1, 256);
     m_angSpeed = static_cast<f32>(static_cast<s16>(params.setting(1)));
 
     m_fireballs = owning_span<ObjectFireball *>(fireballCount);

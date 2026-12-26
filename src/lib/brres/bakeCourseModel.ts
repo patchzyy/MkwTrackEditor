@@ -7,6 +7,7 @@
 
 import { mat4, vec3 } from 'gl-matrix';
 import type { ImportedMesh, MeshEdit } from '../brresEditor';
+import { declareNamesBefore } from '../materialSlots';
 import {
   BRRES_MODELS_GROUP,
   BRRES_PALETTES_GROUP,
@@ -39,6 +40,7 @@ import {
 import { mergeImportedModel, type MergeResult, type MergeSource } from './mergeModel';
 
 export interface BakeCourseModelOptions {
+  targetModelName?: string;
   edits?: readonly MeshEdit[];
   importedMeshes?: readonly ImportedMesh[];
   /** BRRES bytes for each imported mesh's `sourcePath`, keyed by that path. */
@@ -109,12 +111,16 @@ export function bakeCourseModel(brres: Uint8Array, options: BakeCourseModelOptio
   const merges: MergeResult[] = [];
   const resolveResourceName = createResourceNamer(raw);
 
+  const destination = options.targetModelName === undefined ? modelsGroup.entries[0] :
+    modelsGroup.entries.find(model => model.name === options.targetModelName);
+  if (!destination) throw new Error('The destination model is no longer available.');
+  if (importedMeshes.some(mesh => mesh.sourceShape && !modelsGroup.entries.some(model => model.name === mesh.sourceShape?.modelName))) {
+    warnings.push({ code: 'model.duplicate-missing', message: 'A duplicated mesh no longer has a source model.' });
+  }
   for (const subFile of modelsGroup.entries) {
     const modelEdits = edits.filter((edit) => edit.target.modelName === subFile.name);
-    // `ImportedMesh.modelName` names the model inside the *source* archive, so it says nothing
-    // about where the geometry lands. Everything the user places goes into the course model,
-    // which is the archive's first (and, in every real track, only) MDL0.
-    const modelImports = subFile === modelsGroup.entries[0] ? importedMeshes : [];
+    const modelImports = importedMeshes.filter(mesh =>
+      mesh.sourceShape ? mesh.sourceShape.modelName === subFile.name : subFile === destination);
     if (modelEdits.length === 0 && modelImports.length === 0) continue;
 
     const model = new Mdl0Editor(subFile.data, makeSubFileNameReader(raw, subFile));
@@ -128,6 +134,7 @@ export function bakeCourseModel(brres: Uint8Array, options: BakeCourseModelOptio
 
     changed = true;
     const finished = model.finish();
+    if (finished.data.length !== subFile.data.length) declareNamesBefore(raw, subFile);
     warnings.push(...model.takeIssues());
     subFile.data = finished.data;
     subFile.stringRefs = finished.stringRefs;
@@ -293,6 +300,7 @@ function applyModelEdits(
   const merges: MergeResult[] = [];
 
   const drawOps = collectDrawOps(model);
+  const originalShapes = drawOps.map(ref => ref.op.shapeId);
   const joints = computeJointMatrices(model);
   const caches = new Map<number, ShapeGeometryCache | null>();
 
@@ -325,7 +333,7 @@ function applyModelEdits(
   let detachedShapes = false;
   for (const edit of edits) {
     if (edit.deleted || !edit.visible || isIdentityTransform(edit.transform)) continue;
-    const targets = resolveTargets(drawOps, edit);
+    const targets = resolveTargets(drawOps, originalShapes, edit);
     if (targets.length === 0) {
       warnings.push({ code: 'model.edit-unmatched', message: `An edited mesh (draw call ${edit.target.drawOpIndex}) is no longer in the course model.` });
       continue;
@@ -341,6 +349,10 @@ function applyModelEdits(
 
   // Duplicates and imports append geometry; they need the pre-deletion draw ops.
   for (const mesh of imports) {
+    if (mesh.sourceShape && originalShapes[mesh.sourceShape.drawOpIndex] !== mesh.sourceShape.shapeIndex) {
+      warnings.push({ code: 'model.duplicate-missing', message: 'A duplicated mesh no longer matches its original shape.' });
+      continue;
+    }
     const result = appendImportedMesh(model, mesh, drawOps, shapeCache, importSources, resolveResourceName);
     warnings.push(...result.warnings);
     if (result.merge) merges.push(result.merge);
@@ -350,7 +362,9 @@ function applyModelEdits(
   const removed = new Set<number>();
   for (const edit of edits) {
     if (!edit.deleted && edit.visible) continue;
-    for (const target of resolveTargets(drawOps, edit)) removed.add(target.combinedIndex);
+    const targets = resolveTargets(drawOps, originalShapes, edit);
+    if (!targets.length) warnings.push({ code: 'model.edit-unmatched', message: 'A hidden or deleted mesh no longer matches its original shape.' });
+    for (const target of targets) removed.add(target.combinedIndex);
   }
   if (removed.size > 0) {
     removedDrawOps = removed.size;
@@ -379,12 +393,12 @@ function applyModelEdits(
   return { warnings, transformedMeshes, removedDrawOps, addedMeshes, merges };
 }
 
-function resolveTargets(drawOps: readonly DrawOpRef[], edit: MeshEdit): DrawOpRef[] {
+function resolveTargets(drawOps: readonly DrawOpRef[], originalShapes: readonly number[], edit: MeshEdit): DrawOpRef[] {
   if (edit.target.granularity === 'node') {
     return drawOps.filter((ref) => ref.op.nodeId === edit.target.nodeId);
   }
   const ref = drawOps[edit.target.drawOpIndex];
-  return ref && ref.op.shapeId === edit.target.shapeIndex ? [ref] : ref ? [ref] : [];
+  return ref && originalShapes[edit.target.drawOpIndex] === edit.target.shapeIndex ? [ref] : [];
 }
 
 function applyTransformEdit(
@@ -509,7 +523,7 @@ function hasRotationOrScale(edit: MeshEdit): boolean {
   return r.x !== 0 || r.y !== 0 || r.z !== 0 || s.x !== 1 || s.y !== 1 || s.z !== 1;
 }
 
-function uniqueName(model: Mdl0Editor, kind: Parameters<Mdl0Editor['getDic']>[0], base: string): string {
+export function uniqueName(model: Mdl0Editor, kind: Parameters<Mdl0Editor['getDic']>[0], base: string): string {
   const taken = new Set(model.getDic(kind)?.entries.map((entry) => entry.name) ?? []);
   for (let i = 1; ; i++) {
     const candidate = `${base}_edit${i}`;

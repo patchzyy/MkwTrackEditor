@@ -1,16 +1,20 @@
+import { carryArchiveMetadata } from './archiveMetadata';
 import { buildU8, parseU8, parseU8WithLayout, type U8Entry, type U8Layout } from './u8';
 import { decodeYaz0, encodeYaz0, isYaz0 } from './yaz0';
 import { GRAVITY_AREA_TYPE } from './gravityField';
+import { conditionIssues } from './rrConditions';
 import { parseKmp, type KmpCheckpointLayout, type KmpDocument, type KmpEntity } from './kmp';
 import { readKmpFile, type KmpFile } from './kmpFile';
 import { validateKmpFile, validateTrackFiles, type ObjectResourceLookup, type TrackIssue } from './kmpValidation';
 import { parseKcl, type KclMesh } from './kcl';
+import { createKclFloorProbe } from './routeMotion/floor';
+import { pressLanding } from './routeMotion/press';
 import { parseNoclipBrresSummary, type NoclipBrresSummary } from './noclipBrres';
 import { readingFraction, type TrackLoadProgressListener } from './trackLoadProgress';
 import { getObjFlowResourceNames, type CommonResourceArchive } from './objflow';
 import { bakeCourseModel, normalizeArchivePath, type BakeWarning } from './brres/bakeCourseModel';
 import { setDrawOpMaterialDetailed } from './materialSlots';
-import type { ImportedMesh, MeshEdit } from './brresEditor';
+import type { EditorMeshTarget, ImportedMesh, MeshEdit } from './brresEditor';
 
 export type { TrackIssue } from './kmpValidation';
 
@@ -160,7 +164,8 @@ export function replaceCourseKmp(track: TrackDocument, data: Uint8Array): TrackD
 
 export function replaceArchiveFile(track: TrackDocument, path: string, data: Uint8Array): TrackDocument {
   const normalizedPath = path.replace(/\\/g, '/');
-  const existing = track.archiveEntries.some((entry) => entry.type === 'file' && entry.path.toLowerCase() === normalizedPath.toLowerCase());
+  const existing = track.archiveEntries.find((entry) => entry.type === 'file' && entry.path.toLowerCase() === normalizedPath.toLowerCase());
+  if (existing?.data) carryArchiveMetadata(existing.data, data);
   return {
     ...track,
     archiveEntries: existing
@@ -295,6 +300,7 @@ export function bakeMeshEdits(entries: readonly U8Entry[], track: TrackDocument)
   if (!result.changed) return { entries: [...entries], warnings: result.warnings };
 
   const next = [...entries];
+  carryArchiveMetadata(entries[index].data!, result.data);
   next[index] = { ...next[index], data: result.data };
   return { entries: next, warnings: result.warnings };
 }
@@ -465,15 +471,25 @@ export function assignDrawOpMaterial(
   };
 }
 
-/** Re-keys Model-mode edits and duplicates stored by draw-op index after a model's draw lists changed. */
-export function remapDrawOpIndices(track: TrackDocument, archivePath: string, modelName: string, indexMap: readonly number[]): TrackDocument {
+export interface DrawShapeChange {
+  drawOpIndex: number;
+  fromShapeIndex: number;
+  toShapeIndex: number;
+}
+
+// shape changes are scoped to the original draw call, since other draws may still share its shape
+export function remapDrawOpIndices(track: TrackDocument, archivePath: string, modelName: string,
+  indexMap: readonly number[], shapeChanges?: readonly DrawShapeChange[]): TrackDocument {
   const archive = normalizeArchivePath(archivePath);
   const matches = (target: { archivePath: string; modelName: string }) =>
     normalizeArchivePath(target.archivePath) === archive && target.modelName === modelName;
-  const remap = <T extends { archivePath: string; modelName: string; drawOpIndex: number }>(target: T): T =>
-    matches(target) && indexMap[target.drawOpIndex] !== undefined && indexMap[target.drawOpIndex] !== target.drawOpIndex
-      ? { ...target, drawOpIndex: indexMap[target.drawOpIndex] }
-      : target;
+  const remap = (target: EditorMeshTarget): EditorMeshTarget => {
+    if (!matches(target)) return target;
+    const drawOpIndex = indexMap[target.drawOpIndex] ?? target.drawOpIndex;
+    const shape = shapeChanges?.find(change => change.drawOpIndex === target.drawOpIndex && change.fromShapeIndex === target.shapeIndex);
+    const shapeIndex = shape?.toShapeIndex ?? target.shapeIndex;
+    return drawOpIndex === target.drawOpIndex && shapeIndex === target.shapeIndex ? target : { ...target, drawOpIndex, shapeIndex };
+  };
   const meshEdits = track.meshEdits?.map((edit) => {
     const target = remap(edit.target);
     return target === edit.target ? edit : { ...edit, target };
@@ -573,6 +589,10 @@ export function validateTrack(track: TrackDocument, options: ValidateTrackOption
     ...validateObjectPresenceFlags(track, options.common),
     ...validateItemBoxSettings(track, options.common),
     ...validateKnownObjectPitfalls(track),
+    ...(track.kmp ? conditionIssues(track.kmp, {
+      objects: hasRrConditionFile(track, 'enable.cobj'),
+      routes: hasRrConditionFile(track, 'enable.rgrp'),
+    }) : []),
     ...validateMeshEdits(track),
   ];
 }
@@ -729,7 +749,18 @@ function validateKnownObjectPitfalls(track: TrackDocument): TrackIssue[] {
   if (!track.kmp) return [];
   const results: TrackIssue[] = [];
   const objects = track.kmp.entities.filter((entity) => entity.section === 'GOBJ' && entity.objectId !== undefined);
+  let probe: ReturnType<typeof createKclFloorProbe> | undefined;
   for (const entity of objects) {
+    if ((entity.objectId === 0x19d || entity.objectId === 0xd5) && track.kcl) {
+      const { x, y, z } = entity.position;
+      probe ??= createKclFloorProbe(track.kcl);
+      if (!pressLanding([x, y, z], probe)) results.push({
+        level: 'warning',
+        code: 'object.press-no-floor',
+        message: `Press #${entity.index + 1} has no reachable floor below it. Play skips this stomper.`,
+        entityId: entity.id,
+      });
+    }
     const routeRequiredName = ROUTE_REQUIRED_OBJECT_NAMES.get(entity.objectId!);
     if (!routeRequiredName || entity.routeIndex === undefined || entity.routeIndex !== 0xffff) continue;
     results.push({

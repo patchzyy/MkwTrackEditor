@@ -59,6 +59,7 @@ export class PlaytestCameraController implements CameraController {
   private dirty = true;
   private readonly scratchEye = vec3.create();
   private readonly scratchTarget = vec3.create();
+  private readonly scratchUp = vec3.create();
   private readonly tiltedTarget: PlaytestVec3 = { x: 0, y: 0, z: 0 };
 
   /** Follows the kart with the TS chase camera. `frames` is real elapsed time in 60 Hz frames. */
@@ -76,17 +77,25 @@ export class PlaytestCameraController implements CameraController {
     this.chase.target.y = state.target.y;
     this.chase.target.z = state.target.z;
     this.chase.initialized = true;
-    this.look(state.position, pitchTargetUp(state.position, state.target, PLAYTEST_CAMERA_PITCH_UP_DEGREES, this.tiltedTarget), state.fovY);
+    const up = state.up;
+    if (up && up.y < 0.99999 && Math.hypot(up.x, up.y, up.z) > 0.5) {
+      this.look(state.position, state.target, state.fovY, vec3.set(this.scratchUp, up.x, up.y, up.z));
+    } else {
+      this.look(state.position, pitchTargetUp(state.position, state.target, PLAYTEST_CAMERA_PITCH_UP_DEGREES, this.tiltedTarget), state.fovY);
+    }
   }
 
-  private look(position: PlaytestVec3, target: PlaytestVec3, fovYDegrees: number): void {
+  private look(position: PlaytestVec3, target: PlaytestVec3, fovYDegrees: number, up = CAMERA_WORLD_UP): void {
     const camera = this.camera;
     if (!camera) return;
     vec3.set(this.scratchEye, position.x * PLAYTEST_SCENE_SCALE, position.y * PLAYTEST_SCENE_SCALE, position.z * PLAYTEST_SCENE_SCALE);
     vec3.set(this.scratchTarget, target.x * PLAYTEST_SCENE_SCALE, target.y * PLAYTEST_SCENE_SCALE, target.z * PLAYTEST_SCENE_SCALE);
     // `mat4.targetTo` degenerates when the eye and the target coincide.
     if (vec3.squaredDistance(this.scratchEye, this.scratchTarget) < 1e-8) this.scratchTarget[2] += 1;
-    mat4.targetTo(camera.worldMatrix, this.scratchEye, this.scratchTarget, CAMERA_WORLD_UP);
+    mat4.targetTo(camera.worldMatrix, this.scratchEye, this.scratchTarget, up);
+    if (Math.abs(mat4.determinant(camera.worldMatrix)) < 1e-6) {
+      mat4.targetTo(camera.worldMatrix, this.scratchEye, this.scratchTarget, Math.abs(up[1]) < 0.9 ? CAMERA_WORLD_UP : [1, 0, 0]);
+    }
     vec3.zero(camera.linearVelocity);
     const fovY = (Math.max(1, Math.min(179, fovYDegrees)) * Math.PI) / 180;
     camera.setPerspective(fovY, this.aspect, 4, 500000);

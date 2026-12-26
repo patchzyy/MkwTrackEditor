@@ -114,6 +114,12 @@ void ObjectRock::checkSphereFull() {
     }
 }
 
+void ObjectRock::onItemHit(EGG::Vector3f &, bool blast) {
+    if (blast || scale().x < 1.0f) {
+        breakRock();
+    }
+}
+
 /// @addr{0x8076FD90}
 void ObjectRock::breakRock() {
     m_state = State::Intangible;

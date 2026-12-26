@@ -9,6 +9,8 @@ import {
   clickDrawerTab,
   fitDrawerHeight,
   fitSideWidth,
+  fitShellLayout,
+  type DockPanel,
   parseShellLayout,
   showDrawerTab,
   type DrawerTab,
@@ -17,7 +19,7 @@ import {
 } from './shellLayout';
 
 type Drag =
-  | { kind: 'side'; startX: number; start: number }
+  | { kind: 'side' | 'outlinerWidth'; startX: number; start: number; sign: number; reserve: number }
   | { kind: 'drawer'; startY: number; start: number }
   | { kind: 'outliner'; startY: number; start: number; columnHeight: number };
 
@@ -38,11 +40,8 @@ function readStored(): ShellLayout {
 export function useShellLayout() {
   const [preferred, setLayout] = useState<ShellLayout>(readStored);
   const [frame, setFrame] = useState<DOMRectReadOnly | null>(null);
-  const layout = frame ? {
-    ...preferred,
-    sideWidth: fitSideWidth(preferred.sideWidth, frame.width),
-    drawerHeight: fitDrawerHeight(preferred.drawerHeight, frame.height),
-  } : preferred;
+  const layout = fitShellLayout(preferred, frame?.width ?? 1280, frame?.height ?? 800);
+  const [docking, setDocking] = useState<DockPanel | null>(null);
   const [docksHidden, setDocksHidden] = useState(false);
   const [dragging, setDragging] = useState<Drag['kind'] | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -71,11 +70,11 @@ export function useShellLayout() {
       const drag = dragRef.current;
       const body = bodyRef.current?.getBoundingClientRect();
       if (!drag || !body) return;
-      if (drag.kind === 'side') {
-        const sideWidth = Math.round(drag.start + drag.startX - event.clientX);
-        patch({ sideOpen: true, sideWidth: fitSideWidth(sideWidth, body.width) });
+      if ('startX' in drag) {
+        const width = fitSideWidth(Math.round(drag.start + drag.sign * (event.clientX - drag.startX)), body.width - drag.reserve);
+        patch(drag.kind === 'side' ? { sideWidth: width } : { outlinerWidth: width });
       } else if (drag.kind === 'drawer') {
-        const drawerHeight = Math.round(drag.start + drag.startY - event.clientY);
+        const drawerHeight = Math.round(drag.start + (drag.startY - event.clientY) * (layout.drawerDock === 'top' ? -1 : 1));
         patch({ drawerOpen: true, drawerHeight: fitDrawerHeight(drawerHeight, body.height) });
       } else {
         const share = drag.start + (event.clientY - drag.startY) / Math.max(1, drag.columnHeight);
@@ -89,25 +88,27 @@ export function useShellLayout() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
     const previousCursor = document.body.style.cursor;
-    document.body.style.cursor = dragging === 'side' ? 'ew-resize' : 'ns-resize';
+    document.body.style.cursor = dragging === 'side' || dragging === 'outlinerWidth' ? 'ew-resize' : 'ns-resize';
     document.body.style.userSelect = 'none';
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = '';
     };
-  }, [dragging, patch]);
+  }, [dragging, patch, layout.drawerDock]);
 
   const beginSideResize = useCallback(
     (event: ReactPointerEvent) => {
       event.preventDefault();
-      dragRef.current = { kind: 'side', startX: event.clientX, start: layout.sideWidth };
+      dragRef.current = { kind: 'side', startX: event.clientX, start: layout.sideWidth, sign: layout.inspectorDock === 'left' ? 1 : -1, reserve: layout.split ? layout.outlinerWidth + 2 : 0 };
       setDragging('side');
     },
-    [layout.sideWidth],
+    [layout.sideWidth, layout.inspectorDock, layout.split, layout.outlinerWidth],
   );
 
   const beginDrawerResize = useCallback(
@@ -130,6 +131,9 @@ export function useShellLayout() {
 
   return {
     layout,
+    docking,
+    setDocking,
+    dock: patch,
     bodyRef,
     dragging,
     /** What is drawn: the stored layout, with every dock closed while a playtest borrows the window. */
@@ -146,6 +150,12 @@ export function useShellLayout() {
     showDrawerTab: (tab: DrawerTab) => setLayout((current) => showDrawerTab(current, tab)),
     toggleDrawer: () => setLayout((current) => ({ ...current, drawerOpen: !current.drawerOpen })),
     beginSideResize,
+    beginOutlinerWidthResize: (event: ReactPointerEvent) => {
+      event.preventDefault();
+      dragRef.current = { kind: 'outlinerWidth', startX: event.clientX, start: layout.outlinerWidth, sign: layout.outlinerDock === 'left' ? 1 : -1, reserve: layout.sideWidth + 2 };
+      setDragging('outlinerWidth');
+    },
+    resetOutlinerWidth: () => patch({ outlinerWidth: DEFAULT_SHELL_LAYOUT.outlinerWidth }),
     beginDrawerResize,
     beginOutlinerResize,
     resetSideWidth: () => patch({ sideWidth: DEFAULT_SHELL_LAYOUT.sideWidth, sideOpen: true }),

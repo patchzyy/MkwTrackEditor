@@ -309,12 +309,19 @@ export interface ApplyMaterialOptions {
 }
 
 export interface ApplyMaterialResult {
+  /** old draw index to new draw index, when the material changed pass */
+  indexMap?: number[];
   /** The whole archive, rewritten. Byte-identical to the input when `doc` matches what was stored. */
   brres: Uint8Array;
   /** Anything the encoder had to change or drop, in user-facing words. */
   warnings: string[];
   /** Materials whose rendering changed as a result (includes `materialName`). */
   affectedMaterials: string[];
+}
+
+export function composeDrawIndices(first?: number[], second?: number[]): number[] | undefined {
+  if (!first || !second) return first ?? second;
+  return first.map(index => second[index] ?? index);
 }
 
 /**

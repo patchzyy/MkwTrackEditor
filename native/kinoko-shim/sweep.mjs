@@ -46,14 +46,14 @@ for (const name of tracks) {
     provide('Race/Common.szs', common);
     provide('Race/Course/beginner_course.szs', new Uint8Array(readFileSync(path.join(dir, name))));
 
-    const rc = mod._kinoko_load_course(22, 23, 0);
+    const rc = mod._kinoko_load_course(22, 23, 0, 0, 0, 0, 0, 0, 0);
     if (rc !== 0) throw new Error(`load status ${rc}`);
 
-    const kartBuf = mod._malloc(32 * 4);
+    const kartBuf = mod._malloc((42 + 16 * 9) * 4);
     mod._kinoko_set_inputs(0x1, 7, 7, 0);
     for (let i = 0; i < 700; i++) mod._kinoko_step();
     mod._kinoko_read_kart_state(kartBuf);
-    const f = mod.HEAPF32.subarray(kartBuf >> 2, (kartBuf >> 2) + 32);
+    const f = mod.HEAPF32.subarray(kartBuf >> 2, (kartBuf >> 2) + 42 + 16 * 9);
     if (!Number.isFinite(f[0]) || !Number.isFinite(f[11])) throw new Error('non-finite state');
     mod._kinoko_restart();
     for (let i = 0; i < 60; i++) mod._kinoko_step();

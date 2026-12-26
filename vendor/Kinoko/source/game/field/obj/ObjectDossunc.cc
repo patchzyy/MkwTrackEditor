@@ -14,18 +14,22 @@ ObjectDossunc::ObjectDossunc(const System::MapdataGeoObj &params) : ObjectCollid
     switch (params.setting(1)) {
     case 0: {
         auto *dossunNormal = EGG::egg_new<ObjectDossunNormal>(params);
+        m_body = dossunNormal;
         dossunNormal->load();
     } break;
     case 1: {
         auto *dossunSyuukai = EGG::egg_new<ObjectDossunSyuukai>(params);
+        m_body = dossunSyuukai;
         dossunSyuukai->load();
     } break;
     case 2: {
         auto *dossunTsuibi = EGG::egg_new<ObjectDossunTsuibiHolder>(params);
+        m_body = dossunTsuibi;
         dossunTsuibi->load();
     } break;
     case 3: {
         auto *dossunYokoMove = EGG::egg_new<ObjectDossunYokoMove>(params);
+        m_body = dossunYokoMove;
         dossunYokoMove->load();
     } break;
     default:

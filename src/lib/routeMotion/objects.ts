@@ -2,6 +2,7 @@
 // Addresses are PAL. Floor contacts use the preview's KCL probe.
 
 import type { FloorProbe } from './floor';
+import { PressController } from './press';
 import {
   RailStatus,
   createRailInterpolator,
@@ -21,6 +22,8 @@ export interface MotionKart {
   speed: number;
   front: V3;
   touches(center: V3, radius: number, halfAxis?: V3): boolean;
+  collectItemBox?: (setting: number) => void;
+  breakBox?: (position: V3) => void;
 }
 
 export interface MotionController {
@@ -1164,8 +1167,10 @@ export class ItemboxController implements RoutedPose {
   private offsetY = 0;
   private timer = 0;
   private readonly respawn: number;
+  private readonly item: number;
 
   constructor(public pos: V3, settings: readonly number[], private readonly radius = 215) {
+    this.item = settings[1] ?? 0;
     const type = settings[5];
     this.respawn = type === 6 ? 900 : type === 4 || type === 5 ? 600 : 150;
   }
@@ -1182,6 +1187,8 @@ export class ItemboxController implements RoutedPose {
 
   step(kart?: MotionKart): void {
     if (this.timer >= 10 && kart?.touches(this.pos, this.radius * ITEMBOX_SCALE[0])) {
+      kart.collectItemBox?.(this.item);
+      kart.breakBox?.(this.pos);
       this.collect();
       return;
     }
@@ -1272,6 +1279,8 @@ export class ItemboxSinController extends ItemboxController {
   }
 }
 
+type ReadCrate = (part?: number) => { state: number; pos: V3 } | null;
+
 // ObjWoodbox 0x8077E74C, 0x8077E9E0, 0x8077EBC4. The collision sphere sits above the origin.
 export class WoodboxController implements RoutedPose {
   visible = true;
@@ -1279,11 +1288,19 @@ export class WoodboxController implements RoutedPose {
 
   constructor(readonly pos: V3, readonly basis: Basis, private readonly permanent: boolean, private readonly radius: number) {}
 
-  step(kart?: MotionKart): void {
+  step(kart?: MotionKart, readCrate?: ReadCrate): void {
+    const pose = readCrate?.();
+    if (pose) {
+      if (this.visible && pose.state === 2)
+        kart?.breakBox?.(pose.pos);
+      this.visible = pose.state === 0;
+      return;
+    }
     if (!this.visible) {
       if (!this.permanent && --this.hidden === 0)
         this.visible = true;
     } else if (kart?.touches(v3.add(this.pos, [0, 100, 0]), this.radius)) {
+      kart.breakBox?.(this.pos);
       this.visible = false;
       this.hidden = 300;
     }
@@ -1294,6 +1311,7 @@ interface ConveyorBox {
   rail: RailInterpolator;
   active: boolean;
   pos: V3;
+  broken?: boolean;
 }
 
 /** w_itembox and w_woodbox share the spawn clock. Wood crates sit on the rail (0x8077E1E4, 0x8077E49C). */
@@ -1312,7 +1330,22 @@ export class ItemboxWController {
     this.timer = s16(settings[4] || settings[5] || 0);
   }
 
-  step(kart?: MotionKart): void {
+  step(kart?: MotionKart, readCrate?: ReadCrate): void {
+    const first = this.kind === 'woodbox' ? readCrate?.(0) : null;
+    if (first && readCrate) {
+      // a box can also leave the belt intact. only breakage emits debris.
+      for (let i = 0; i < this.boxes.length; i++) {
+        const pose = i === 0 ? first : readCrate(i);
+        if (!pose) break;
+        const box = this.boxes[i];
+        if (!box.broken && pose.state === 2)
+          kart?.breakBox?.(pose.pos);
+        box.broken = pose.state === 2;
+        box.active = pose.state === 0;
+        box.pos = pose.pos;
+      }
+      return;
+    }
     if (--this.timer < 1) {
       this.timer = s16(this.settings[5] ?? 0);
       const box = this.boxes[this.next];
@@ -1326,6 +1359,8 @@ export class ItemboxWController {
       if (!box.active)
         continue;
       if (kart?.touches(this.kind === 'woodbox' ? v3.add(box.pos, [0, 100, 0]) : box.pos, this.radius)) {
+        if (this.kind === 'itembox') kart.collectItemBox?.(this.settings[1] ?? 0);
+        kart.breakBox?.(box.pos);
         box.active = false;
         continue;
       }
@@ -1346,27 +1381,19 @@ interface PressBox {
 /** w_itemboxline: blocks ride a conveyor, the stomper presses them into item boxes. */
 export class ItemboxLineController {
   readonly boxes: PressBox[] = [];
-  /** Stomper height and CHR0 "Press" frame. */
-  readonly pressPos: V3;
-  get pressY(): number { return this.pressPos[1]; }
-  pressFrame = 0;
+  private readonly press: PressController;
+  get pressPos(): V3 { return this.press.pos; }
+  get pressY(): number { return this.press.pos[1]; }
+  get pressFrame(): number { return this.press.animation; }
   private cooldown: number;
   private next = 0;
-  private pressState: 'raised' | 'windup' | 'lowering' | 'lowered' | 'raising' = 'raised';
-  private startWindup = false;
-  private windupTimer = 0;
-  private lowerVel = 0;
-  private anmDuration = 0;
-  private startingRise = false;
-  private pressRate = 0;
-  private readonly raisedY: number;
 
   constructor(
     rail: Rail,
     private readonly settings: readonly number[],
     pressPosition: V3,
-    private readonly floor: FloorProbe | null,
-    private readonly pressFrames: number,
+    floor: FloorProbe | null,
+    pressFrames: number,
   ) {
     const count = s16(settings[6] ?? 0) || 5;
     for (let i = 0; i < Math.max(1, Math.min(64, count)); i++) {
@@ -1374,8 +1401,7 @@ export class ItemboxLineController {
       this.boxes.push({ rail: interp, state: 0, pos: [...interp.curPos] });
     }
     this.cooldown = s16(settings[4] || settings[5] || 0);
-    this.raisedY = pressPosition[1];
-    this.pressPos = [...pressPosition];
+    this.press = new PressController(pressPosition, null, floor, pressFrames);
   }
 
   step(kart?: MotionKart): void {
@@ -1390,13 +1416,16 @@ export class ItemboxLineController {
     for (const box of this.boxes) {
       if (box.state === 0)
         continue;
-      if (box.state === 1 && kart?.touches(box.pos, 115 * ITEMBOX_SCALE[0]))
+      if (box.state === 1 && kart?.touches(box.pos, 115 * ITEMBOX_SCALE[0])) {
+        kart.collectItemBox?.(this.settings[1] ?? 0);
+        kart.breakBox?.(box.pos);
         box.state = 2;
+      }
       const status = box.rail.calc();
       if (status === RailStatus.SegmentEnd) {
         const setting = box.rail.curPoint.settings[1];
         if (setting === 1)
-          this.startWindup = true;
+          this.press.trigger();
         else if (setting === 2)
           box.state = 1;
       } else if (status === RailStatus.ChangingDirection) {
@@ -1404,56 +1433,7 @@ export class ItemboxLineController {
       }
       box.pos = boxPos(box.rail);
     }
-    this.stepPress();
-  }
-
-  private stepPress(): void {
-    switch (this.pressState) {
-    case 'raised':
-      if (this.startWindup) {
-        this.pressState = 'windup';
-        this.windupTimer = 10;
-        this.startWindup = false;
-      }
-      break;
-    case 'windup':
-      this.pressPos[1] += 10;
-      if (--this.windupTimer === 0)
-        this.pressState = 'lowering';
-      break;
-    case 'lowering':
-      this.lowerVel -= 3;
-      this.pressPos[1] += this.lowerVel;
-      if (this.floor ? landOnFloor(this.pressPos, this.floor, 10) : this.pressY <= this.raisedY) {
-        if (!this.floor)
-          this.pressPos[1] = this.raisedY;
-        this.lowerVel = 0;
-        this.pressState = 'lowered';
-        this.startingRise = false;
-        this.pressFrame = 0;
-        this.pressRate = 2;
-        this.anmDuration = this.pressFrames / 2;
-      }
-      break;
-    case 'lowered':
-      if (--this.anmDuration > 0)
-        break;
-      if (this.startingRise) {
-        this.pressState = 'raising';
-      } else {
-        this.pressFrame = this.pressFrames;
-        this.pressRate = -2;
-        this.startingRise = true;
-        this.anmDuration = this.pressFrames / 2;
-      }
-      break;
-    case 'raising':
-      this.pressPos[1] = Math.min(this.pressY + 10, this.raisedY);
-      if (this.pressY >= this.raisedY)
-        this.pressState = 'raised';
-      break;
-    }
-    this.pressFrame = Math.max(0, Math.min(this.pressFrames, this.pressFrame + this.pressRate));
+    this.press.step();
   }
 }
 

@@ -1,17 +1,21 @@
 import { Pencil } from 'lucide-react';
 import { useMemo } from 'react';
-import type { GxMaterialAnimDoc, GxMaterialDoc, GxTextureSummary } from '../../lib/gxMaterial';
+import type { GxMaterialAnimDoc, GxMaterialDoc, GxTextureSummary, ShaderGraph } from '../../lib/gxMaterial';
+import type { InstanceControls } from './instances';
+import { MaterialSwatch } from './MaterialPreview';
 import { Button } from '../components';
 import { LookGallery } from './LookGallery';
 import type { MaterialEdit } from './looks';
 import type { ImportedTexture, MaterialDocChange } from './MaterialInspector';
-import { BlendRows, BlockedLine, Row, TintRow, useApplyLook } from './SimpleMaterialSections';
+import { BlendRows, BlockedLine, InstanceRows, Row, TintRow, useApplyLook } from './SimpleMaterialSections';
 import { TextureCard } from './TextureCard';
 import { useArchiveTextures } from './useArchiveTextures';
 import { useSimpleMaterial } from './useSimpleMaterial';
 import './details.css';
 
 export interface MaterialQuickPanelProps {
+  graph?: ShaderGraph;
+  instance?: InstanceControls;
   /** The material on screen; null while it is still being read (the panel renders nothing). */
   doc: GxMaterialDoc | null;
   /** Its animations, so a moving look (Scrolling, Pulse, Water) writes its motion too. */
@@ -39,6 +43,8 @@ export interface MaterialQuickPanelProps {
  * and blend with its opacity or edge. Rows only, so it sits inside the host's own category.
  */
 export function MaterialQuickPanel({
+  graph,
+  instance,
   doc,
   animations = null,
   textures,
@@ -53,14 +59,16 @@ export function MaterialQuickPanel({
 }: MaterialQuickPanelProps) {
   const textureInfos = useArchiveTextures(archiveBytes, textures);
   const textureNames = useMemo(() => textureInfos.map((texture) => texture.name), [textureInfos]);
-  const material = useSimpleMaterial({ doc, animations, archivePath, archiveBytes, textureNames, onEdit, onChange, onImportTexture });
+  const material = useSimpleMaterial({ doc, graph, animations, archivePath, archiveBytes, textureNames, onEdit, onChange, onImportTexture });
   const apply = useApplyLook(material);
   if (!doc) return null;
-  const ready = material.library !== null && material.ctx !== null;
+  if (instance?.link) return <div className="materialQuick"><InstanceRows {...instance} link={instance.link} doc={doc} textureNames={textureNames} /></div>;
+  const preview = material.library && material.ctx ? { library: material.library, ctx: material.ctx, textures: textureInfos, bytes: archiveBytes } : null;
   return (
     <div className="materialQuick">
       <Row label="Look" wide>
-        <LookGallery looks={material.looks} current={material.current} disabled={!ready} onApply={apply} compact />
+        <LookGallery looks={material.looks} current={material.current} disabled={!preview} onApply={apply} compact
+          swatch={preview ? preset => <MaterialSwatch {...preview} preset={preset} /> : undefined} />
       </Row>
       <BlockedLine material={material} onEditShaderGraph={onEditMaterial} />
       {doc.samplers.length > 0 && (

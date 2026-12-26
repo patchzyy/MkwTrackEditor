@@ -2,12 +2,15 @@ import { ListTree, PanelRightClose, SlidersHorizontal, Sun } from 'lucide-react'
 import { useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { IconButton } from '../components/Button';
 import type { SideTab } from './shellLayout';
+import { DockGrip } from './DockTargets';
+import type { ShellLayoutApi } from './useShellLayout';
 
 /**
  * The right-hand column: the Outliner on top and the tabbed Details | World panel under it, with
  * a draggable split between them. Either half can be folded to its header.
  */
 export function RightColumn({
+  shell,
   outliner,
   details,
   world,
@@ -22,6 +25,7 @@ export function RightColumn({
   onClose,
   detailsTitle,
 }: {
+  shell: ShellLayoutApi;
   outliner: ReactNode;
   details: ReactNode;
   world: ReactNode;
@@ -38,14 +42,16 @@ export function RightColumn({
   detailsTitle?: string;
 }) {
   const columnRef = useRef<HTMLDivElement | null>(null);
+  const { layout } = shell;
   return (
     <div ref={columnRef} className={`shellSide${resizing ? ' isResizing' : ''}`}>
       <section
         className={outlinerOpen ? 'shellPane shellOutlinerPane' : 'shellPane shellOutlinerPane isFolded'}
-        style={outlinerOpen ? { flexBasis: `${outlinerShare * 100}%` } : undefined}
+        style={layout.split ? { flexBasis: layout.outlinerWidth, order: layout.outlinerDock === 'left' ? -2 : 2 } : outlinerOpen ? { flexBasis: `${outlinerShare * 100}%` } : undefined}
         aria-label="Outliner"
       >
         <header className="shellPaneHeader">
+          <DockGrip panel="outliner" onDock={shell.setDocking} />
           <button type="button" className="shellPaneTitle" onClick={onToggleOutliner} aria-expanded={outlinerOpen} title={outlinerOpen ? 'Fold the Outliner' : 'Show the Outliner'}>
             <ListTree size={13} />
             Outliner
@@ -55,7 +61,16 @@ export function RightColumn({
         </header>
         {outlinerOpen && <div className="shellPaneBody">{outliner}</div>}
       </section>
-      {outlinerOpen && (
+      {layout.split && (
+        <div
+          style={{ order: layout.outlinerDock === 'left' ? -1 : 1 }}
+          className="shellSplitter shellSplitterColumn"
+          role="separator" aria-orientation="vertical" aria-label="Resize the detached Outliner"
+          onPointerDown={shell.beginOutlinerWidthResize}
+          onDoubleClick={shell.resetOutlinerWidth}
+        />
+      )}
+      {outlinerOpen && !layout.split && (
         <div
           className="shellSplitter shellSplitterRow"
           role="separator"
@@ -65,8 +80,9 @@ export function RightColumn({
           onDoubleClick={onResetSplit}
         />
       )}
-      <section className="shellPane shellDetailsPane" aria-label={tab === 'details' ? 'Details' : 'World settings'}>
+      <section className="shellPane shellDetailsPane" style={layout.split ? { flex: '0 0 ' + layout.sideWidth + 'px', order: layout.inspectorDock === 'left' ? -2 : 2 } : undefined} aria-label={tab === 'details' ? 'Details' : 'World settings'}>
         <header className="shellPaneHeader shellTabStrip" role="tablist" aria-label="Details or World">
+          <DockGrip panel="inspector" onDock={shell.setDocking} />
           <button type="button" role="tab" aria-selected={tab === 'details'} data-side-tab="details" className={tab === 'details' ? 'shellTab isActive' : 'shellTab'} onClick={() => onChangeTab('details')}>
             <SlidersHorizontal size={13} />
             <span>Details</span>

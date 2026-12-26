@@ -23,6 +23,7 @@ export type EditorShortcutAction =
   | 'gameView'
   | 'play'
   | 'toggleDrawer'
+  | 'commands'
   | 'shortcuts'
   | 'focus'
   | 'hideSelection'
@@ -48,6 +49,7 @@ export function resolveEditorShortcut(event: ShortcutKeyEvent, state: { cameraLo
   const meta = event.ctrlKey || event.metaKey;
   if (meta && event.altKey) return key === 'r' ? 'refresh' : null;
   if (meta) {
+    if (key === 'k' || (event.shiftKey && key === 'p')) return 'commands';
     if (key === ' ' || event.code === 'Space') return 'toggleDrawer';
     if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
     if (key === 'y') return 'redo';

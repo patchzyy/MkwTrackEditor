@@ -1,11 +1,13 @@
 #include "ObjectFireRing.hh"
 
+#include <algorithm>
+
 namespace Kinoko::Field {
 
 /// @addr{0x80767FF4}
 ObjectFireRing::ObjectFireRing(const System::MapdataGeoObj &params)
     : ObjectCollidable(params), m_phase(0.0f) {
-    size_t fireballCount = std::max<u32>(1, params.setting(0));
+    size_t fireballCount = std::clamp<u32>(params.setting(0), 1, 256);
     m_angSpeed = static_cast<f32>(static_cast<s16>(params.setting(1)));
     m_fireballs = owning_span<ObjectFireball *>(fireballCount);
     f32 distance = 100.0f * static_cast<f32>(params.setting(3));

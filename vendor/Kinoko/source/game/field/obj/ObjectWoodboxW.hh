@@ -11,6 +11,8 @@ public:
     ObjectWoodboxW(const System::MapdataGeoObj &params);
     ~ObjectWoodboxW() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override;
+
     void init() override;
     void calc() override;
 

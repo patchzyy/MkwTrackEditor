@@ -152,6 +152,10 @@ public:
     ObjectHanachan(const System::MapdataGeoObj &params);
     ~ObjectHanachan() override;
 
+    [[nodiscard]] const ObjectBase *editorPart(u32 index) const override {
+        return index < m_parts.size() ? m_parts[index] : nullptr;
+    }
+
     void init() override;
 
     /// @addr{0x806C9860}

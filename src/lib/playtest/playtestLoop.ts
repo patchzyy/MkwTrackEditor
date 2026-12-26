@@ -13,6 +13,34 @@ export const PLAYTEST_STEP_MS = 1000 / 60;
 /** Never simulate more than this many game frames inside one animation frame. */
 export const PLAYTEST_MAX_CATCHUP_STEPS = 4;
 
+export class PlaybackClock {
+  paused = false;
+  rate = 1;
+  private queued = 0;
+
+  toggle() {
+    this.paused = !this.paused;
+    this.queued = 0;
+  }
+
+  step() {
+    this.paused = true;
+    this.queued++;
+  }
+
+  reset() {
+    this.paused = false;
+    this.queued = 0;
+  }
+
+  plan(carryMs: number, elapsedMs: number): FixedStepPlan {
+    if (!this.paused) return planFixedSteps(carryMs, elapsedMs * this.rate);
+    const steps = this.queued > 0 ? 1 : 0;
+    this.queued -= steps;
+    return { steps, carryMs, droppedMs: 0 };
+  }
+}
+
 export interface FixedStepPlan {
   /** How many `runtime.step()` calls to make now. */
   steps: number;

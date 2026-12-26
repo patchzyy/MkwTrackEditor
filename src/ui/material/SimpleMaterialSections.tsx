@@ -2,7 +2,8 @@
 // holding every hardware-level section. Shared by the full material Details and the level editor's
 // quick panel. Every control turns into one `MaterialEdit` through `useSimpleMaterial`.
 
-import { AlertTriangle, Plus, Spline } from 'lucide-react';
+import { AlertTriangle, Plus, RotateCcw, Spline } from 'lucide-react';
+import type { InstanceControls, InstanceLink } from './instances';
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { GraphOutputNode, GxMaterialDoc, GxMaterialSummary, MaterialIssue, ShaderGraphPreset } from '../../lib/gxMaterial';
 import { Button, SegmentedControl, Select, Toggle, Tooltip, useToast } from '../components';
@@ -68,6 +69,29 @@ export function Row({ label, help, wide = false, children }: { label: ReactNode;
   );
 }
 
+export function InstanceRows({ doc, link, textureNames, openParent, change }: InstanceControls & { doc: GxMaterialDoc; link: InstanceLink; textureNames: string[] }) {
+  const params = flatParameters({ graph: link.graph, doc });
+  return (
+    <>
+      <Row label="Parent" help="Follows this material except for your overrides. Links are saved in this browser. The Wii receives a regular material.">
+        {openParent ? <Button variant="ghost" size="sm" onClick={openParent} tooltip="Edit parent material">{link.parent}</Button> : link.parent}
+      </Row>
+      {params.map(parameter => {
+        const own = link.overrides[parameter.name];
+        return (
+          <Row key={parameter.name} label={parameter.name} help={parameter.description}>
+            <ParameterControl parameter={own ? { ...parameter, value: own } : parameter} textureNames={textureNames}
+              onWrite={(entry, value) => change?.(entry.name, value)} />
+            {own && <Button size="sm" variant="ghost" icon={<RotateCcw size={12} />} aria-label={'Reset ' + parameter.name}
+              tooltip="Use parent value" onClick={() => change?.(parameter.name, null)} />}
+          </Row>
+        );
+      })}
+      {!params.length && <div className="detailsNote">Choose a look or expose parameters on the parent to edit them here.</div>}
+    </>
+  );
+}
+
 /** "Opaque · Lit · 2 textures": what a material is, in a line. */
 export function materialFacts(doc: GxMaterialDoc, graph: EditorShaderGraph | null): string {
   const blend = getBlendMode(doc);
@@ -128,13 +152,13 @@ export function useApplyLook(material: SimpleMaterial): (look: ShaderGraphPreset
   };
 }
 
-export function LookCategory({ material, onEditShaderGraph }: { material: SimpleMaterial; onEditShaderGraph?: () => void }) {
+export function LookCategory({ material, onEditShaderGraph, swatch }: { material: SimpleMaterial; onEditShaderGraph?: () => void; swatch?: (look: ShaderGraphPreset) => ReactNode }) {
   const { library, ctx, looks, current } = material;
   const ready = library !== null && ctx !== null;
   const apply = useApplyLook(material);
   return (
     <DetailsCategory name="Look" badge={current ? current.title : 'Custom'}>
-      <LookGallery looks={looks} current={current} disabled={!ready} onApply={apply} />
+      <LookGallery looks={looks} current={current} disabled={!ready} onApply={apply} swatch={swatch} />
       {onEditShaderGraph && !material.blocked && (
         <div className="lookActions">
           <Button size="sm" icon={<Spline size={13} />} onClick={onEditShaderGraph}>

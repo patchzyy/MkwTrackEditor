@@ -25,10 +25,11 @@ void ObjectBasabasaDummy::init() {
 
     auto &rng = System::RaceManager::Instance()->random();
     rng.next();
-    f32 y = rng.getF32(ObjectBasabasa::initialYRange());
-    f32 x = rng.getF32(ObjectBasabasa::initialXRange());
+    const f32 width = m_mapObj->setting(3);
+    f32 y = rng.getF32(m_mapObj->setting(4));
+    f32 x = rng.getF32(width);
 
-    m_initialPos = EGG::Vector3f(x - ObjectBasabasa::initialXRange() * 0.5f, y, 0.0f);
+    m_initialPos = EGG::Vector3f(x - width * 0.5f, y, 0.0f);
 
     m_nextStateId = 0;
 }
@@ -69,13 +70,16 @@ void ObjectBasabasaDummy::calcState0() {
 ObjectBasabasa::ObjectBasabasa(const System::MapdataGeoObj &params)
     : ObjectCollidable(params), m_initialTimer(params.setting(1)),
       m_batsPerGroup(params.setting(2)), m_startFrame(params.setting(6)),
-      m_batSpacing(static_cast<u32>(static_cast<f32>(params.setting(5)) /
-              static_cast<f32>(params.setting(0)) / static_cast<f32>(m_batsPerGroup))) {
+      m_batSpacing(params.setting(5) / std::max<u32>(1, params.setting(0)) /
+              std::max<u32>(1, m_batsPerGroup)) {
+    if (!params.setting(0) || !m_initialTimer || !m_batsPerGroup) {
+        return;
+    }
     f32 railLen = RailManager::Instance()->rail(params.pathId())->getPathLength();
     u32 groupCount = static_cast<u32>(railLen / static_cast<f32>(params.setting(0)) /
                              static_cast<f32>(m_initialTimer)) +
             1;
-    u32 batCount = groupCount * m_batsPerGroup;
+    u32 batCount = std::min<u32>(128, std::min<u32>(128, groupCount) * m_batsPerGroup);
 
     m_bats = owning_span<ObjectBasabasaDummy *>(batCount);
 
@@ -83,9 +87,6 @@ ObjectBasabasa::ObjectBasabasa(const System::MapdataGeoObj &params)
         bat = EGG::egg_new<ObjectBasabasaDummy>(params);
         bat->load();
     }
-
-    s_initialXRange = params.setting(3);
-    s_initialYRange = params.setting(4);
 }
 
 /// @addr{0x806B72F4}
@@ -106,12 +107,15 @@ void ObjectBasabasa::init() {
 
 /// @addr{0x806B74C4}
 void ObjectBasabasa::calc() {
-    if (System::RaceManager::Instance()->timer() <= m_startFrame) {
+    if (m_bats.empty() || System::RaceManager::Instance()->timer() <= m_startFrame) {
         return;
     }
 
     if (m_cycleTimer == m_initialTimer + m_batSpacing * (m_batsActive % m_batsPerGroup)) {
         auto *&bat = m_bats[m_batsActive++];
+        if (bat->active()) {
+            bat->unregisterCollision();
+        }
         bat->init();
         bat->setActive(true);
         bat->loadAABB(0.0f);
@@ -125,8 +129,5 @@ void ObjectBasabasa::calc() {
 
     ++m_cycleTimer;
 }
-
-f32 ObjectBasabasa::s_initialXRange;
-f32 ObjectBasabasa::s_initialYRange;
 
 } // namespace Kinoko::Field

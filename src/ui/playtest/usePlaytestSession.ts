@@ -10,10 +10,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { exportTrack, replaceCourseKmp, type TrackDocument } from '../../lib/track';
+import { exportTrack, hasRrConditionFile, replaceCourseKmp, type TrackDocument } from '../../lib/track';
 import { buildPublicAssetUrl } from '../../lib/assetPaths';
 import type { CommonResourceArchive } from '../../lib/objflow';
 import { fixPlaytestKmp } from '../../lib/playtest/courseSanitizer';
+import { PlaybackClock } from '../../lib/playtest/playtestLoop';
 import {
   parsePlaytestKartDisplay,
   playtestKartArchivePath,
@@ -58,6 +59,7 @@ export interface PlaytestHudSample {
   speed: number;
   miniTurbo: PlaytestMiniTurbo;
   mushrooms: number;
+  item?: PlaytestKartState['item'];
   infiniteMushrooms: boolean;
 }
 
@@ -71,6 +73,8 @@ export interface PlaytestKartModel {
 
 /** The imperative handle the viewport drives once per animation frame. */
 export interface PlaytestViewportSession {
+  readonly clock: PlaybackClock;
+  readonly conditionalObjects: boolean;
   readonly runtime: PlaytestRuntime;
   readonly vehicle: number;
   /** The animated kart model, or null to show the static preview dummy. */
@@ -104,7 +108,7 @@ export interface PlaytestSession {
   /** False when the loaded track cannot be driven; `disabledReason` says why. */
   canPlaytest: boolean;
   disabledReason: string | null;
-  start: () => void;
+  start: (startAt?: PlaytestCourseOptions['startAt']) => void;
   stop: () => void;
   restart: () => void;
   viewportSession: PlaytestViewportSession | null;
@@ -137,12 +141,14 @@ export function playtestDisabledReason(track: TrackDocument | null): string | nu
 
 export function usePlaytestSession({
   track,
+  retroRewind,
   commonArchive,
   commonArchiveUrl,
   layout,
   showToast,
 }: {
   track: TrackDocument | null;
+  retroRewind: boolean;
   commonArchive: CommonResourceArchive | null;
   commonArchiveUrl: string | null;
   layout: PlaytestLayoutControl;
@@ -202,7 +208,7 @@ export function usePlaytestSession({
   const failSessionRef = useRef(failSession);
   failSessionRef.current = failSession;
 
-  const start = useCallback(() => {
+  const start = useCallback((startAt?: PlaytestCourseOptions['startAt']) => {
     const currentTrack = trackRef.current;
     const reason = playtestDisabledReason(currentTrack);
     if (!currentTrack || reason) {
@@ -250,8 +256,10 @@ export function usePlaytestSession({
           return;
         }
         run.attach(runtime);
-        runtime.loadCourse(courseBytes, options);
+        runtime.loadCourse(courseBytes, { ...options, retroRewind, startAt });
         setViewportSession({
+          clock: new PlaybackClock(),
+          conditionalObjects: retroRewind && hasRrConditionFile(currentTrack, 'enable.cobj'),
           runtime,
           vehicle: options.vehicle,
           kartModel,
@@ -271,6 +279,7 @@ export function usePlaytestSession({
             hud.miniTurbo.level = kart.miniTurbo.level;
             hud.miniTurbo.charge = kart.miniTurbo.charge;
             hud.mushrooms = kart.mushrooms;
+            hud.item = kart.item;
             hud.infiniteMushrooms = options.infiniteMushrooms;
           },
           onError: (error) => {
@@ -284,18 +293,19 @@ export function usePlaytestSession({
         failSessionRef.current(error);
       }
     })();
-  }, [keyboard, options, run]);
+  }, [keyboard, options, retroRewind, run]);
 
   const restart = useCallback(() => {
     try {
       if (!run.restart()) return;
+      viewportSession?.clock.reset();
     } catch (error) {
       failSessionRef.current(error);
       return;
     }
     keyboard.consume();
     Object.assign(hudRef.current, emptyHudSample());
-  }, [keyboard, run]);
+  }, [keyboard, run, viewportSession]);
 
   const active = phase !== 'idle';
 
@@ -317,6 +327,13 @@ export function usePlaytestSession({
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (viewportSession && (event.code === 'KeyP' || event.code === 'Period')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.code === 'Period') viewportSession.clock.step();
+        else if (!event.repeat) viewportSession.clock.toggle();
+        return;
+      }
       if (!isPlaytestKeyCode(event.code)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -347,7 +364,7 @@ export function usePlaytestSession({
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, [active, keyboard, restart, stop]);
+  }, [active, keyboard, restart, stop, viewportSession]);
 
   // The editor's own shortcut handlers and the viewport's pointer handlers check this flag, the
   // same way they check `viewportCameraLook`.

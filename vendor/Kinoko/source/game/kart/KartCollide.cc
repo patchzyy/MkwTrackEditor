@@ -8,11 +8,15 @@
 #include "game/field/CollisionDirector.hh"
 #include "game/field/ObjectCollisionKart.hh"
 #include "game/field/ObjectDirector.hh"
+#include "game/item/ItemDirector.hh"
 
 #include <egg/math/BoundBox.hh>
 #include <egg/math/Math.hh>
 
+#include "game/system/RetroRewind.hh"
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 /// @addr{0x8056E56C}
 KartCollide::KartCollide() {
@@ -112,7 +116,7 @@ void KartCollide::FUN_80572F4C() {
     }
 
     bool resetXZ = fVar1 > 0.0f && status.onBit(eStatus::AirtimeOver20) &&
-            dynamics()->velocity().y < -50.0f;
+            RR::Height(dynamics()->velocity()) < -50.0f;
 
     FUN_805B72B8(status.onBit(eStatus::InAction) ? 0.3f : 0.01f, fVar1, resetXZ,
             status.offBit(eStatus::JumpPadDisableYsusForce));
@@ -174,29 +178,30 @@ void KartCollide::FUN_805B72B8(f32 param_1, f32 param_2, bool lockXZ, bool addEx
 
     EGG::Vector3f step6 = val * collisionDir + fVar3 * step5;
 
-    f32 local_1d0 = step6.y;
+    f32 local_1d0 = RR::Height(step6);
     if (!addExtVelY) {
         local_1d0 = 0.0f;
     } else if (colData.bFloor) {
-        f32 velY = intVel().y;
+        f32 velY = RR::Height(intVel());
         if (velY > 0.0f) {
-            velY += extVel().y;
+            velY += RR::Height(extVel());
             if (velY < 0.0f) {
                 EGG::Vector3f newExtVel = extVel();
-                newExtVel.y = velY;
+                RR::SetHeight(newExtVel, velY);
                 dynamics()->setExtVel(newExtVel);
             }
         }
     }
 
-    f32 prevExtVelY = extVel().y;
+    f32 prevExtVelY = RR::Height(extVel());
     EGG::Vector3f extVelAdd = step6;
-    extVelAdd.y = local_1d0;
+    RR::SetHeight(extVelAdd, local_1d0);
     dynamics()->setExtVel(extVel() + extVelAdd);
 
-    if (prevExtVelY < 0.0f && extVel().y > 0.0f && extVel().y < 10.0f) {
+    const f32 nextExtVelY = RR::Height(extVel());
+    if (prevExtVelY < 0.0f && nextExtVelY > 0.0f && nextExtVelY < 10.0f) {
         EGG::Vector3f extVelNoY = extVel();
-        extVelNoY.y = 0.0f;
+        RR::SetHeight(extVelNoY, 0.0f);
         dynamics()->setExtVel(extVelNoY);
     }
 
@@ -395,7 +400,7 @@ void KartCollide::calcFallBoundary(Field::KCLTypeMask *mask, bool shortBoundary)
 
 /// @addr{0x80573ED4}
 void KartCollide::calcBeforeRespawn() {
-    if (pos().y < 0.0f) {
+    if (pos().y < 0.0f || RR::FellOut()) {
         activateOob(true, nullptr, false, false);
     }
 
@@ -575,6 +580,9 @@ void KartCollide::calcObjectCollision() {
             size_t handlerIdx = static_cast<std::underlying_type_t<Reaction>>(reaction);
             Action newAction = (this->*s_objectCollisionHandlers[handlerIdx])(i);
 
+            if (reaction == Reaction::SpinShrink && Item::ItemDirector::Instance()->kartItem(0).invincible()) {
+                continue;
+            }
             if (reaction == Reaction::SpinShrink && (m_shrinkTimer == 0)) {
                 m_shrinkTimer = SHRINK_TIME;
                 move()->activateShrink();
@@ -717,7 +725,7 @@ void KartCollide::processFloor(CollisionData &collisionData, Hitbox &hitbox,
 
     if (collisionData.bSoftWall) {
         ++m_numSoftWallCollisions;
-        m_sumHitboxBottomHeightSoftWall += hitbox.worldPos().y - hitbox.radius();
+        m_sumHitboxBottomHeightSoftWall += RR::Height(hitbox.worldPos()) - hitbox.radius();
     }
 
     if (!(*maskOut & KCL_TYPE_FLOOR)) {
@@ -773,7 +781,7 @@ void KartCollide::processFloor(CollisionData &collisionData, Hitbox &hitbox,
 
     if (!collisionData.bSoftWall) {
         ++m_numFloorOnlyCollisions;
-        m_sumHitboxBottomHeightFloorOnly += hitbox.worldPos().y - hitbox.radius();
+        m_sumHitboxBottomHeightFloorOnly += RR::Height(hitbox.worldPos()) - hitbox.radius();
     }
 
     if (*maskOut & KCL_TYPE_BIT(COL_TYPE_STICKY_ROAD)) {
@@ -895,7 +903,7 @@ void KartCollide::applySomeFloorMoment(f32 down, f32 rate, CollisionGroup *hitbo
         projRejSum.z = 0.0f;
     }
     if (!b2) {
-        projRejSum.y = 0.0f;
+        RR::SetHeight(projRejSum, 0.0f);
     }
 
     projRejSum = projRejSum.rej(nextDir);
@@ -996,9 +1004,9 @@ void KartCollide::applyBodyCollision(CollisionData &collisionData, const EGG::Ve
     collisionData.relPos = scaledRelPos;
 
     if (collisionData.bFloor) {
-        f32 intVelY = dynamics()->intVel().y;
+        f32 intVelY = RR::Height(dynamics()->intVel());
         if (intVelY > 0.0f) {
-            collisionData.vel.y += intVelY;
+            RR::SetHeight(collisionData.vel, RR::Height(collisionData.vel) + intVelY);
         }
         collisionData.floorNrm.normalise();
     }

@@ -108,15 +108,55 @@ function evaluate(stages: GxMaterialDoc['tevStages'], material: GxMaterialDoc, a
 }
 
 /** Nearest texel at (u, v), through the layer's static tiling and offset, repeating. */
-function sample(image: PreviewImage | null, srt: GxMaterialDoc['texSrts'][number] | undefined, u: number, v: number): Rgba8 {
+function sample(image: PreviewImage | null, srt: GxMaterialDoc['texSrts'][number] | undefined, u: number, v: number, layer?: GxMaterialDoc['samplers'][number]): Rgba8 {
   if (!image || image.width === 0 || image.height === 0) return [255, 255, 255, 255];
+  if (srt?.rotation) {
+    const radians = srt.rotation * Math.PI / 180;
+    const c = Math.cos(radians), s = Math.sin(radians);
+    [u, v] = [(u - .5) * c - (v - .5) * s + .5, (u - .5) * s + (v - .5) * c + .5];
+  }
   const su = u * (srt?.scaleS ?? 1) + (srt?.translateS ?? 0);
   const sv = v * (srt?.scaleT ?? 1) + (srt?.translateT ?? 0);
-  const wrap = (value: number) => value - Math.floor(value);
-  const tx = Math.min(image.width - 1, Math.floor(wrap(su) * image.width));
-  const ty = Math.min(image.height - 1, Math.floor(wrap(sv) * image.height));
+  const wrap = (value: number, mode?: number) => {
+    if (mode === 0) return Math.max(0, Math.min(1, value));
+    const integer = Math.floor(value);
+    const fraction = value - integer;
+    return mode === 2 && (integer & 1) ? 1 - fraction : fraction;
+  };
+  const tx = Math.min(image.width - 1, Math.floor(wrap(su, layer?.wrapS) * image.width));
+  const ty = Math.min(image.height - 1, Math.floor(wrap(sv, layer?.wrapT) * image.height));
   const offset = (ty * image.width + tx) * 4;
   return [image.pixels[offset], image.pixels[offset + 1], image.pixels[offset + 2], image.pixels[offset + 3]];
+}
+
+// the same tev evaluation as node thumbnails, with studio lighting and a normal per pixel
+export function renderMaterialPreview(doc: GxMaterialDoc, shape: 'sphere' | 'plane', size: number,
+  images: readonly (PreviewImage | null)[], blend: string, cutoff = .5): PreviewImage {
+  const pixels = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x + .5) * 2 / size - 1;
+      const ny = (y + .5) * 2 / size - 1;
+      const depth = 1 - nx * nx - ny * ny;
+      const sphere = shape === 'sphere';
+      if (sphere && depth <= 0) continue;
+      const nz = sphere ? Math.sqrt(depth) : 1;
+      const u = .5 + (sphere ? Math.atan2(nx, nz) / Math.PI : nx * .5);
+      const v = .5 + (sphere ? Math.asin(ny) / Math.PI : ny * .5);
+      const light = sphere ? Math.round(92 + 163 * Math.max(0, nz * .76 - nx * .36 - ny * .52)) : 255;
+      const [r, g, b, a] = runTevProgram8(doc, {
+        raster: () => [light, light, light, 255],
+        texture: (index, coord) => {
+          const sampler = doc.samplers[index];
+          const env = doc.samplers[coord]?.mapMode.startsWith('env');
+          return sample(images[index], doc.texSrts[coord] ?? doc.texSrts[index], env ? .5 + nx * .5 : u, env ? .5 + ny * .5 : v, sampler);
+        },
+      }).prev;
+      const alpha = blend === 'masked' ? (a >= cutoff * 255 ? 255 : 0) : blend === 'opaque' ? 255 : a;
+      pixels.set([r, g, b, alpha], (y * size + x) * 4);
+    }
+  }
+  return { width: size, height: size, pixels };
 }
 
 /** The node and everything that feeds it, named reroutes included. */

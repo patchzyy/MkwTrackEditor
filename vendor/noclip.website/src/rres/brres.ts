@@ -681,9 +681,10 @@ export interface MDL0_ShapeEntry {
     mtxIdx: number;
     loadedVertexLayout: LoadedVertexLayout;
     loadedVertexData: LoadedVertexData;
+    morphs?: Map<SHP0, SHP0Channel[]>;
 };
 
-function parseMDL0_ShapeEntry(buffer: ArrayBufferSlice, inputBuffers: InputVertexBuffers, sourceOffset: number): MDL0_ShapeEntry {
+function parseMDL0_ShapeEntry(buffer: ArrayBufferSlice, inputBuffers: InputVertexBuffers, sourceOffset: number, clips: SHP0[]): MDL0_ShapeEntry {
     const view = buffer.createDataView();
 
     const mtxIdx = view.getInt32(0x08);
@@ -841,11 +842,44 @@ function parseMDL0_ShapeEntry(buffer: ArrayBufferSlice, inputBuffers: InputVerte
 
     const vtxLoader = compileVtxLoader(vat, vcd);
     const loadedVertexLayout = vtxLoader.loadedVertexLayout;
-    const loadedVertexData = vtxLoader.runVertices(vtxArrays, buffer.subarray(primDLOffs, primDLSize));
+    const primitives = buffer.subarray(primDLOffs, primDLSize);
+    const loadedVertexData = vtxLoader.runVertices(vtxArrays, primitives);
     if (loadedVertexData.totalVertexCount !== numVertices)
         console.warn("Vertex count mismatch", loadedVertexData.totalVertexCount, numVertices);
 
-    return { name, sourceOffset, mtxIdx, loadedVertexLayout, loadedVertexData };
+    const shape: MDL0_ShapeEntry = { name, sourceOffset, mtxIdx, loadedVertexLayout, loadedVertexData };
+    for (const clip of clips) {
+        const channels: SHP0Channel[] = [];
+        for (const [attr, flag, arrays] of [
+            [GX.Attr.POS, 2, inputBuffers.pos], [GX.Attr.NRM, 4, inputBuffers.nrm],
+            [GX.Attr.CLR0, 8, inputBuffers.clr], [GX.Attr.CLR1, 8, inputBuffers.clr],
+        ] as const) {
+            const base = vtxArrays[attr] as VtxBufferData | undefined;
+            const offset = loadedVertexLayout.vertexAttributeOffsets[attr];
+            if (!base || offset === undefined)
+                continue;
+            const group = clip.groups.find(g => g.base === base.name && (g.flags & flag));
+            if (!group)
+                continue;
+            const targets: SHP0Target[] = [];
+            for (const { name, track } of group.targets) {
+                const target = arrays.find(a => a.name === name);
+                if (!target || target.count < base.count || target.compCnt !== base.compCnt ||
+                    target.compType !== base.compType || target.compShift !== base.compShift)
+                    continue;
+                // expand the target through the same display list to retain split vertices.
+                const inputs = vtxArrays.slice();
+                inputs[attr] = target;
+                const data = vtxLoader.runVertices(inputs, primitives).vertexBuffers[0];
+                targets.push({ track, bytes: new Uint8Array(data), floats: new Float32Array(data) });
+            }
+            if (targets.length)
+                channels.push({ offset, color: flag === 8, targets });
+        }
+        if (channels.length)
+            (shape.morphs ??= new Map()).set(clip, channels);
+    }
+    return shape;
 }
 
 export enum NodeFlags {
@@ -1179,7 +1213,7 @@ export interface MDL0 {
     mtxIdToNodeId: Int32Array;
 }
 
-function parseMDL0(buffer: ArrayBufferSlice, sourceOffset: number = 0): MDL0 {
+function parseMDL0(buffer: ArrayBufferSlice, sourceOffset: number = 0, clips: SHP0[] = []): MDL0 {
     const view = buffer.createDataView();
 
     assert(readString(buffer, 0x00, 0x04) === 'MDL0');
@@ -1258,7 +1292,7 @@ function parseMDL0(buffer: ArrayBufferSlice, sourceOffset: number = 0): MDL0 {
     const shapes: MDL0_ShapeEntry[] = [];
     for (let i = 0; i < shpResDic.length; i++) {
         const shpResDicEntry = shpResDic[i];
-        const shape = parseMDL0_ShapeEntry(buffer.subarray(shpResDicEntry.offs), inputBuffers, sourceOffset + shpResDicEntry.offs);
+        const shape = parseMDL0_ShapeEntry(buffer.subarray(shpResDicEntry.offs), inputBuffers, sourceOffset + shpResDicEntry.offs, clips);
         assert(shape.name === shpResDicEntry.name);
         shapes.push(shape);
     }
@@ -2215,7 +2249,7 @@ export interface CHR0 extends AnimationBase {
     nodeAnimations: CHR0_NodeData[];
 }
 
-function parseCHR0(buffer: ArrayBufferSlice): CHR0 {
+export function parseCHR0(buffer: ArrayBufferSlice): CHR0 {
     const view = buffer.createDataView();
 
     assert(readString(buffer, 0x00, 0x04) === 'CHR0');
@@ -2300,6 +2334,96 @@ export function bindCHR0Animator(animationController: AnimationController, chr0:
     return new CHR0NodesAnimator(animationController, chr0, nodeData);
 }
 //#endregion
+export interface SHP0 extends AnimationBase {
+    groups: { base: string, flags: number, targets: { name: string, track: FloatAnimationTrack }[] }[];
+}
+
+interface SHP0Target {
+    track: FloatAnimationTrack;
+    bytes: Uint8Array;
+    floats: Float32Array;
+}
+
+interface SHP0Channel {
+    offset: number;
+    color: boolean;
+    targets: SHP0Target[];
+}
+
+// nw4r resanmshp 0x80056da0. track pointers are relative to the individual weight fields.
+export function parseSHP0(buffer: ArrayBufferSlice): SHP0 {
+    const view = buffer.createDataView();
+    const version = view.getUint32(8);
+    assert(readString(buffer, 0, 4) === 'SHP0' && (version === 3 || version === 4));
+    const size = view.getUint32(4);
+    assert(size <= buffer.byteLength);
+    const offs = version === 4 ? 0x1C : 0x18;
+    const name = readString(buffer, view.getUint32(offs));
+    const duration = view.getUint16(offs + 8);
+    const numNames = view.getUint16(offs + 10);
+    const loopMode = view.getUint32(offs + 12);
+    assert(loopMode === LoopMode.ONCE || loopMode === LoopMode.REPEAT);
+    const table = view.getUint32(0x14);
+    const dictionary = view.getUint32(0x10);
+    assert(table + numNames * 4 <= size);
+    assert(dictionary >= offs + 16 && dictionary + 24 + 16 * view.getUint32(dictionary + 4) <= size);
+    const vertexName = (index: number) => {
+        assert(index < numNames);
+        return readString(buffer, table + view.getInt32(table + index * 4));
+    };
+    const groups: SHP0['groups'] = [];
+    for (const { offs: entry } of parseResDic(buffer, dictionary)) {
+        assert(entry + 20 <= size);
+        const flags = view.getUint32(entry);
+        if (!(flags & 1))
+            continue;
+        const base = vertexName(view.getUint16(entry + 8));
+        const count = view.getUint16(entry + 10);
+        const constants = view.getUint32(entry + 12);
+        const indices = entry + view.getUint32(entry + 16);
+        assert(count <= 32 && indices + count * 2 <= size && entry + 20 + count * 4 <= size);
+        const targets = [];
+        for (let i = 0; i < count; ++i) {
+            const target = vertexName(view.getUint16(indices + i * 2));
+            const field = entry + 20 + i * 4;
+            const track = parseAnimationTrackF96OrConst(buffer.subarray(field, size - field), !!(constants & (1 << i)));
+            assert(track.frames.length > 0);
+            targets.push({ name: target, track });
+        }
+        groups.push({ base, flags, targets });
+    }
+    return { name, duration, loopMode, groups };
+}
+
+// blend against the original vertex data, never against the previous pose.
+export function sampleSHP0(shape: MDL0_ShapeEntry, clip: SHP0, frame: number, output: Uint8Array): void {
+    const source = shape.loadedVertexData.vertexBuffers[0];
+    const bytes = new Uint8Array(source), floats = new Float32Array(source);
+    const result = new Float32Array(output.buffer, output.byteOffset, output.byteLength / 4);
+    output.set(bytes);
+    const time = getAnimFrame(clip, frame);
+    for (const channel of shape.morphs?.get(clip) ?? []) {
+        const { color, offset, targets } = channel;
+        const weights = targets.map(target => sampleFloatAnimationTrack(target.track, time));
+        if (weights.every(weight => weight === 0))
+            continue;
+        const stride = shape.loadedVertexLayout.vertexBufferStrides[0];
+        for (let v = 0; v < shape.loadedVertexData.totalVertexCount; ++v) {
+            const index = (v * stride + offset) / (color ? 1 : 4);
+            for (let i = index; i < index + (color ? 4 : 3); ++i) {
+                const base = color ? bytes[i] : floats[i];
+                let value = base;
+                for (let t = 0; t < targets.length; ++t)
+                    value += ((color ? targets[t].bytes[i] : targets[t].floats[i]) - base) * weights[t];
+                if (color)
+                    output[i] = Math.min(255, Math.max(0, Math.round(value)));
+                else
+                    result[i] = value;
+            }
+        }
+    }
+}
+
 //#region VIS0
 export interface VIS0_NodeData {
     nodeName: string;
@@ -2810,6 +2934,7 @@ export interface RRES {
     clr0: CLR0[];
     chr0: CHR0[];
     vis0: VIS0[];
+    shp0?: SHP0[];
     scn0: SCN0[];
 }
 
@@ -3011,6 +3136,18 @@ export function parse(buffer: ArrayBufferSlice): RRES {
         }
     }
 
+    const shp0: SHP0[] = [];
+    const shpEntry = rootResDic.find(entry => entry.name === 'AnmShp(NW4R)');
+    if (shpEntry) {
+        for (const entry of parseResDic(buffer, shpEntry.offs)) {
+            try {
+                shp0.push(parseSHP0(buffer.subarray(entry.offs)));
+            } catch {
+                console.warn('Skipping invalid SHP0', entry.name);
+            }
+        }
+    }
+
     // Models
     const mdl0: MDL0[] = [];
     const modelsEntry = rootResDic.find((entry) => entry.name === '3DModels(NW4R)');
@@ -3018,7 +3155,7 @@ export function parse(buffer: ArrayBufferSlice): RRES {
         const modelsResDic = parseResDic(buffer, modelsEntry.offs);
         for (let i = 0; i < modelsResDic.length; i++) {
             const modelsEntry = modelsResDic[i];
-            const mdl0_ = parseMDL0(buffer.subarray(modelsEntry.offs), modelsEntry.offs);
+            const mdl0_ = parseMDL0(buffer.subarray(modelsEntry.offs), modelsEntry.offs, shp0);
             assert(mdl0_.name === modelsEntry.name);
             mdl0.push(mdl0_);
         }
@@ -3088,7 +3225,7 @@ export function parse(buffer: ArrayBufferSlice): RRES {
         }
     }
 
-    return { plt0, tex0, mdl0, srt0, pat0, clr0, chr0, vis0, scn0 };
+    return { plt0, tex0, mdl0, srt0, pat0, clr0, chr0, vis0, shp0, scn0 };
 }
 
 enum LightObjFlags {

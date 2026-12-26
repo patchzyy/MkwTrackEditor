@@ -29,9 +29,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement } from 'react';
 import { checkpointLinkWarnings } from '../lib/checkpoint3d';
 import { getKmpCameraHeader, type KmpDocument, type KmpEntity, type Vec3 } from '../lib/kmp';
-import { gravityRecordsFromEntities } from '../lib/gravityField';
+import { gravityRecordsFromEntities, sampleGravity } from '../lib/gravityField';
 import { getPathInfo, getReferenceCounts } from '../lib/kmpEdit';
-import { COURSE_MODEL_PATH, describeEntity, ensureTrackLocalArchive, hasRrConditionFile, replaceArchiveFile, resolveArchiveBytes, setRrConditionFile, validateTrack } from '../lib/track';
+import { COURSE_MODEL_PATH, describeEntity, ensureTrackLocalArchive, hasRrConditionFile, remapDrawOpIndices, replaceArchiveFile, resolveArchiveBytes, setRrConditionFile, validateTrack } from '../lib/track';
 import { findMeshEdit, meshTargetKey, upsertMeshEdit, type EditorMeshTarget } from '../lib/brresEditor';
 import type { SurfacePick, SurfacePickingOptions } from '../lib/surfacePick';
 import { copyTrackMaterial, type MaterialCopySource } from '../lib/materialCopy';
@@ -60,6 +60,7 @@ import './visual/visual.css';
 import './material/material.css';
 import { Noclip3DViewport, type LitMode, type SceneReloadEvent, type TransformTool, type ViewMode, type ViewportContextHit } from './Noclip3DViewport';
 import { browserObjectTitle, isBrowsableObjectChoice, type ObjectOption } from './objects/objectCatalog';
+import { TrackToolsDialog, type TrackTool } from './TrackToolsDialog';
 import { getObjectInspectorProfile, getObjectVariantOptions } from './objects/objectProfiles';
 import { WorldOutliner } from './outliner/WorldOutliner';
 import { buildOutliner, buildOutlinerLabels } from './outliner/outlinerModel';
@@ -83,6 +84,10 @@ import { MainToolbar, TOOL_INFO, type EditorTool } from './shell/MainToolbar';
 import { MenuBar, type ShellMenu } from './shell/MenuBar';
 import { PlayButton } from './shell/PlayButton';
 import { RightColumn } from './shell/RightColumn';
+import { DockTargets } from './shell/DockTargets';
+import { CommandPalette } from './shell/CommandPalette';
+import { RecoveryDialog } from './shell/ShellDialog';
+import { useTrackRecovery } from './state/useTrackRecovery';
 import { SHOW_CATEGORIES, allCategoriesVisible, categoryForEntityId, setCategoryVisible, toggleAllCategories } from './shell/showCategories';
 import { useShellLayout } from './shell/useShellLayout';
 import './shell/shell.css';
@@ -119,7 +124,7 @@ import { StatusBar, useFrameRate, type StatusBarStat } from './components/Status
 import { shouldToastStatus, classifyStatusMessage, splitStatusMessage } from './components/statusMessage';
 import { ToastProvider, ToastViewport, useToastStore } from './components/Toast';
 import { RrFeaturesContext, useRrPreference } from './rrFeatures';
-import { lapPreview } from '../lib/rrConditions';
+import { lapPreview, previewRanges } from '../lib/rrConditions';
 import { PanelRightOpen } from 'lucide-react';
 
 /**
@@ -168,15 +173,21 @@ export function App() {
   const [collisionVisible, setCollisionVisible] = useState(false);
   const [gameView, setGameView] = useState(false);
   const [previewLap, setPreviewLap] = useState(0);
+  const [previewPercent, setPreviewPercent] = useState(0);
+  const [previewRegion, setPreviewRegion] = useState<number>();
   const [showState, setShowState] = useState<KmpVisibilityState>(allCategoriesVisible);
   const [hiddenKeys, setHiddenKeys] = useState<ReadonlySet<OutlinerKey>>(() => new Set());
   const [batchOffset] = useState<Vec3>({ x: 0, y: 0, z: 0 });
   const [fillBetweenCount, setFillBetweenCount] = useState(3);
   const [fillBetweenPanelOpen, setFillBetweenPanelOpen] = useState(false);
   const [placePanelOpen, setPlacePanelOpen] = useState(false);
+  const [trackTool, setTrackTool] = useState<TrackTool | null>(null);
+  const [startSmooth, setStartSmooth] = useState(false);
+  const [alignObjects, setAlignObjects] = useState(false);
   const placeModelAt = useRef<Vec3 | null>(null);
   const placeObjectAt = useRef<Vec3 | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [commandsOpen, setCommandsOpen] = useState(false);
   const [dragTarget, setDragTarget] = useState(false);
   const [browserFolderRequest, setBrowserFolderRequest] = useState<{ folderId: string; token: number } | null>(null);
   const [recentTracks, setRecentTracks] = useState<RecentTrack[]>(readRecentTracks);
@@ -416,6 +427,7 @@ export function App() {
     sceneRefreshing: refreshingTrack,
     sceneRef: sceneRef as unknown as MutableRefObject<MaterialRendererScene | null>,
     pick: look.activePick,
+    onMoveDrawOp: look.setActiveDrawOp,
   });
   const { onSceneLoaded } = look;
   const onVisualSceneChange = useCallback(
@@ -564,8 +576,12 @@ export function App() {
     setTool('select');
     setGameView(false);
     setPreviewLap(0);
+    setPreviewPercent(0);
+    setPreviewRegion(undefined);
     setShowState(allCategoriesVisible());
     setPlacePanelOpen(false);
+    setTrackTool(null);
+    setStartSmooth(false);
     placeObjectAt.current = null;
     placeModelAt.current = null;
     setFillBetweenPanelOpen(false);
@@ -680,6 +696,7 @@ export function App() {
   const changeTool = useCallback(
     (next: EditorTool) => {
       setTool(next);
+      setStartSmooth(false);
       data.setLinkSection(null);
       if (next !== 'select') setGameView(false);
       if (next === 'path') setStatus(data.drawPathTarget);
@@ -760,11 +777,22 @@ export function App() {
     return true;
   }, [setTrackModelVisible]);
 
-  const preview = useMemo(() => rrFeatures && track?.kmp && hasRrConditionFile(track, 'enable.cobj')
-    ? lapPreview(track.kmp, previewLap) : null, [rrFeatures, track, previewLap]);
+  const previewRules = useMemo(() => {
+    if (!rrFeatures || !track?.kmp) return null;
+    const rules = { objects: hasRrConditionFile(track, 'enable.cobj'), routes: hasRrConditionFile(track, 'enable.rgrp') };
+    return rules.objects || rules.routes ? { ...rules, ...previewRanges(track.kmp, rules) } : null;
+  }, [rrFeatures, track]);
+  const region = previewRegion !== undefined && previewRules?.regions.includes(previewRegion) ? previewRegion : previewRules?.initial;
+  const preview = useMemo(() => track?.kmp && previewRules
+    ? lapPreview(track.kmp, previewLap, previewRules, previewPercent, region) : null,
+  [track?.kmp, previewRules, previewLap, previewPercent, region]);
   const currentLap = preview?.lap ?? 0;
   useEffect(() => {
     if (previewLap !== currentLap) setPreviewLap(currentLap);
+    if (!currentLap) {
+      setPreviewPercent(0);
+      setPreviewRegion(undefined);
+    }
   }, [previewLap, currentLap]);
   const hiddenEntityIds = useMemo(() => new Set([...hiddenKeys].filter((key) => parseOutlinerKey(key).kind === 'entity')), [hiddenKeys]);
   const previewHiddenIds = useMemo(() => preview?.hidden.size
@@ -805,6 +833,7 @@ export function App() {
   // ------------------------------------------------------- unsaved changes and export
 
   const { savedTrack, setSavedTrack } = trackDocument;
+  const recovery = useTrackRecovery(track, savedTrack, trackDocument.smokeMode, toasts.showToast);
   const unsavedChanges = hasTrackChanges(track, savedTrack) || material.pending || look.env.hasDraft;
   useEffect(() => {
     if (!unsavedChanges) return;
@@ -840,20 +869,26 @@ export function App() {
   const playtestLayout = useMemo(() => ({ setDocksHidden: shell.setDocksHidden }), [shell.setDocksHidden]);
   const playtest = usePlaytestSession({
     track,
+    retroRewind: rrFeatures,
     commonArchive,
     commonArchiveUrl,
     layout: playtestLayout,
     showToast: toasts.showToast,
   });
 
-  function startPlaytest() {
+  function startPlaytest(point?: Vec3) {
     if (playtest.disabledReason) {
       setStatus(playtest.disabledReason);
       return;
     }
+    const camera = point && cam.viewportApiRef.current?.getFreeCameraPose();
+    const yaw = camera ? Math.atan2(camera.target.x - camera.position.x, camera.target.z - camera.position.z) * 180 / Math.PI : 0;
     cam.stopPreview();
     material.flush();
-    playtest.start();
+    const up = point && rrFeatures ? sampleGravity(gravityRecords, point)?.up : undefined;
+    playtest.start(point ? {
+      x: point.x + 45 * (up?.x ?? 0), y: point.y + 45 * (up?.y ?? 1), z: point.z + 45 * (up?.z ?? 0), yaw,
+    } : undefined);
   }
 
   // ------------------------------------------------------------------ Model Studio
@@ -935,12 +970,16 @@ export function App() {
     return {
       origin: { kind: 'track', archivePath: studio.archivePath, trackName: track.fileName },
       bytes: studio.initial.bytes,
-      commit: (bytes, message) => {
+      commit: (bytes, message, remap) => {
         const current = trackRef.current;
         if (!current || studio.archivePath === null) return;
         studioTouchedTrackRef.current = true;
         const local = ensureTrackLocalArchive(current, commonArchive, studio.archivePath);
-        history.applyArchiveChange(replaceArchiveFile(local.track, local.path, bytes), refreshTrack);
+        let updated = replaceArchiveFile(local.track, local.path, bytes);
+        if (remap) for (const change of [remap, ...(remap.additional ?? [])]) {
+          updated = remapDrawOpIndices(updated, local.path, change.modelName, change.indexMap, change.shapeChanges);
+        }
+        history.applyArchiveChange(updated, refreshTrack);
         setStatus(message);
       },
     };
@@ -1000,8 +1039,8 @@ export function App() {
       placeObject: (objectId) => {
         const point = placeObjectAt.current;
         placeObjectAt.current = null;
-        if (point) editActions.addObject(objectId, point);
-        else addAtViewCentre((center) => editActions.addObject(objectId, center));
+        if (point) editActions.addObject(objectId, point, alignObjects);
+        else addAtViewCentre((center) => editActions.addObject(objectId, center, alignObjects));
       },
       placeMarker: (section) => addAtViewCentre((point) => editActions.addKmpPoint(section, point)),
       placeLibraryAsset: (assetId) => {
@@ -1038,7 +1077,7 @@ export function App() {
         openModelStudio({ trackArchivePath: archivePath });
       },
     }),
-    [addAtViewCentre, duplicateMaterial, editActions, editing, library, material, openModelStudio, selection, trackAssetBytes, trackRef],
+    [addAtViewCentre, alignObjects, duplicateMaterial, editActions, editing, library, material, openModelStudio, selection, trackAssetBytes, trackRef],
   );
 
   const placeableAssets = useMemo(() => (placePanelOpen ? collectPlaceableModels(commonArchive) : []), [commonArchive, placePanelOpen]);
@@ -1119,6 +1158,19 @@ export function App() {
   };
   const addSections = buildAddSections(null);
 
+  const openTrackTool = (next: TrackTool) => {
+    material.flush();
+    setTrackTool(next);
+  };
+  const routeTools = [
+    { id: 'racing-line', label: 'Generate race paths…', disabled: !track?.kmpFile?.routes.length, disabledReason: 'Draw a looping route first', onSelect: () => openTrackTool('line') },
+    { id: 'scatter', label: 'Distribute objects along a route…', disabled: !track?.kmpFile?.routes.length, disabledReason: 'Draw a route first', onSelect: () => openTrackTool('scatter') },
+  ];
+  const snapObjects = {
+    id: 'align-selection', label: 'Snap and align selected objects', disabled: !track?.kcl || !selectedEntities.some(e => e.section === 'GOBJ'),
+    disabledReason: 'Select objects on a track with collision', onSelect: editActions.snapAndAlign,
+  };
+  const replaceObjects = { id: 'replace-objects', label: 'Replace objects…', disabled: !track?.kmpFile?.objects.length, onSelect: () => openTrackTool('objects') };
   const toolSections: MenuSection[] = [
     {
       id: 'tools',
@@ -1127,11 +1179,29 @@ export function App() {
         label: TOOL_INFO[value].label,
         icon: TOOL_INFO[value].icon,
         shortcut: TOOL_INFO[value].shortcut,
-        checked: tool === value,
+        checked: tool === value && !(value === 'path' && startSmooth),
         disabled: value !== 'select' && !canEditTrack,
         disabledReason: 'Open a track first',
         onSelect: () => changeTool(value),
       })),
+    },
+    {
+      id: 'route-tools',
+      title: 'Routes and objects',
+      items: [
+        {
+          id: 'smooth-route', label: 'Draw a new smooth route', checked: tool === 'path' && startSmooth, disabled: !canEditTrack,
+          onSelect: () => {
+            changeTool('path');
+            setStartSmooth(true);
+            setLayerVisible('POTI_OBJECT', true);
+            setStatus('Click to start a smooth route. Add more points, then select a point to adjust its handles.');
+          },
+        },
+        ...routeTools,
+        { id: 'align-new', label: 'Align new objects to the surface', checked: alignObjects, disabled: !track?.kcl, onSelect: () => setAlignObjects(value => !value) },
+        snapObjects,
+      ],
     },
     {
       id: 'connect',
@@ -1243,6 +1313,8 @@ export function App() {
       );
     }
     if (data.context.route) specific.push({ id: 'draw-route', label: 'Continue drawing this route', icon: <PenLine size={14} />, onSelect: () => changeTool('path') });
+    if (entity.routePoint) specific.push(...routeTools);
+    if (entity.section === 'GOBJ') specific.push(snapObjects, replaceObjects);
     if (data.context.checkpoint) specific.push({ id: 'respawn-here', label: 'Create a respawn point here', onSelect: data.inspectorProps.onCreateRespawnHere });
     if (entity.section !== 'STGI' && entity.section !== 'CAME' && track?.kcl) {
       specific.push({ id: 'snap', label: 'Drop onto the track surface', onSelect: data.inspectorProps.onSnapToCollision });
@@ -1267,6 +1339,16 @@ export function App() {
   };
 
   const contextSections = (hit: ViewportContextHit): MenuSection[] => {
+    const sections = selectionContextSections(hit);
+    const point = hit.kind === 'mesh' || hit.kind === 'none' || hit.kind === 'placed' ? hit.position
+      : hit.kind === 'surface' ? hit.pick.hitPoint
+      : hit.kind === 'entity' ? track?.kmp?.entities.find(entity => entity.id === hit.id)?.position : undefined;
+    if (point && playtest.canPlaytest) {
+      sections.unshift({ id: 'play-here', items: [{ id: 'play-here', label: 'Play from here', icon: <Play size={14} />, onSelect: () => startPlaytest(point) }] });
+    }
+    return sections;
+  };
+  const selectionContextSections = (hit: ViewportContextHit): MenuSection[] => {
     if (hit.kind === 'entity') return entityContextSections(hit.id);
     if (hit.kind === 'placed') return [commonContextSection()];
     if (hit.kind === 'mesh') {
@@ -1334,6 +1416,7 @@ export function App() {
           id: 'open',
           items: [
             { id: 'open', label: 'Open track…', icon: <FolderOpen size={14} />, shortcut: 'Ctrl+O', onSelect: openTrackPicker },
+            { id: 'recover', label: 'Recover autosaved edits…', disabled: playtest.active || !!trackDocument.loadProgress, onSelect: recovery.show },
             { id: 'common', label: 'Use my own Common.szs…', onSelect: () => commonInputRef.current?.click() },
           ],
         },
@@ -1385,6 +1468,8 @@ export function App() {
         {
           id: 'track',
           items: [
+            replaceObjects,
+            { id: 'replace-materials', label: 'Replace materials…', disabled: !track?.brresFiles.length, onSelect: () => openTrackTool('materials') },
             {
               id: 'fill',
               label: 'Fill between two objects…',
@@ -1464,14 +1549,24 @@ export function App() {
         },
         {
           id: 'layout',
-          items: [{ id: 'reset-layout', label: 'Reset the layout', onSelect: shell.resetLayout }],
+          title: 'Layout',
+          items: [
+            { id: 'dock-left', label: 'Dock panels left', checked: shell.layout.inspectorDock === 'left' && shell.layout.outlinerDock === 'left', onSelect: () => shell.dock({ inspectorDock: 'left', outlinerDock: 'left', sideOpen: true }) },
+            { id: 'dock-right', label: 'Dock panels right', checked: shell.layout.inspectorDock === 'right' && shell.layout.outlinerDock === 'right', onSelect: () => shell.dock({ inspectorDock: 'right', outlinerDock: 'right', sideOpen: true }) },
+            { id: 'dock-split', label: 'Outliner opposite Details', checked: shell.layout.outlinerDock !== shell.layout.inspectorDock, disabled: !shell.layout.canSplit, disabledReason: 'Widen the window to separate these panels', onSelect: () => shell.dock({ outlinerDock: shell.layout.outlinerDock === 'left' ? 'right' : 'left', sideOpen: true, outlinerOpen: true }) },
+            { id: 'drawer-edge', label: 'Dock drawer at top', checked: shell.layout.drawerDock === 'top', onSelect: () => shell.dock({ drawerDock: shell.layout.drawerDock === 'top' ? 'bottom' : 'top' }) },
+            { id: 'reset-layout', label: 'Reset the layout', onSelect: shell.resetLayout },
+          ],
         },
       ],
     },
     {
       id: 'help',
       label: 'Help',
-      sections: [{ id: 'help', items: [{ id: 'shortcuts', label: 'Keyboard shortcuts', shortcut: '?', onSelect: () => setShortcutsOpen(true) }] }],
+      sections: [{ id: 'help', items: [
+        { id: 'commands', label: 'Find a command…', shortcut: 'Ctrl+K', disabled: playtest.active, onSelect: () => setCommandsOpen(true) },
+        { id: 'shortcuts', label: 'Keyboard shortcuts', shortcut: '?', onSelect: () => setShortcutsOpen(true) },
+      ] }],
     },
   ];
 
@@ -1519,15 +1614,16 @@ export function App() {
     pathTool: () => (canEditTrack ? changeTool(tool === 'path' ? 'select' : 'path') : false),
     checkpointTool: () => (canEditTrack ? changeTool(tool === 'checkpoint' ? 'select' : 'checkpoint') : false),
     gameView: toggleGameView,
-    play: startPlaytest,
+    play: () => startPlaytest(),
     toggleDrawer: shell.toggleDrawer,
+    commands: () => setCommandsOpen(true),
     shortcuts: () => setShortcutsOpen((value) => !value),
     focus: () => (isSelectionEmpty(selection.stateRef.current) ? false : focusSelection()),
     hideSelection,
     unhideAll,
     narrowMesh: () => (hasMeshSelection ? editing.narrow() : false),
     widenMesh: () => (hasMeshSelection ? editing.widen() : false),
-  }, !studio.open && !playtest.active && !shortcutsOpen);
+  }, !studio.open && !playtest.active && !shortcutsOpen && !commandsOpen && !recovery.open);
 
   useSmokeHarness({
     smokeMode: trackDocument.smokeMode,
@@ -1603,10 +1699,17 @@ export function App() {
         onClick: () => shell.showDrawerTab('issues'),
       });
     }
-    if (unsavedChanges) stats.push({ id: 'unsaved', label: 'Edits', value: 'Not exported', tone: 'warning', title: 'This track has changes you have not exported yet' });
+    if (unsavedChanges) {
+      const state = material.pending || look.env.hasDraft ? 'pending' : recovery.status;
+      stats.push({
+        id: 'unsaved', label: 'Edits', tone: 'warning',
+        value: state === 'error' ? 'Autosave failed' : state === 'saved' ? 'Autosaved locally' : 'Not exported',
+        title: 'Changes have not been exported. Browser autosaves are available in File → Recover autosaved edits.',
+      });
+    }
     if (fps !== null) stats.push({ id: 'fps', label: 'FPS', value: String(fps), title: 'Viewport frames per second' });
     return stats;
-  }, [fps, issueCount, issueTone, selectedIds.length, selectionState, selectionSummary, shell, track, trackSummary, unsavedChanges, validationCounts]);
+  }, [fps, issueCount, issueTone, selectedIds.length, selectionState, selectionSummary, shell, track, trackSummary, unsavedChanges, validationCounts, recovery.status, material.pending, look.env.hasDraft]);
 
   // ---------------------------------------------------------------- panels
 
@@ -1929,7 +2032,15 @@ export function App() {
       badge: track ? String(issueCount) : undefined,
       badgeTone: issueTone,
       content: (
-        <IssuesList issues={validation} loadWarnings={track?.warnings ?? []} quickFix={data.quickFix} onFixAll={data.fixAll} onSelectEntity={data.selectAndFrame} />
+        <IssuesList issues={validation} loadWarnings={track?.warnings} quickFix={data.quickFix} onFixAll={data.fixAll} onSelectEntity={(id) => {
+          setGameView(false);
+          if (preview?.hidden.has(id)) setPreviewLap(0);
+          const category = categoryForEntityId(id);
+          if (category) setLayerVisible(category, true);
+          setHiddenKeys((current) => setKeysHidden(current, [id], false));
+          shell.setSideTab(id.startsWith('STGI-') ? 'world' : 'details');
+          data.selectAndFrame(id);
+        }} />
       ),
     },
   ];
@@ -2022,17 +2133,23 @@ export function App() {
               disabledReason={playtest.disabledReason}
               options={playtest.options}
               onChangeOptions={playtest.setOptions}
-              onPlay={startPlaytest}
+              onPlay={() => startPlaytest()}
               onStop={playtest.stop}
             />
           }
           gameView={gameView}
-          lapPreview={!playing && preview ? { lap: preview.lap, count: preview.lapCount, onChange: setPreviewLap } : undefined}
+          lapPreview={!playing && preview && previewRules ? {
+            lap: preview.lap, count: preview.lapCount, onChange: setPreviewLap,
+            percent: previewRules.progress ? previewPercent : undefined, onProgress: setPreviewPercent,
+            region: region ?? 0, regions: previewRules.regions, onRegion: setPreviewRegion,
+          } : undefined}
           onToggleGameView={toggleGameView}
           onShowShortcuts={() => setShortcutsOpen(true)}
+          onShowCommands={playing ? undefined : () => setCommandsOpen(true)}
         />
 
         <div ref={shell.bodyRef} className="shellFrame">
+          <DockTargets shell={shell} />
           <div className="shellMain">
             <div className="shellViewport">
               <Noclip3DViewport
@@ -2078,9 +2195,9 @@ export function App() {
                 onRotateTransformSelection={(target, rotation) => editActions.updateViewportTransformSelection(target, { rotation })}
                 onScaleTransformSelection={(target, scale) => editActions.updateViewportTransformSelection(target, { scale })}
                 onMoveCheckpointEndpoint={editActions.moveCheckpointEndpoint}
-                onAddObject={(id, point) => {
+                onAddObject={(id, point, normal) => {
                   placeObjectAt.current = null;
-                  editActions.addObject(id, point);
+                  editActions.addObject(id, point, alignObjects, normal);
                 }}
                 onPlaceLibraryAsset={(assetId, position) => {
                   const asset = library.get(assetId);
@@ -2104,7 +2221,11 @@ export function App() {
                 onLinkPathGroups={(section, from, to) => data.graph.linkPathGroups(section, from, to)}
                 onUnlinkPathGroups={(section, from, to) => data.graph.unlinkPathGroups(section, from, to)}
                 drawTool={playing ? 'none' : tool === 'select' ? 'none' : tool}
-                onDrawPathPoint={data.drawPathPoint}
+                onDrawPathPoint={(point) => {
+                  if (!startSmooth) return data.drawPathPoint(point);
+                  editActions.addKmpPoint('POTI', point, true);
+                  setStartSmooth(false);
+                }}
                 hiddenEntityIds={playing ? hiddenEntityIds : previewHiddenIds}
                 onContextMenu={(hit, position) => openContextMenu(hit, position.clientX, position.clientY)}
                 onDrawCheckpoint={(start, end) => data.graph.createCheckpointAcrossTrack(start, end, data.context.checkpoint?.index ?? null)}
@@ -2140,9 +2261,9 @@ export function App() {
                 {...cam.viewportProps}
                 overlay={
                   playing ? (
-                    <PlaytestHud loading={playtest.loading} hudRef={playtest.hudRef} onRestart={playtest.restart} onExit={playtest.stop} />
+                    <PlaytestHud loading={playtest.loading} clock={playtest.viewportSession?.clock} hudRef={playtest.hudRef} onRestart={playtest.restart} onExit={playtest.stop} />
                   ) : track === null ? (
-                    <WelcomeOverlay onOpenTrack={openTrackPicker} recentTracks={recentTracks} onOpenRecent={openRecent} />
+                    <WelcomeOverlay onOpenTrack={openTrackPicker} recentTracks={recentTracks} onOpenRecent={openRecent} onRecover={recovery.drafts.length ? recovery.show : undefined} />
                   ) : null
                 }
                 topRightOverlay={
@@ -2174,6 +2295,7 @@ export function App() {
             </div>
             {!shell.docksHidden && (
               <BottomDrawer
+                shell={shell}
                 tabs={drawerTabs}
                 activeTab={shell.layout.drawerTab}
                 open={shell.drawerOpen}
@@ -2194,11 +2316,13 @@ export function App() {
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize the side panels"
+                style={{ order: shell.layout.inspectorDock === 'left' ? -1 : 1 }}
                 onPointerDown={shell.beginSideResize}
                 onDoubleClick={shell.resetSideWidth}
               />
-              <div style={{ width: shell.layout.sideWidth, display: 'flex' }}>
+              <div className={shell.layout.split ? 'shellSplitHost' : 'shellSideHost'} data-dock={shell.layout.inspectorDock} style={{ width: shell.layout.sideWidth, order: shell.layout.inspectorDock === 'left' ? -2 : 2 }}>
                 <RightColumn
+                  shell={shell}
                   outliner={outliner}
                   details={details}
                   world={world}
@@ -2217,7 +2341,7 @@ export function App() {
             </>
           ) : (
             !shell.docksHidden && (
-              <div className="shellSideRail">
+              <div className="shellSideRail" style={{ order: shell.layout.inspectorDock === 'left' ? -2 : 2 }}>
                 <IconButton size="sm" variant="ghost" icon={<PanelRightOpen size={14} />} tooltip="Show the Outliner and Details" tooltipSide="left" onClick={() => shell.setSideOpen(true)} />
                 <IconButton size="sm" variant="ghost" icon={<MousePointer2 size={14} />} tooltip="Details" tooltipSide="left" onClick={() => shell.setSideTab('details')} />
                 <IconButton size="sm" variant="ghost" icon={<Gauge size={14} />} tooltip="World" tooltipSide="left" onClick={() => shell.setSideTab('world')} />
@@ -2230,6 +2354,52 @@ export function App() {
         <StatusBar message={playing ? PLAYTEST_STATUS_MESSAGE : tool !== 'select' ? `${TOOL_INFO[tool].label}: ${TOOL_INFO[tool].hint} Esc goes back to Select.` : status} stats={statusStats} />
         <ToastViewport toasts={toasts.toasts} onDismiss={toasts.dismissToast} />
         <ShortcutOverlay open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        {trackTool && track && !playing && (
+          <TrackToolsDialog
+            track={track}
+            tool={trackTool}
+            selected={selectedEntities}
+            options={objectOptions}
+            initialRoute={selected?.routePoint?.routeIndex}
+            surface={editPick}
+            onClose={() => setTrackTool(null)}
+            onApply={(next, ids, status) => {
+              if (trackTool === 'materials') {
+                history.applyArchiveChange(next, refreshTrack);
+                selection.setSelection({ ...selection.stateRef.current, meshes: [] });
+                look.clearSurface();
+                refreshTrack();
+              } else {
+                history.applyEditorChange(next, ids[0] ?? null, true, ids, { meshes: [], placedIds: [] });
+                if (trackTool !== 'line') setLayerVisible('GOBJ', true);
+              }
+              setTrackTool(null);
+              changeTool('select');
+              setGameView(false);
+              setStatus(status);
+            }}
+          />
+        )}
+        {commandsOpen && !playing && (
+          <CommandPalette
+            menus={[
+              ...menus,
+              { id: 'tools', label: 'Tools', sections: toolSections },
+              { id: 'add', label: 'Add', sections: addSections },
+              { id: 'play', label: 'Play', sections: [{ id: 'play', items: [
+                { id: 'start', label: 'Play track', shortcut: 'Alt+P', disabled: !playtest.canPlaytest, disabledReason: playtest.disabledReason ?? undefined, onSelect: startPlaytest },
+              ] }] },
+            ]}
+            onClose={() => setCommandsOpen(false)}
+          />
+        )}
+        {recovery.open && (
+          <RecoveryDialog drafts={recovery.drafts} onClose={recovery.close} onDiscard={recovery.discard} onRestore={key => {
+            if (unsavedChanges && !window.confirm(`Recover ${key[2]} and replace the current edits?`)) return;
+            recovery.close();
+            void trackDocument.restoreDraft(key);
+          }} />
+        )}
         {contextMenu && !playing && (
           <ContextMenu x={contextMenu.x} y={contextMenu.y} sections={contextSections(contextMenu.hit)}
             onClose={() => setContextMenu((current) => current === contextMenu ? null : current)} />

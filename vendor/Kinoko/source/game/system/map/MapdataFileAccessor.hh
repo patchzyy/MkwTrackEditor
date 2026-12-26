@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/system/map/MapdataAccessorBase.hh"
+#include <span>
 
 namespace Kinoko::System {
 
@@ -18,6 +19,7 @@ public:
     MapdataFileAccessor(const SData *data);
 
     [[nodiscard]] const MapSectionHeader *findSection(u32 sectionName) const;
+    [[nodiscard]] std::span<const u8> sectionBytes(u32 signature, size_t fileSize) const;
 
     [[nodiscard]] u32 version() const {
         return m_version;

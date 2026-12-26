@@ -1,0 +1,23 @@
+.trackTools.uiConfirm {
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  overflow: auto;
+  color: var(--text);
+  font-size: var(--font-size-sm);
+}
+.trackTools:not([open]) { display: none; }
+.trackTools::backdrop { background: rgb(0 0 0 / 50%); }
+.trackToolFields {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) 0;
+}
+.trackToolFields > label:not(.uiToggle) {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+}
+.trackToolFields small { line-height: 1.5; font-size: var(--font-size-sm); }
+.trackToolFields [role="alert"] { color: #ff9a88; }
+.trackToolTargets { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.trackToolPreview { width: 100%; background: var(--surface-recessed); border-radius: var(--radius-md); }

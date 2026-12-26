@@ -24,7 +24,13 @@
 #include <egg/math/Math.hh>
 #include <egg/math/Quat.hh>
 
+#include "game/system/RetroRewind.hh"
+
+#include <algorithm>
+#include <cmath>
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 struct CannonParameter {
     f32 speed;
@@ -249,8 +255,20 @@ void KartMove::clear() {
 
 /// @brief Initializes the kart's position and rotation. Calls tire suspension initializers.
 /// @addr{0x80584044}
-void KartMove::setInitialPhysicsValues(const EGG::Vector3f &position, const EGG::Vector3f &angles) {
+void KartMove::setInitialPhysicsValues(const EGG::Vector3f &position, const EGG::Vector3f &angles,
+        const EGG::Vector3f *gravityUp) {
     EGG::Quatf quaternion = EGG::Quatf::FromRPY(angles * DEG2RAD);
+    if (gravityUp) {
+        const auto up = quaternion.rotateVector(EGG::Vector3f::ey);
+        EGG::Quatf tilt;
+        if (up.dot(*gravityUp) < -0.99999f) {
+            tilt = EGG::Quatf(0, quaternion.rotateVector(EGG::Vector3f::ez));
+        } else {
+            tilt.makeVectorRotation(up, *gravityUp);
+        }
+        quaternion = tilt * quaternion;
+        quaternion.normalise();
+    }
     EGG::Vector3f newPos = position;
     Field::CollisionInfo info;
     Field::KCLTypeMask kcl_flags = KCL_NONE;
@@ -275,6 +293,7 @@ void KartMove::setInitialPhysicsValues(const EGG::Vector3f &position, const EGG:
     m_dir = bodyFront();
     m_smoothedForward = bodyFront();
     m_up = bodyUp();
+    if (gravityUp) m_smoothedUp = m_up;
     dynamics()->setTop(m_up);
 
     for (u16 tireIdx = 0; tireIdx < suspCount(); ++tireIdx) {
@@ -344,11 +363,12 @@ void KartMove::calcRespawnStart() {
     const EGG::Vector3f &jugemPos = jugemPoint->pos();
     const EGG::Vector3f &jugemRot = jugemPoint->rot();
 
-    EGG::Vector3f respawnPos = jugemPos;
-    respawnPos.y += RESPAWN_HEIGHT;
-    EGG::Vector3f respawnRot = EGG::Vector3f(0.0f, jugemRot.y, 0.0f);
-
-    setInitialPhysicsValues(respawnPos, respawnRot);
+    EGG::Vector3f up;
+    const bool field = RR::SampleUp(jugemPos, up);
+    const auto respawnPos = jugemPos + up * RESPAWN_HEIGHT;
+    const auto respawnRot = field ? jugemRot : EGG::Vector3f(0.0f, jugemRot.y, 0.0f);
+    RR::Update(respawnPos, mainRot(), false, true);
+    setInitialPhysicsValues(respawnPos, respawnRot, field ? &up : nullptr);
 
     Item::ItemDirector::Instance()->kartItem(0).clear();
 
@@ -367,7 +387,7 @@ void KartMove::calcInRespawn() {
     }
 
     EGG::Vector3f newPos = pos();
-    newPos.y -= LAKITU_VELOCITY;
+    newPos -= RR::Up() * LAKITU_VELOCITY;
     dynamics()->setPos(newPos);
     dynamics()->setNoGravity(true);
 
@@ -491,22 +511,28 @@ void KartMove::calcTop() {
 void KartMove::calcAirtimeTop() {
     auto &status = KartObjectProxy::status();
 
-    if (status.onBit(eStatus::OverZipper) || status.offBit(eStatus::AirtimeOver20)) {
+    if (status.onBit(eStatus::OverZipper)) return;
+
+    if (RR::Realigning()) {
+        auto align = [&](EGG::Vector3f &direction) {
+            const f32 angle = std::acos(std::clamp(RR::Height(direction), -1.0f, 1.0f));
+            direction = angle <= 0.06f ? RR::Up() :
+                    RR::Turn(direction, RR::Up(), std::max(0.12f, 0.06f / angle),
+                            EGG::Vector3f::zero, bodyFront());
+        };
+        align(m_smoothedUp);
+        align(m_up);
         return;
     }
 
-    if (m_smoothedUp.y <= 0.99f) {
-        m_smoothedUp += (EGG::Vector3f::ey - m_smoothedUp) * 0.03f;
-        m_smoothedUp.normalise();
-    } else {
-        m_smoothedUp = EGG::Vector3f::ey;
-    }
-
-    if (m_up.y <= 0.99f) {
-        m_up += (EGG::Vector3f::ey - m_up) * 0.03f;
-        m_up.normalise();
-    } else {
-        m_up = EGG::Vector3f::ey;
+    if (status.offBit(eStatus::AirtimeOver20)) return;
+    for (auto *up : {&m_smoothedUp, &m_up}) {
+        if (RR::Height(*up) <= 0.99f) {
+            *up += (RR::Up() - *up) * 0.03f;
+            up->normalise();
+        } else {
+            *up = RR::Up();
+        }
     }
 }
 
@@ -711,10 +737,10 @@ void KartMove::calcRisingWater() {
         return;
     }
 
-    f32 pos = wheelPos(0).y;
+    f32 pos = RR::Height(wheelPos(0));
     u16 count = tireCount();
     for (u16 wheelIdx = 0; wheelIdx < count; ++wheelIdx) {
-        f32 tmp = wheelEdgePos(wheelIdx).y;
+        f32 tmp = RR::Height(wheelEdgePos(wheelIdx));
         if (wheelIdx == 0 || tmp < pos) {
             pos = tmp;
         }
@@ -1378,11 +1404,12 @@ void KartMove::calcVehicleSpeed() {
 /// @addr{0x8057B028}
 void KartMove::calcDeceleration() {
     f32 vel = 0.0f;
-    f32 initialVel = 1.0f - m_smoothedUp.y;
-    if (EGG::Mathf::abs(m_speed) < 30.0f && m_smoothedUp.y > 0.0f && initialVel > 0.0f) {
+    const f32 alignment = RR::Height(m_smoothedUp);
+    f32 initialVel = 1.0f - alignment;
+    if (EGG::Mathf::abs(m_speed) < 30.0f && alignment > 0.0f && initialVel > 0.0f) {
         initialVel = std::min(initialVel * 2.0f, 2.0f);
         vel += initialVel;
-        vel *= std::min(0.5f, std::max(-0.5f, -bodyFront().y));
+        vel *= std::min(0.5f, std::max(-0.5f, -RR::Height(bodyFront())));
     }
     m_speed += vel;
 }
@@ -1552,7 +1579,7 @@ void KartMove::calcAcceleration() {
 
     f32 maxSpeedY = status.onBit(eStatus::OverZipper) ? KartHalfPipe::TerminalVelocity() :
                                                         TERMINAL_VELOCITY;
-    nextSpeed.y = std::min(nextSpeed.y, maxSpeedY);
+    RR::SetHeight(nextSpeed, std::min(RR::Height(nextSpeed), maxSpeedY));
 
     dynamics()->setIntVel(dynamics()->intVel() + nextSpeed);
 
@@ -1590,8 +1617,8 @@ f32 KartMove::calcWallCollisionSpeedFactor(f32 &f1) {
     }
 
     EGG::Vector3f wallNrm = collisionData().wallNrm;
-    if (wallNrm.y > 0.0f) {
-        wallNrm.y = 0.0f;
+    if (RR::Height(wallNrm) > 0.0f) {
+        RR::SetHeight(wallNrm, 0.0f);
         wallNrm.normalise();
     }
 
@@ -1768,7 +1795,7 @@ void KartMove::calcDive() {
     }
 
     f32 mult = std::min(1.0f, fVar1 / 20.0f);
-    if (forwardRotated.y > 0.0f) {
+    if (RR::Height(forwardRotated) > 0.0f) {
         dynamics()->setGravity((1.0f - 0.2f * mult) * dynamics()->gravity());
     } else {
         dynamics()->setGravity((0.2f * mult + 1.0f) * dynamics()->gravity());
@@ -1975,11 +2002,11 @@ void KartMove::hop() {
     m_outsideDriftBonus = 0.0f;
 
     EGG::Vector3f extVel = dynamics()->extVel();
-    extVel.y = 0.0f + m_hopVelY;
+    RR::SetHeight(extVel, m_hopVelY);
     dynamics()->setExtVel(extVel);
 
     EGG::Vector3f totalForce = dynamics()->totalForce();
-    totalForce.y = 0.0f;
+    RR::SetHeight(totalForce, 0.0f);
     dynamics()->setTotalForce(totalForce);
 }
 
@@ -2059,15 +2086,15 @@ void KartMove::tryStartJumpPad() {
         EGG::Vector3f extVel = dynamics()->extVel();
         EGG::Vector3f totalForce = dynamics()->totalForce();
 
-        extVel.y = m_jumpPadProperties->velY;
-        totalForce.y = 0.0f;
+        RR::SetHeight(extVel, m_jumpPadProperties->velY);
+        RR::SetHeight(totalForce, 0.0f);
 
         dynamics()->setExtVel(extVel);
         dynamics()->setTotalForce(totalForce);
 
         if (jumpPadVariant != 3) {
             EGG::Vector3f dir = m_dir;
-            dir.y = 0.0f;
+            RR::SetHeight(dir, 0.0f);
             dir.normalise();
             m_speed *= m_dir.dot(dir);
             m_dir = dir;
@@ -2092,11 +2119,11 @@ void KartMove::tryEndJumpPad() {
 
         if (status.onBit(eStatus::JumpPadMushroomVelYInc)) {
             EGG::Vector3f newExtVel = dynamics()->extVel();
-            newExtVel.y += 20.0f;
-            if (m_jumpPadProperties->velY < newExtVel.y) {
-                newExtVel.y = m_jumpPadProperties->velY;
+            const f32 speed = RR::Height(newExtVel) + 20.0f;
+            if (m_jumpPadProperties->velY < speed) {
                 status.resetBit(eStatus::JumpPadMushroomVelYInc);
             }
+            RR::SetHeight(newExtVel, std::min(m_jumpPadProperties->velY, speed));
             dynamics()->setExtVel(newExtVel);
         }
     }
@@ -2605,7 +2632,7 @@ void KartMoveBike::calcVehicleRotation(f32 turn) {
     if (status.offBit(eStatus::RejectRoad, eStatus::HalfPipeRamp, eStatus::OverZipper)) {
         f32 scalar = (m_speed >= 0.0f) ? m_speedRatioCapped * 2.0f : 0.0f;
         scalar = std::min(1.0f, scalar);
-        top = scalar * m_up + (1.0f - scalar) * EGG::Vector3f::ey;
+        top = scalar * m_up + (1.0f - scalar) * RR::Up();
 
         if (std::numeric_limits<f32>::epsilon() < top.squaredLength()) {
             top.normalise();
@@ -2703,7 +2730,7 @@ void KartMoveBike::calcWheelie() {
 
     m_wheelieRot = std::max(0.0f, std::min(m_wheelieRot, m_maxWheelieRot));
 
-    f32 vel1DirUp = m_vel1Dir.dot(EGG::Vector3f::ey);
+    f32 vel1DirUp = m_vel1Dir.dot(RR::Up());
 
     if (m_wheelieRot > 0.0f) {
         if (vel1DirUp <= 0.5f || m_wheelieFrames < FAILED_WHEELIE_FRAMES) {

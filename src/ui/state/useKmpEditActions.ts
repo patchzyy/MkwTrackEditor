@@ -74,6 +74,7 @@ import type { CommonResourceArchive } from '../../lib/objflow';
 import { findArchiveData } from '../inspector/postEffectResources';
 import { replaceArchiveFile, replaceCourseKmp, setRrConditionFile, type RrConditionFile, type TrackDocument } from '../../lib/track';
 import { buildFillBetweenPositions, type FillBetweenSelection } from '../fillBetween';
+import { alignedRotation, nearestSurface } from '../../lib/racingLine';
 import { friendlyGroupSectionLabel, friendlySectionSingularLabel, friendlyTrackAssetName } from '../labels';
 import { browserObjectTitle } from '../objects/objectCatalog';
 import type { EditorHistory } from './useEditorHistory';
@@ -229,11 +230,13 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   ) {
     const currentTrack = trackRef.current;
     if (!currentTrack?.kmp || !primaryId) return;
-    const primary = currentTrack.kmp.entities.find((entity) => entity.id === primaryId)!;
+    const primary = currentTrack.kmp.entities.find((entity) => entity.id === primaryId);
+    if (!primary) return;
+    const moveSelection = selection.selectedIdsRef.current.includes(primaryId);
     let current = currentTrack.kmp;
     let nextTrack = currentTrack;
     for (const entity of currentTrack.kmp.entities) {
-      if (entity.id !== primary.id && !selection.selectedIdsRef.current.includes(entity.id)) continue;
+      if (entity.id !== primary.id && (!moveSelection || !selection.selectedIdsRef.current.includes(entity.id))) continue;
       if (typeof patch !== 'function') {
         const before = primary[patch.field]!;
         const original = entity[patch.field];
@@ -325,10 +328,30 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     setStatus(`Updated ${node.name} in ${friendlyTrackAssetName(node.archivePath)}.`);
   }
 
-  function addObject(objectId: number, position: Vec3) {
+  function snapAndAlign() {
+    if (!track?.kmp || !track.kcl) return;
+    let doc = track.kmp;
+    let count = 0;
+    for (const entity of selectedEntities) {
+      if (entity.section !== 'GOBJ' || !entity.rotation) continue;
+      const hit = nearestSurface(track.kcl, entity.position);
+      if (!hit) continue;
+      doc = { ...doc, original: patchKmpEntityPosition(doc, entity, hit.position) };
+      doc = { ...doc, original: patchKmpEntityRotation(doc, entity, alignedRotation(entity.rotation, hit.triangle.normal)) };
+      count++;
+    }
+    if (count) applyEditorChange(replaceCourseKmp(track, doc.original));
+    setStatus(count ? 'Snapped and aligned ' + count + (count === 1 ? ' object.' : ' objects.') : 'No collision surface found for these objects.');
+  }
+
+  function addObject(objectId: number, position: Vec3, align = false, normal?: Vec3) {
     if (!track?.kmp) return;
     try {
-      const nextKmp = appendKmpGobj(track.kmp, objectId, position);
+      const hit = align && !normal && track.kcl ? nearestSurface(track.kcl, position) : null;
+      const up = normal ?? hit?.triangle.normal;
+      const rotation = align && up ? alignedRotation({ x: 0, y: 0, z: 0 }, up) : undefined;
+      position = hit?.position ?? position;
+      const nextKmp = appendKmpGobj(track.kmp, objectId, position, rotation);
       const nextTrack = replaceCourseKmp(track, nextKmp);
       const newSelectedId = `GOBJ-${(nextTrack.kmp?.sections.find((section) => section.name === 'GOBJ')?.count ?? 1) - 1}`;
       applyEditorChange(nextTrack, newSelectedId, true, [newSelectedId]);
@@ -338,14 +361,14 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     }
   }
 
-  function addKmpPoint(section: AppendableKmpSection, position: Vec3) {
+  function addKmpPoint(section: AppendableKmpSection, position: Vec3, smooth = false) {
     if (!track?.kmp) return;
     try {
       const nextKmp =
         section === 'CKPT'
           ? appendKmpCheckpoint(track.kmp, position)
           : section === 'POTI'
-            ? appendKmpPotiRoute(track.kmp, position)
+            ? appendKmpPotiRoute(track.kmp, position, smooth)
             : section === 'AREA'
               ? appendKmpArea(track.kmp, position)
               : section === 'CAME'
@@ -797,6 +820,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     selectArea,
     updateViewportTransformSelection,
     addObject,
+    snapAndAlign,
     addKmpPoint,
     addPotiNode,
     insertRoutePoint,

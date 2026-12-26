@@ -8,7 +8,10 @@
 
 #include "game/system/RaceManager.hh"
 
+#include "game/system/RetroRewind.hh"
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 struct StartBoostEntry {
     f32 range;
@@ -248,7 +251,7 @@ void KartState::calcCollisions() {
 
         m_wallBonkTimer = 2;
 
-        if (m_hwgTimer == 0 && colData.movement.y > 1.0f) {
+        if (m_hwgTimer == 0 && RR::Height(colData.movement) > 1.0f) {
             EGG::Vector3f movement = colData.movement;
             movement.normalise();
 
@@ -256,13 +259,13 @@ void KartState::calcCollisions() {
                     colData.wallNrm.dot(EGG::Vector3f::ey) > 0.85f &&
                     (movement.x * colData.wallNrm.x + movement.z * colData.wallNrm.z < 0.0f ||
                             collide()->colPerpendicularity() >= 1.0f)) {
-                colData.wallNrm.y = 0.0f;
+                RR::SetHeight(colData.wallNrm, 0.0f);
                 colData.wallNrm.normalise();
                 wallNrm = colData.wallNrm;
 
                 if (wallNrm.length() < 0.05f) {
                     wallNrm = movement;
-                    wallNrm.y = 0.0f;
+                    RR::SetHeight(wallNrm, 0.0f);
                 }
 
                 hwg = true;

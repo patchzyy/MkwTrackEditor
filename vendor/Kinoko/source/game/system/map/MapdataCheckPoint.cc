@@ -1,6 +1,7 @@
 #include "MapdataCheckPoint.hh"
 
 #include "game/system/CourseMap.hh"
+#include "game/system/RetroRewind.hh"
 #include "game/system/map/MapdataCheckPath.hh"
 
 #include <ranges>
@@ -105,6 +106,9 @@ void MapdataCheckPoint::initCheckpointLinks(MapdataCheckPointAccessor &accessor,
 /// @addr{0x80510D7C}
 MapdataCheckPoint::SectorOccupancy MapdataCheckPoint::checkSectorAndDistanceRatio(
         const EGG::Vector3f &pos, f32 &distanceRatio) const {
+    if (RetroRewind::HasGates()) {
+        return RetroRewind::CheckSector(*this, pos, distanceRatio);
+    }
     bool betweenSides = false;
     EGG::Vector2f p1 = m_right;
     p1.y = pos.z - p1.y;

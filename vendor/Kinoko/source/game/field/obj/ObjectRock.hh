@@ -9,6 +9,11 @@ class ObjectRock : public ObjectCollidable {
 public:
     ObjectRock(const System::MapdataGeoObj &params);
     ~ObjectRock() override;
+    void onItemHit(EGG::Vector3f &depth, bool blast) override;
+
+    [[nodiscard]] bool editorVisible() const override {
+        return m_state == State::Tangible;
+    }
 
     void init() override;
     void calc() override;

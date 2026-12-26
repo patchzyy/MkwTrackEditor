@@ -1,5 +1,7 @@
 #include "MapdataFileAccessor.hh"
 
+#include <algorithm>
+
 namespace Kinoko::System {
 
 /// @addr{0x80512C2C}
@@ -25,6 +27,28 @@ const MapSectionHeader *MapdataFileAccessor::findSection(u32 signature) const {
     }
 
     return sectionPtr;
+}
+
+std::span<const u8> MapdataFileAccessor::sectionBytes(u32 signature, size_t fileSize) const {
+    const size_t limit = std::min<size_t>(fileSize, parse<u32>(m_rawData->fileSize));
+    const size_t header = parse<u16>(m_rawData->headerSize);
+    if (header >= limit || m_sectionDefOffset > header) {
+        return {};
+    }
+    const auto *start = reinterpret_cast<const u8 *>(findSection(signature));
+    if (!start) {
+        return {};
+    }
+    const auto *base = reinterpret_cast<const u8 *>(m_rawData);
+    const size_t at = start - base;
+    size_t end = limit;
+    for (size_t i = 0; i < parse<u16>(m_rawData->sectionCount); ++i) {
+        const size_t offset = parse<u32>(m_sectionDef[i]);
+        if (offset < limit - header && header + offset > at) {
+            end = std::min(end, header + offset);
+        }
+    }
+    return at < end ? std::span<const u8>(start, end - at) : std::span<const u8>();
 }
 
 } // namespace Kinoko::System

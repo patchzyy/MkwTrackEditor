@@ -34,21 +34,21 @@ provide('Race/Common.szs', common);
 provide('Race/Course/beginner_course.szs', course);
 
 console.log('loading', coursePath, `(${course.length} bytes)`);
-const rc = mod._kinoko_load_course(22 /* Funky Kong */, 23 /* Flame Runner */, 0);
+const rc = mod._kinoko_load_course(22 /* Funky Kong */, 23 /* Flame Runner */, 0, 0, 0, 0, 0, 0, 0);
 console.log('load ->', rc, 'heap', mod._kinoko_heap_size() / 1024 / 1024, 'MiB');
 if (rc !== 0) process.exit(1);
 
-const kartBuf = mod._malloc(32 * 4);
+const kartBuf = mod._malloc((42 + 16 * 9) * 4);
 const raceInts = mod._malloc(8 * 4);
-const raceFloats = mod._malloc(8 * 4);
-const camBuf = mod._malloc(8 * 4);
+const raceFloats = mod._malloc(12 * 4);
+const camBuf = mod._malloc(10 * 4);
 
-function kart() { mod._kinoko_read_kart_state(kartBuf); return mod.HEAPF32.subarray(kartBuf >> 2, (kartBuf >> 2) + 32); }
+function kart() { mod._kinoko_read_kart_state(kartBuf); return mod.HEAPF32.subarray(kartBuf >> 2, (kartBuf >> 2) + 42 + 16 * 9); }
 function race() {
   mod._kinoko_read_race_state(raceInts, raceFloats);
   return {
     ints: Array.from(mod.HEAP32.subarray(raceInts >> 2, (raceInts >> 2) + 8)),
-    floats: Array.from(mod.HEAPF32.subarray(raceFloats >> 2, (raceFloats >> 2) + 8)),
+    floats: Array.from(mod.HEAPF32.subarray(raceFloats >> 2, (raceFloats >> 2) + 12)),
   };
 }
 
@@ -71,7 +71,7 @@ const dist = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
 console.log('end pos', end, 'dist', dist.toFixed(1));
 console.log('speed', k[11], 'wheels', k[15], 'airborne', k[28], 'drift', k[29], 'boost', k[30]);
 console.log('stages seen', [...stages], 'race', race());
-console.log('camera ok', mod._kinoko_read_camera_state(camBuf), Array.from(mod.HEAPF32.subarray(camBuf >> 2, (camBuf >> 2) + 8)));
+console.log('camera ok', mod._kinoko_read_camera_state(camBuf), Array.from(mod.HEAPF32.subarray(camBuf >> 2, (camBuf >> 2) + 10)));
 console.log(`step: ${((t1 - t0) / FRAMES).toFixed(3)} ms/frame`);
 
 console.log('restart ->', mod._kinoko_restart());

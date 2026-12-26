@@ -92,7 +92,8 @@ function headerLayout(magic: string, version: number): HeaderLayout | null {
       // CHR0 v5 / VIS0 v4 added the user-data pointer; the version before each lacks it.
       const current = magic === 'CHR0' ? 5 : 4;
       if (version === current) return { size: 0, userData: 0x14, name: 0x18, origPath: 0x1c, duration: 0x20, count: 0x22, loop: 0x24 };
-      if (version === current - 1) return { size: 0, userData: null, name: 0x14, origPath: 0x18, duration: 0x1c, count: 0x1e, loop: 0x20 };
+      if (version === current - 1 || (magic === 'CHR0' && version === 3))
+        return { size: 0, userData: null, name: 0x14, origPath: 0x18, duration: 0x1c, count: 0x1e, loop: 0x20 };
       return null;
     }
     default:

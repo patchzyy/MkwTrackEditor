@@ -6,12 +6,16 @@
 
 namespace Kinoko::Field {
 
+const ObjectBase *ObjectBird::editorPart(u32 index) const {
+    return index < m_followers.size() ? m_followers[index] : nullptr;
+}
+
 /// @addr{0x8077BD80}
 ObjectBird::ObjectBird(const System::MapdataGeoObj &params) : ObjectCollidable(params) {
     m_leader = EGG::egg_new<ObjectBirdLeader>(params, this);
     m_leader->load();
 
-    u32 count = params.setting(1);
+    u32 count = std::min<u32>(params.setting(1), 64);
     if (count == 0) {
         count = 5;
     }
@@ -57,16 +61,21 @@ ObjectBirdLeader::ObjectBirdLeader(const System::MapdataGeoObj &params, ObjectBi
 /// @addr{0x8077CE48}
 ObjectBirdLeader::~ObjectBirdLeader() = default;
 
-/// @addr{0x8077C384}
-void ObjectBirdLeader::init() {
+void ObjectBirdLeader::startFlying() {
+    auto &rand = System::RaceManager::Instance()->random();
+    if (!m_drawMdl) {
+        rand.next();
+        return;
+    }
     auto *anmMgr = m_drawMdl->anmMgr();
     anmMgr->playAnim(0.0f, 1.0f, 0);
     f32 frameCount = anmMgr->activeAnim(Render::AnmType::Chr)->frameCount();
+    anmMgr->playAnim(rand.getF32(frameCount), 1.0f, 0);
+}
 
-    auto &rand = System::RaceManager::Instance()->random();
-    f32 rate = rand.getF32(static_cast<f32>(frameCount));
-    anmMgr->playAnim(rate, 1.0f, 0);
-
+/// @addr{0x8077C384}
+void ObjectBirdLeader::init() {
+    startFlying();
     m_railInterpolator->init(0.0f, 0);
     m_railInterpolator->calc();
     setPos(m_railInterpolator->curPos());
@@ -105,13 +114,8 @@ void ObjectBirdFollower::init() {
     constexpr f32 POS_DELTA_RANGE = 1000.0f;
     constexpr f32 POS_DELTA_CENTER = 500.0f;
 
-    auto *anmMgr = m_drawMdl->anmMgr();
-    anmMgr->playAnim(0.0f, 1.0f, 0);
-    f32 frameCount = anmMgr->activeAnim(Render::AnmType::Chr)->frameCount();
-
+    startFlying();
     auto &rand = System::RaceManager::Instance()->random();
-    f32 rate = rand.getF32(static_cast<f32>(frameCount));
-    anmMgr->playAnim(rate, 1.0f, 0);
 
     m_baseSpeed = static_cast<f32>(m_mapObj->setting(0));
     m_velocity = EGG::Vector3f::ez * m_baseSpeed;
@@ -161,6 +165,11 @@ void ObjectBirdFollower::calcPos() {
     }
 
     addPos(m_velocity);
+    EGG::Vector3f tangent(m_velocity.x, 0.0f, m_velocity.z);
+    if (tangent.squaredLength() > std::numeric_limits<f32>::epsilon()) {
+        tangent.normalise2();
+        setMatrixFromOrthonormalBasisAndPos(tangent);
+    }
 }
 
 } // namespace Kinoko::Field

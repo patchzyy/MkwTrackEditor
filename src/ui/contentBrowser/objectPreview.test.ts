@@ -6,7 +6,7 @@ import { objectModelSources, samePreviewSources } from './objectPreview';
 
 const bytes = (n: number) => new Uint8Array([n]);
 const summary = (models: number, previewDataUrl?: string): NoclipBrresSummary =>
-  ({ models: Array.from({ length: models }, (_, i) => ({ name: `m${i}`, nodes: 1, materials: 1, shapes: 1 })), textures: [], previewDataUrl, animations: { srt0: [], pat0: [], clr0: [], chr0: [], vis0: [], scn0: [] } }) as NoclipBrresSummary;
+  ({ models: Array.from({ length: models }, (_, i) => ({ name: `m${i}`, nodes: 1, materials: 1, shapes: 1 })), textures: [], previewDataUrl, animations: { srt0: [], pat0: [], clr0: [], chr0: [], vis0: [], shp0: [], scn0: [] } }) as NoclipBrresSummary;
 
 function common(resources: string, files: string[], objectId = 0x191): CommonResourceArchive {
   const entry = { objectId, name: resources.split(',')[0], resources };

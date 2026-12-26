@@ -4,6 +4,10 @@
 
 namespace Kinoko::Field {
 
+const ObjectBase *ObjectWoodboxW::editorPart(u32 index) const {
+    return index < m_boxes.size() ? m_boxes[index] : nullptr;
+}
+
 /// @addr{0x8077DF24}
 ObjectWoodboxW::ObjectWoodboxW(const System::MapdataGeoObj &params) : ObjectCollidable(params) {
     constexpr u16 DEFAULT_BOX_COUNT = 5;
@@ -16,7 +20,7 @@ ObjectWoodboxW::ObjectWoodboxW(const System::MapdataGeoObj &params) : ObjectColl
         boxCount = DEFAULT_BOX_COUNT;
     }
 
-    m_boxes = owning_span<ObjectWoodboxWSub *>(boxCount);
+    m_boxes = owning_span<ObjectWoodboxWSub *>(std::min<u16>(boxCount, 64));
 
     for (auto *&box : m_boxes) {
         box = EGG::egg_new<ObjectWoodboxWSub>(params);

@@ -7,21 +7,59 @@ import { TDDraw } from '../gx/DDraw.js';
 import * as GX from '../gx/gx_enum.js';
 import { calcTextureSize } from '../gx/gx_texture.js';
 import { GXMaterialBuilder } from '../gx/GXMaterialBuilder.js';
-import { DrawParams, GXMaterialHelperGfx, MaterialParams } from '../gx/gx_render.js';
+import { ColorKind, DrawParams, GXMaterialHelperGfx, MaterialParams } from '../gx/gx_render.js';
 import { effectEnabled, flamePolePose, objectEffect, readEffectProject, readEffectTextures } from '../../../../src/lib/routeMotion/objectEffects.js';
 import { ObjectParticles, particlePosition, type CourseParticle } from '../../../../src/lib/routeMotion/objectParticles.js';
 
-function particleMaterial(additive: boolean) {
+type Emitter = import('../../../../src/lib/routeMotion/objectEffects.js').CourseEmitter;
+
+function particleMaterial(e: Emitter) {
     const b = new GXMaterialBuilder('Course particles');
+    const { stages, textures, flags, blend, alphaTest, zCompare, indirect } = e.draw;
     b.setUsePnMtxIdx(false);
     b.setChanCtrl(GX.ColorChannelID.COLOR0A0, false, GX.ColorSrc.REG, GX.ColorSrc.VTX, 0, GX.DiffuseFunction.NONE, GX.AttenuationFunction.NONE);
-    b.setTexCoordGen(GX.TexCoordID.TEXCOORD0, GX.TexGenType.MTX2x4, GX.TexGenSrc.TEX0, GX.TexGenMatrix.IDENTITY);
-    b.setTevOrder(0, GX.TexCoordID.TEXCOORD0, GX.TexMapID.TEXMAP0, GX.RasColorChannelID.COLOR0A0);
-    b.setTevColorIn(0, GX.CC.ZERO, GX.CC.TEXC, GX.CC.RASC, GX.CC.ZERO);
-    b.setTevAlphaIn(0, GX.CA.ZERO, GX.CA.TEXA, GX.CA.RASA, GX.CA.ZERO);
-    b.setZMode(true, GX.CompareType.LEQUAL, false);
-    b.setBlendMode(GX.BlendMode.BLEND, GX.BlendFactor.SRCALPHA, additive ? GX.BlendFactor.ONE : GX.BlendFactor.INVSRCALPHA);
-    return new GXMaterialHelperGfx(b.finish());
+    textures.forEach((_, i) => b.setTexCoordGen(i, GX.TexGenType.MTX2x4, GX.TexGenSrc.TEX0 + i, GX.TexGenMatrix.IDENTITY));
+    if (indirect >= 0)
+        b.setIndTexOrder(0, indirect, indirect);
+    stages.forEach((stage, i) => {
+        const tex = stage.texture < 0 ? GX.TexMapID.TEXMAP_NULL : stage.texture;
+        b.setTevOrder(i, tex, tex, GX.RasColorChannelID.COLOR0A0);
+        b.setTevColorIn(i, ...stage.color);
+        b.setTevAlphaIn(i, ...stage.alpha);
+        b.setTevColorOp(i, ...stage.colorOp);
+        b.setTevAlphaOp(i, ...stage.alphaOp);
+        b.setTevKColorSel(i, stage.konst);
+        b.setTevKAlphaSel(i, stage.konstAlpha);
+        if (stage.indirect && indirect >= 0)
+            b.setTevIndirect(i, 0, GX.IndTexFormat._8, GX.IndTexBiasSel.STU, GX.IndTexMtxID._0, 0, 0, false, false, 0);
+    });
+    b.setZMode(!!(flags & 1), zCompare, !!(flags & 2));
+    b.setAlphaCompare(alphaTest[0], alphaTest[1] / 255, alphaTest[2], alphaTest[3], alphaTest[4] / 255);
+    b.setBlendMode(blend[0], blend[1], blend[2], blend[3]);
+    const animated = [...e.curves.keys()].some(target => target < 16);
+    return { material: new GXMaterialHelperGfx(b.finish()), animated };
+}
+
+function particleChannel(e: Emitter, age: number, source: number, component: number): number {
+    if (!source) return 0;
+    const channel = (i: number) => e.curves.get(i + component)?.(age) ?? e.draw.colors[i + component];
+    if (source < 5) return channel((source - 1) * 4);
+    const start = source === 5 ? 0 : 8;
+    return (channel(start) * channel(start + 4) + 128) >> 8;
+}
+
+function particleColors(params: MaterialParams, e: Emitter, age: number) {
+    for (let i = 1; i < 8; i++) {
+        const source = e.draw.sources[i];
+        const c = params.u_Color[i < 4 ? ColorKind.C0 + i - 1 : ColorKind.K0 + i - 4];
+        c.r = particleChannel(e, age, source.rgb, 0) / 255;
+        c.g = particleChannel(e, age, source.rgb, 1) / 255;
+        c.b = particleChannel(e, age, source.rgb, 2) / 255;
+        c.a = particleChannel(e, age, source.alpha, 3) / 255;
+    }
+    const m = params.u_IndTexMtx[0], a = e.draw.indMatrix;
+    m[0] = a[0]; m[4] = a[1]; m[8] = a[2];
+    m[1] = a[3]; m[5] = a[4]; m[9] = a[5];
 }
 
 interface Project {
@@ -41,7 +79,7 @@ interface Binding {
 }
 
 interface Batch {
-    texture: BTIData;
+    textures: BTIData[];
     material: GXMaterialHelperGfx;
     ambient: boolean;
     particles: CourseParticle[];
@@ -51,7 +89,7 @@ export class ObjectEffects {
     private readonly projects = new Map<string, Project | null>();
     private readonly bindings = new Map<number, Binding>();
     private readonly batches = new Map<string, Batch>();
-    private readonly materials = [particleMaterial(false), particleMaterial(true)];
+    private readonly materials = new Map<Emitter, ReturnType<typeof particleMaterial> & { id: number }>();
     private readonly draw = new TDDraw('Course particles');
     private readonly drawParams = new DrawParams();
     private readonly materialParams = new MaterialParams();
@@ -64,11 +102,14 @@ export class ObjectEffects {
     private racing = false;
     private origin: number | null = null;
     private count = 0;
+    private burstId = 0;
 
     constructor() {
         this.draw.setVtxDesc(GX.Attr.POS, true);
         this.draw.setVtxDesc(GX.Attr.CLR0, true);
         this.draw.setVtxDesc(GX.Attr.TEX0, true);
+        this.draw.setVtxDesc(GX.Attr.TEX1, true);
+        this.draw.setVtxDesc(GX.Attr.TEX2, true);
     }
 
     public register(index: number, name: string, settings: number[], find: (path: string) => ArrayBufferSlice | null): boolean {
@@ -104,6 +145,15 @@ export class ObjectEffects {
 
     public reset(index: number) {
         this.bindings.get(index)?.systems.clear();
+    }
+
+    public breakBox(index: number, frame: number, pose: ReadonlyMat4): void {
+        const binding = this.bindings.get(index);
+        if (!binding)
+            return;
+        const system = new ObjectParticles(binding.project.emitters, binding.root, index * 257 + frame + 1);
+        system.sample(frame, pose, false);
+        binding.systems.set('0/burst/' + this.burstId++, system);
     }
 
     public begin(time: number, raceFrame: number | null, camera: ReadonlyMat4) {
@@ -150,7 +200,8 @@ export class ObjectEffects {
                 pose = null;
             }
         }
-        const enabled = state !== 'off' && effectEnabled(name, this.frame, settings, this.racing);
+        const burst = binding.root === 'rk_itemBox' || binding.root === 'rk_woodbox';
+        const enabled = !burst && state !== 'off' && effectEnabled(name, this.frame, settings, this.racing);
         const finalSmoke = name === 'volsmk' && this.frame >= (settings[1] + settings[2]) * 60;
         const root = finalSmoke ? 'rk_volsmk1T' : state?.startsWith('rk_') ? state : binding.root;
         const id = part + '/' + root;
@@ -160,6 +211,8 @@ export class ObjectEffects {
             if (!key.startsWith(part + '/'))
                 continue;
             system.sample(this.frame, enabled && key === id ? pose : null, ambient || name === 'taimatsu' || name.startsWith('truckChimSmk'));
+            if (burst && !system.particles.length)
+                binding.systems.delete(key);
             for (const particle of system.particles) {
                 if (this.count >= 16383)
                     return;
@@ -170,27 +223,40 @@ export class ObjectEffects {
                         break;
                     texture = key.name;
                 }
-                const batchKey = name + '/' + texture + '/' + Number(e.additive);
+                if (!e.draw.stages.length) continue;
+                let shader = this.materials.get(e);
+                if (!shader) {
+                    shader = { ...particleMaterial(e), id: this.materials.size };
+                    this.materials.set(e, shader);
+                }
+                const batchKey = name + '/' + shader.id + '/' + texture + '/' + (shader.animated ? age : 0);
                 let batch = this.batches.get(batchKey);
                 if (!batch) {
-                    const image = project.textures.get(texture);
-                    if (!image || !(image.format <= GX.TexFormat.RGBA8 || image.format === GX.TexFormat.CMPR))
-                        continue;
-                    if (image.data.length < calcTextureSize(image.format, image.width, image.height))
-                        continue;
-                    let uploaded = project.uploaded.get(texture);
-                    if (!uploaded) {
-                        const cache = manager.gfxRenderCache;
-                        uploaded = new BTIData(cache.device, cache, {
-                            name: texture, ...image, data: ArrayBufferSlice.fromView(image.data),
-                            wrapS: GX.WrapMode.CLAMP, wrapT: GX.WrapMode.CLAMP,
-                            minFilter: GX.TexFilter.LINEAR, magFilter: GX.TexFilter.LINEAR,
-                            minLOD: 0, maxLOD: 0, mipCount: 1, lodBias: 0, maxAnisotropy: GX.Anisotropy._1,
-                            paletteFormat: GX.TexPalette.IA8, paletteData: null,
-                        });
-                        project.uploaded.set(texture, uploaded);
+                    const textures: BTIData[] = [];
+                    for (const layer of e.draw.textures) {
+                        const key = layer.index ? layer.name : texture;
+                        const image = project.textures.get(key);
+                        if (!image || !(image.format <= GX.TexFormat.RGBA8 || image.format === GX.TexFormat.CMPR || image.palette))
+                            break;
+                        if (image.data.length < calcTextureSize(image.format, image.width, image.height))
+                            break;
+                        const textureKey = key + '/' + layer.wrapS + '/' + layer.wrapT;
+                        let uploaded = project.uploaded.get(textureKey);
+                        if (!uploaded) {
+                            const cache = manager.gfxRenderCache;
+                            uploaded = new BTIData(cache.device, cache, {
+                                name: key, ...image, data: ArrayBufferSlice.fromView(image.data),
+                                wrapS: Math.min(layer.wrapS, 2), wrapT: Math.min(layer.wrapT, 2),
+                                minFilter: GX.TexFilter.LINEAR, magFilter: GX.TexFilter.LINEAR,
+                                minLOD: 0, maxLOD: 0, mipCount: 1, lodBias: 0, maxAnisotropy: GX.Anisotropy._1,
+                                paletteFormat: image.paletteFormat, paletteData: image.palette ? ArrayBufferSlice.fromView(image.palette) : null,
+                            });
+                            project.uploaded.set(textureKey, uploaded);
+                        }
+                        textures.push(uploaded);
                     }
-                    batch = { texture: uploaded, material: this.materials[Number(e.additive)], ambient, particles: [] };
+                    if (textures.length !== e.draw.textures.length) continue;
+                    batch = { textures, material: shader.material, ambient, particles: [] };
                     this.batches.set(batchKey, batch);
                 }
                 batch.particles.push(particle);
@@ -221,8 +287,10 @@ export class ObjectEffects {
                 const h = particle.height * (c.get(20)?.(age) ?? e.height) * (c.get(28)?.(age) ?? e.scaleY) * 0.5;
                 const roll = c.get(40)?.(age) ?? particle.angle;
                 const cs = Math.cos(roll), sn = Math.sin(roll);
-                const r = c.get(0)?.(age) ?? e.color[0], g = c.get(1)?.(age) ?? e.color[1];
-                const b = c.get(2)?.(age) ?? e.color[2], a = c.get(3)?.(age) ?? e.color[3];
+                const { rgb, alpha } = e.draw.sources[0];
+                const r = particleChannel(e, age, rgb, 0), g = particleChannel(e, age, rgb, 1);
+                const b = particleChannel(e, age, rgb, 2), a = particleChannel(e, age, alpha, 3);
+                const uv = (index: number) => c.get(44 + index * 4)?.(age) ?? e.draw.uv[index];
                 for (let i = 0; i < 4; i++) {
                     const u = i === 1 || i === 2 ? 1 : 0, v = i >= 2 ? 1 : 0;
                     const x = (2 * u - 1) * w, y = (1 - 2 * v + e.pivot) * h;
@@ -235,13 +303,22 @@ export class ObjectEffects {
                         draw.position3f32(p[0] + dx, p[1] + dy, p[2]);
                     }
                     draw.color4rgba8(GX.Attr.CLR0, r, g, b, a);
-                    draw.texCoord2f32(GX.Attr.TEX0, u, v);
+                    for (let layer = 0; layer < e.draw.textures.length; layer++) {
+                        const slot = e.draw.textures[layer].index;
+                        const angle = uv(6 + slot), cos = Math.cos(angle), sin = Math.sin(angle);
+                        const s = (u - 0.5) * uv(slot * 2), t = (v - 0.5) * uv(slot * 2 + 1);
+                        draw.texCoord2f32(GX.Attr.TEX0 + layer,
+                            s * cos - t * sin + 0.5 + uv(9 + slot * 2),
+                            s * sin + t * cos + 0.5 + uv(10 + slot * 2));
+                    }
                 }
             }
             draw.end();
             const inst = draw.makeRenderInst(manager);
             inst.sortKey = makeSortKey(GfxRendererLayer.TRANSLUCENT + 1);
-            batch.texture.fillTextureMapping(this.materialParams.m_TextureMapping[0]);
+            const first = batch.particles[0];
+            particleColors(this.materialParams, first.emitter, this.frame - first.birth);
+            batch.textures.forEach((tex, i) => tex.fillTextureMapping(this.materialParams.m_TextureMapping[i]));
             batch.material.setOnRenderInst(manager.gfxRenderCache, inst);
             batch.material.allocateMaterialParamsDataOnInst(inst, this.materialParams);
             batch.material.allocateDrawParamsDataOnInst(inst, this.drawParams);
@@ -258,6 +335,7 @@ export class ObjectEffects {
                     texture.destroy(device);
         }
         this.projects.clear();
+        this.materials.clear();
         this.bindings.clear();
         this.batches.clear();
         this.origin = null;

@@ -52,14 +52,14 @@ import {
 } from '../lib/gravityField';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { sceneFraction, yieldToHost, type TrackLoadProgress } from '../lib/trackLoadProgress';
-import { PLAYTEST_STEP_MS, planFixedSteps } from '../lib/playtest/playtestLoop';
 import { createPlaytestKartVisualState, type PlaytestCameraState, type PlaytestKartState, type PlaytestKartVisualState, type PlaytestRaceState, type PlaytestRuntime } from '../lib/playtest/types';
 import { PlaytestKartAnimator, type PlaytestKartPose } from '../lib/playtest/kartAnimation';
 import { PlaytestCameraController } from './playtest/playtestCamera';
 import type { PlaytestViewportSession } from './playtest/usePlaytestSession';
 import type { VisualRendererScene } from './visual/visualScene';
-import type { AppendableKmpSection, KmpDocument, KmpEntity, KmpRouteInsertTarget, Vec3 } from '../lib/kmp';
+import type { AppendableKmpSection, KmpDocument, KmpEntity, KmpRoute, KmpRouteInsertTarget, Vec3 } from '../lib/kmp';
 import { raycastDown, raycastMesh, snapPointToTriangleFeature } from '../lib/kcl';
+import { previewGeometry, routeSpeeds, splineHandles } from '../lib/racingLine';
 import { checkpointRoadHeights } from './viewport/checkpointGround';
 import { checkpointGateCorners, checkpointGateForward, checkpointInsertLinks, resolveCheckpointLinks } from '../lib/checkpoint3d';
 import { useRrFeatures } from './rrFeatures';
@@ -272,7 +272,7 @@ interface Noclip3DViewportProps {
   onRotateTransformSelection?: (selection: ViewportTransformSelection, rotation: Vec3) => void;
   onScaleTransformSelection?: (selection: ViewportTransformSelection, scale: Vec3) => void;
   onMoveCheckpointEndpoint?: (entity: KmpEntity, side: 'left' | 'right', position: Vec3) => void;
-  onAddObject?: (objectId: number, position: Vec3) => void;
+  onAddObject?: (objectId: number, position: Vec3, normal?: Vec3) => void;
   /** A custom model from My Assets dropped on the track; the id is the library asset id. */
   onPlaceLibraryAsset?: (assetId: string, position: Vec3) => void;
   /**
@@ -340,7 +340,7 @@ export type LitMode = 'lit' | 'unlit' | 'wireframe' | 'collision';
 /** What a plain right-click landed on. */
 export type ViewportContextHit =
   | { kind: 'entity'; id: string }
-  | { kind: 'placed'; id: string }
+  | { kind: 'placed'; id: string; position?: Vec3 }
   | { kind: 'mesh'; target: EditorMeshTarget; position?: Vec3 }
   | { kind: 'surface'; pick: SurfacePick }
   | { kind: 'none'; position?: Vec3 };
@@ -414,7 +414,7 @@ interface SceneOverlayLine {
   color?: [number, number, number];
   alpha?: number;
   /** Overrides the line kind's mid-segment direction arrow. */
-  arrow?: boolean;
+  arrow?: boolean | 'curve';
   selected?: boolean;
   a: Vec3;
   b: Vec3;
@@ -645,6 +645,7 @@ const CAMERA_WORLD_UP = vec3.fromValues(0, 1, 0);
 
 interface DragState {
   kind: 'entity';
+  spline?: { original: Vec3; multiplier: number; planePoint: Vec3; planeNormal: Vec3; startHit: Vec3 };
   id: string;
   startX: number;
   startY: number;
@@ -1257,7 +1258,15 @@ export function Noclip3DViewport({
   const cameraPreviewLabelRef = useRef<string | null>(null);
   const [cameraPreviewLabel, setCameraPreviewLabel] = useState<string | null>(null);
   const selected = track?.kmp?.entities.find((entity) => entity.id === selectedId) ?? null;
-  const selectionHudLabel = transformSelection?.label ?? (selected ? getEntityLabel(selected) : null);
+  const selectionHudLabel = useMemo(() => {
+    const label = transformSelection?.label ?? (selected ? getEntityLabel(selected) : null);
+    if (!selected?.routePoint || !track?.kmp) return label;
+    const route = track.kmp.routes[selected.routePoint.routeIndex];
+    if (!route) return label;
+    const speed = routeSpeeds(route, track.kmp.entities)[selected.routePoint.pointIndex];
+    const handles = splineHandles(route, selected.routePoint.pointIndex, previewGeometry(route));
+    return [label, speed && 'Target ' + speed.label, handles.length > 0 && 'Drag gold handles to move adjacent points'].filter(Boolean).join(' · ');
+  }, [transformSelection?.label, selected, getEntityLabel, track?.kmp]);
   const sceneKey = track ? getSceneKey(track) : null;
   // What the scene build is doing right now, and which build has already settled. `settledScene`
   // is derived state rather than a ref so the overlay can stay up between the document arriving
@@ -2306,7 +2315,7 @@ export function Noclip3DViewport({
     return placeFromScreenDetailed(clientX, clientY, planeY, snapToFeatures)?.position ?? null;
   }
 
-  function placeFromScreenDetailed(clientX: number, clientY: number, planeY = 0, snapToFeatures = false): { position: Vec3; source: 'mesh' | 'down' | 'plane' } | null {
+  function placeFromScreenDetailed(clientX: number, clientY: number, planeY = 0, snapToFeatures = false): { position: Vec3; source: 'mesh' | 'down' | 'plane'; normal?: Vec3 } | null {
     const viewer = viewerRef.current;
     const canvas = canvasRef.current;
     if (!viewer || !canvas) return null;
@@ -2319,7 +2328,7 @@ export function Noclip3DViewport({
       );
       if (hit) {
         const snappedPosition = snapToFeatures ? snapPointToTriangleFeature(hit.position, hit.triangle).position : hit.position;
-        return { position: snappedPosition, source: 'mesh' };
+        return { position: snappedPosition, source: 'mesh', normal: hit.triangle.normal };
       }
     }
     const point = screenToWorldOnPlane(clientX, clientY, canvas, viewer, planeY * MKW_RENDER_SCALE);
@@ -2535,6 +2544,17 @@ export function Noclip3DViewport({
     }
     const entity = trackRef.current?.kmp?.entities.find((candidate) => candidate.id === drag.id);
     if (!entity) return;
+    if (drag.spline) {
+      const { original, multiplier, planePoint, planeNormal, startHit } = drag.spline;
+      const canvas = canvasRef.current, viewer = viewerRef.current;
+      if (!canvas || !viewer) return;
+      const hit = intersectScreenWithPlane(clientX, clientY, canvas, viewer, planePoint, planeNormal);
+      if (!hit) return;
+      const position = addVec3(original, scaleVec3(subVec3(hit, startHit), multiplier / MKW_RENDER_SCALE));
+      setDragPreview({ id: entity.id, position });
+      pendingInteractionCommitRef.current = { kind: 'moveEntity', entity, position };
+      return;
+    }
     if (tool === 'translate') {
       const position = placeFromScreen(clientX, clientY, entity.position.y, snapToFeatures);
       if (position) {
@@ -2867,6 +2887,22 @@ export function Noclip3DViewport({
       pickEditorHandle?: (normalizedX: number, normalizedY: number) => SceneOverlayPick | null;
     } | null;
     const scenePick = event.altKey ? null : pickSceneHandle(scene, event.clientX, event.clientY, canvas);
+    if (scenePick?.kind === 'point' && scenePick.id.startsWith('spline-') && selected?.routePoint && viewerRef.current) {
+      const route = trackRef.current?.kmp?.routes[selected.routePoint.routeIndex];
+      const handle = route && splineHandles(route, selected.routePoint.pointIndex, previewGeometry(route)).find(h => 'spline-' + h.side === scenePick.id);
+      if (!route || !handle) return;
+      const planePoint = scaleVec3(handle.position, MKW_RENDER_SCALE);
+      const planeNormal = getCameraForward(canvas, viewerRef.current);
+      const startHit = intersectScreenWithPlane(event.clientX, event.clientY, canvas, viewerRef.current, planePoint, planeNormal);
+      if (!startHit) return;
+      onInteractionStart?.();
+      draggingEntityRef.current = {
+        kind: 'entity', id: 'POTI-' + route.index + '-' + handle.target, startX: event.clientX, startY: event.clientY,
+        spline: { original: route.points[handle.target].position, multiplier: handle.multiplier, planePoint, planeNormal, startHit },
+      };
+      beginPointerGesture(canvas, event, 'drag');
+      return;
+    }
 
     // Dragging one group's connection handle onto another group's wires the two together.
     const linkHandle = scenePick?.kind === 'point' ? parsePathLinkHandleId(scenePick.id) : null;
@@ -3313,9 +3349,9 @@ export function Noclip3DViewport({
     const markerId = picked?.entity?.id ?? pickEntityFromPick(scenePick)?.id ?? null;
     let hit: ViewportContextHit;
     if (picked?.selection.rendererTarget?.kind === 'editorMesh') {
-      hit = { kind: 'mesh', target: picked.selection.rendererTarget.target };
+      hit = { kind: 'mesh', target: picked.selection.rendererTarget.target, position: placeFromScreen(clientX, clientY) ?? picked.selection.position };
     } else if (picked?.selection.rendererTarget?.kind === 'placed') {
-      hit = { kind: 'placed', id: picked.selection.rendererTarget.id };
+      hit = { kind: 'placed', id: picked.selection.rendererTarget.id, position: placeFromScreen(clientX, clientY) ?? picked.selection.position };
     } else if (markerId) {
       hit = { kind: 'entity', id: markerId };
     } else {
@@ -3532,8 +3568,9 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const rawKmpSection = event.dataTransfer.getData('application/mkw-point-section') as AppendableKmpSection | '';
     const rawLibraryAsset = event.dataTransfer.getData(LIBRARY_ASSET_DRAG_TYPE);
     if (!rawObjectId && !rawKmpSection && !rawLibraryAsset) return;
-    const position = placeFromScreen(event.clientX, event.clientY, 0, isCollisionSnapModifier(event));
-    if (!position) return;
+    const placement = placeFromScreenDetailed(event.clientX, event.clientY, 0, isCollisionSnapModifier(event));
+    if (!placement) return;
+    const { position, normal } = placement;
     if (rawKmpSection) {
       onAddKmpPoint?.(rawKmpSection, position);
       return;
@@ -3543,7 +3580,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       return;
     }
     const objectId = Number(rawObjectId);
-    if (Number.isFinite(objectId)) onAddObject?.(objectId, position);
+    if (Number.isFinite(objectId)) onAddObject?.(objectId, position, normal);
   }
 
   function handleCanvasContextMenu(event: MouseEvent<HTMLCanvasElement>) {
@@ -4039,11 +4076,11 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
     const elapsedMs = state.lastTimeMs === null ? 0 : timeMs - state.lastTimeMs;
     state.lastTimeMs = timeMs;
-    const plan = planFixedSteps(state.accumulatorMs, elapsedMs);
+    const plan = session.clock.plan(state.accumulatorMs, elapsedMs);
     state.accumulatorMs = plan.carryMs;
 
     try {
-      runtime.setInput(session.getInput());
+      if (plan.steps) runtime.setInput(session.getInput());
       const animator = state.animator;
       const scene = getPlaytestScene();
       for (let i = 0; i < plan.steps; i++) {
@@ -4051,13 +4088,15 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
         runtime.readKartState(state.kart);
         runtime.readRaceState(state.race);
         const visual = runtime.readKartVisualState(state.visual);
-        scene?.stepPlaytestMotion?.(state.race.frame, state.kart, session.vehicle, visual.scale.x, runtime.probeFloor);
+        if (session.conditionalObjects) scene?.updatePlaytestConditions?.(runtime.objectActive);
+        scene?.stepPlaytestMotion?.(state.race.frame, state.kart, session.vehicle, visual.scale.x, runtime.probeFloor, runtime.collectItemBox);
         if (animator)
           animator.tick(visual, state.kart, state.race.stage);
       }
       if (!plan.steps) {
         runtime.readKartState(state.kart);
         runtime.readRaceState(state.race);
+        if (session.conditionalObjects) scene?.updatePlaytestConditions?.(runtime.objectActive);
         scene?.stepPlaytestMotion?.(state.race.frame, state.kart, session.vehicle, state.visual.scale.x, runtime.probeFloor);
       }
       const controller = state.controller;
@@ -4065,7 +4104,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
         controller.aspect = getViewerAspect(viewer);
         const runtimeCamera = runtime.readCameraState(state.camera);
         if (runtimeCamera) controller.applyRuntimeCamera(runtimeCamera);
-        else controller.followKart(state.kart, Math.min(6, Math.max(0, elapsedMs / PLAYTEST_STEP_MS)));
+        else controller.followKart(state.kart, plan.steps);
       }
     } catch (error) {
       session.onError(error);
@@ -4073,7 +4112,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     }
 
     session.onFrame(state.kart, state.race);
-    getPlaytestScene()?.setPlaytestKart?.({ raceFrame: state.race.frame, position: state.kart.position, rotation: state.kart.rotation, pose: state.animator?.pose ?? null, readObjectPose: runtime.readObjectPose });
+    getPlaytestScene()?.setPlaytestKart?.({ raceFrame: state.race.frame, position: state.kart.position, rotation: state.kart.rotation, pose: state.animator?.pose ?? null, readObjectPose: runtime.readObjectPose, inventory: state.kart });
     return true;
   }
 
@@ -4409,7 +4448,8 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const scenePick = pickSceneHandle(scene, clientX, clientY, canvas);
     setHoveredGizmoHandle(pickToGizmoHandle(scenePick));
     const hoveredTransformSelection = pickTransformSelectionFromPick(scenePick);
-    const nextHoveredId = hoveredTransformSelection?.selection.id ?? pickEntityFromPick(scenePick)?.id ?? null;
+    const nextHoveredId = scenePick?.kind === 'point' && scenePick.id.startsWith('spline-')
+      ? scenePick.id : hoveredTransformSelection?.selection.id ?? pickEntityFromPick(scenePick)?.id ?? null;
     if (scenePick) {
       // A marker or a gizmo handle is under the cursor: nothing behind it is hovered.
       surfaceHoverPointRef.current = null;
@@ -4599,10 +4639,11 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
 /** The scene methods a playtest session drives. */
 interface PlaytestRendererScene {
+  updatePlaytestConditions?: (active: PlaytestRuntime['objectActive']) => void;
   objectEffects?: { getDrawCounts: () => Record<string, number> };
-  stepPlaytestMotion?: (frame: number, kart: PlaytestKartState, vehicle: number, scale: number, floor?: FloorProbe) => void;
+  stepPlaytestMotion?: (frame: number, kart: PlaytestKartState, vehicle: number, scale: number, floor?: FloorProbe, collect?: PlaytestRuntime['collectItemBox']) => void;
   setPlaytestKart?: (
-    kart: { raceFrame: number; position: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number }; pose?: PlaytestKartPose | null; readObjectPose?: PlaytestRuntime['readObjectPose'] } | null,
+    kart: { raceFrame: number; position: Vec3; rotation: { x: number; y: number; z: number; w: number }; pose?: PlaytestKartPose | null; readObjectPose?: PlaytestRuntime['readObjectPose']; inventory: PlaytestKartState } | null,
   ) => void;
   /** Loads the animated kart archive; returns its driver clip lengths, or null to use the static dummy. */
   setPlaytestKartModel?: (archive: Uint8Array | null) => Record<string, number> | null;
@@ -4874,23 +4915,41 @@ function buildSceneOverlayData(
       }
     }
   }
-  for (const route of showKmpData ? kmp?.routes ?? [] : []) {
-    const routeKey = getPotiRouteVisibilityKey(route.index, routeUsage);
-    if (!isPotiRouteVisible(route.index, routeVisibility, routeUsage)) continue;
-    for (let i = 0; i < route.points.length - 1; i++) {
-      const aId = `POTI-${route.index}-${route.points[i].pointIndex}`;
-      const bId = `POTI-${route.index}-${route.points[i + 1].pointIndex}`;
+  for (const source of showKmpData ? kmp?.routes ?? [] : []) {
+    const routeKey = getPotiRouteVisibilityKey(source.index, routeUsage);
+    if (!isPotiRouteVisible(source.index, routeVisibility, routeUsage)) continue;
+    const prefix = 'POTI-' + source.index + '-';
+    const route = previewTransform?.id.startsWith(prefix)
+      ? { ...source, points: source.points.map(p => prefix + p.pointIndex === previewTransform.id ? { ...p, position: previewTransform.position } : p) }
+      : source;
+    const segments = previewGeometry(route);
+    const kind = routeKey === 'POTI_CAMERA' ? 'cameraRoute' : 'objectRoute';
+    const active = selectedEntity?.routePoint?.routeIndex === route.index && visibleIds.has(selectedEntity.id);
+    const speeds = active && kmp ? routeSpeeds(route, kmp.entities) : null;
+    const groupColor = useGroupColors ? pathGroupColorRgb(route.index) : undefined;
+    for (let i = 0; i < segments.length; i++) {
+      const aId = prefix + i, bId = prefix + ((i + 1) % route.points.length);
       if (hiddenIds?.has(aId) || hiddenIds?.has(bId)) continue;
-      lines.push({
-        id: `POTI-line-${route.index}-${i}`,
-        routeKey,
-        section: 'POTI',
-        kind: routeKey === 'POTI_CAMERA' ? 'cameraRoute' : 'objectRoute',
-        color: useGroupColors ? pathGroupColorRgb(route.index) : undefined,
-        selected: selectedSet.has(aId) || selectedSet.has(bId),
-        a: route.points[i].position,
-        b: route.points[i + 1].position,
-      });
+      const { samples } = segments[i];
+      for (let j = 1; j < samples.length; j++) {
+        lines.push({
+          id: 'POTI-line-' + route.index + '-' + i + '-' + j,
+          routeKey, section: 'POTI', kind,
+          color: speeds?.[i]?.color ?? groupColor,
+          selected: selectedSet.has(aId) || selectedSet.has(bId),
+          arrow: samples.length === 2 || (j === Math.floor(samples.length / 2) && 'curve'),
+          a: samples[j - 1], b: samples[j],
+        });
+      }
+    }
+    if (!active || selectedSet.size !== 1 || !selectedEntity?.routePoint) continue;
+    const index = selectedEntity.routePoint.pointIndex;
+    for (const handle of splineHandles(route, index, segments)) {
+      if (hiddenIds?.has(prefix + handle.target)) continue;
+      const id = 'spline-' + handle.side;
+      const color: [number, number, number] = [1, 0.7, 0.12];
+      lines.push({ id, section: 'POTI', kind, color, arrow: false, a: route.points[index].position, b: handle.position });
+      points.push({ id, section: 'POTI', kind, color, position: handle.position, selected: false, hovered: hoveredId === id, invalid: false });
     }
   }
 
@@ -5250,7 +5309,7 @@ export function getRouteInsertCandidate(
   if (selectedPotiRouteIndex !== null) {
     const route = kmp.routes[selectedPotiRouteIndex];
     if (!route || route.points.length === 0) return null;
-    const placement = getNearestPotiRouteInsertPlacement(route.points.map((point) => point.position), cursorPosition, clientX, clientY, canvas, viewer);
+    const placement = getNearestPotiRouteInsertPlacement(route, cursorPosition);
     if (!placement) return null;
     return {
       position: placement.position,
@@ -5305,22 +5364,25 @@ function getSelectedPotiRouteIndex(selected: KmpEntity): number | null {
 }
 
 function getNearestPotiRouteInsertPlacement(
-  points: readonly Vec3[],
+  route: KmpRoute,
   cursorPosition: Vec3,
-  _clientX: number,
-  _clientY: number,
-  _canvas: HTMLCanvasElement,
-  _viewer: Viewer,
 ): { afterPointIndex: number; position: Vec3 } | null {
+  const points = route.points.map(p => p.position);
   if (points.length === 0) return null;
-  const segment = points.length > 1 ? getNearestRouteInsertSegment(points, cursorPosition) : null;
-  if (segment?.snapped) return { afterPointIndex: segment.afterPointIndex, position: segment.position };
   if (points.length === 1) return { afterPointIndex: 0, position: cursorPosition };
+  const segments = previewGeometry(route);
+  const samples = segments.flatMap(segment => segment.samples.slice(0, -1));
+  samples.push(route.setting2 === 1 ? points[points.length - 1] : points[0]);
+  const segment = getNearestRouteInsertSegment(samples, cursorPosition);
+  if (segment?.snapped) {
+    const steps = (samples.length - 1) / segments.length;
+    return { afterPointIndex: Math.floor(segment.afterPointIndex / steps), position: segment.position };
+  }
 
   const nearestPointIndex = getNearestRoutePointIndex(points, cursorPosition);
   if (nearestPointIndex === null) {
     return {
-      afterPointIndex: segment?.afterPointIndex ?? (points.length - 1),
+      afterPointIndex: points.length - 1,
       position: cursorPosition,
     };
   }

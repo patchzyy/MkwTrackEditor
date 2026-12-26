@@ -19,7 +19,7 @@ export type KmpSectionName =
   | string;
 
 export type { Vec3 } from './kmpFile';
-import { cameraUsesRoute, type Vec3 } from './kmpFile';
+import { cameraUsesRoute, readKmpFile, writeKmpFile, type Vec3 } from './kmpFile';
 import {
   gravityRecordsFromEntities,
   planGravityChainExtension,
@@ -1190,8 +1190,8 @@ export function mergeKmpPathGroupWithNext(document: KmpDocument, pointSectionNam
   return pointSectionName === 'CKPT' ? relinkCheckpoints(document, out, sameIndex) : out;
 }
 
-export function appendKmpGobj(document: KmpDocument, objectId: number, position: Vec3): Uint8Array {
-  return appendKmpRecord(document, 'GOBJ', createGobjRecord(objectId, position));
+export function appendKmpGobj(document: KmpDocument, objectId: number, position: Vec3, rotation?: Vec3): Uint8Array {
+  return appendKmpRecord(document, 'GOBJ', createGobjRecord(objectId, position, rotation));
 }
 
 export function appendKmpArea(document: KmpDocument, position: Vec3): Uint8Array {
@@ -1243,18 +1243,23 @@ export function appendKmpCheckpoint(document: KmpDocument, position: Vec3, width
   return relinkCheckpoints(document, connectAppendedPathPoint(appendKmpRecord(document, 'CKPT', record, seed?.gate), 'CKPT', 'CKPH'), sameIndex);
 }
 
-export function appendKmpPotiRoute(document: KmpDocument, position: Vec3): Uint8Array {
+export function appendKmpPotiRoute(document: KmpDocument, position: Vec3, smooth = false): Uint8Array {
+  const section = document.sections.find(candidate => candidate.name === 'POTI');
+  if (!section) throw new Error('Cannot add a route without a POTI section.');
+  if (section.count >= 0xffff) throw new Error('Too many routes.');
+  const last = document.routes.at(-1);
+  const insertOffset = last ? last.rawOffset + 4 + last.points.length * 0x10 : section.offset + 8;
   const record = new Uint8Array(0x14);
   const view = new DataView(record.buffer);
   view.setUint16(0x00, 1, false);
-  view.setUint8(0x02, 0);
+  view.setUint8(0x02, smooth ? 1 : 0);
   view.setUint8(0x03, 0);
   view.setFloat32(0x04, position.x, false);
   view.setFloat32(0x08, position.y, false);
   view.setFloat32(0x0c, position.z, false);
   view.setUint16(0x10, 0, false);
   view.setUint16(0x12, 0, false);
-  return appendKmpVariableRecord(document, 'POTI', record);
+  return insertBytesAfterSectionRecord(document, 'POTI', section.offset, insertOffset, record, true);
 }
 
 export function appendKmpPotiPoint(document: KmpDocument, routeIndex: number, afterPointIndex: number, position: Vec3): Uint8Array {
@@ -1466,34 +1471,7 @@ function createFirstPathGroup(document: KmpDocument, pointSectionName: 'ENPT' | 
   return appendKmpRecord(document, groupSectionName, record);
 }
 
-function appendKmpVariableRecord(document: KmpDocument, sectionName: string, record: Uint8Array): Uint8Array {
-  const reader = new BinReader(document.original.slice().buffer);
-  const sectionCount = reader.u16(0x08);
-  const headerSize = reader.u16(0x0a);
-  const offsetsStart = 0x10;
-  const offsetSlots = Array.from({ length: sectionCount }, (_, i) => offsetsStart + i * 4);
-  const offsets = offsetSlots.map((slot) => headerSize + reader.u32(slot));
-  const sortedOffsets = [...offsets].sort((a, b) => a - b);
-  const sectionIndex = offsets.findIndex((offset) => reader.ascii(offset, 4) === sectionName);
-  if (sectionIndex < 0) throw new Error(`Cannot add ${sectionName}: section is missing.`);
 
-  const sectionOffset = offsets[sectionIndex];
-  const currentCount = reader.u16(sectionOffset + 4);
-  const sortedIndex = sortedOffsets.indexOf(sectionOffset);
-  const insertOffset = sortedOffsets[sortedIndex + 1] ?? document.original.length;
-  const out = new Uint8Array(document.original.length + record.length);
-  out.set(document.original.slice(0, insertOffset), 0);
-  out.set(record, insertOffset);
-  out.set(document.original.slice(insertOffset), insertOffset + record.length);
-
-  const view = new DataView(out.buffer);
-  view.setUint32(4, out.length, false);
-  view.setUint16(sectionOffset + 4, currentCount + 1, false);
-  for (let i = 0; i < offsets.length; i++) {
-    if (offsets[i] > sectionOffset) view.setUint32(offsetSlots[i], offsets[i] + record.length - headerSize, false);
-  }
-  return keepGateBlockInactive(document, out);
-}
 
 function insertBytesAfterSectionRecord(
   document: KmpDocument,
@@ -1524,6 +1502,11 @@ function insertBytesAfterSectionRecord(
   const view = new DataView(out.buffer);
   view.setUint32(4, out.length, false);
   if (incrementCount) view.setUint16(sectionOffset + 4, reader.u16(sectionOffset + 4) + 1, false);
+  if (sectionName === 'POTI') {
+    const total = document.routes.reduce((sum, route) => sum + route.points.length, 1);
+    if (total > 0xffff) throw new Error('Too many route points.');
+    view.setUint16(sectionOffset + 6, total);
+  }
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] > sectionOffset) view.setUint32(offsetSlots[i], offsets[i] + record.length - headerSize, false);
   }
@@ -1773,10 +1756,20 @@ function deleteKmpPotiPoint(document: KmpDocument, routeIndex: number, pointInde
   const section = document.sections.find((candidate) => candidate.name === 'POTI');
   if (!route || !section) throw new Error(`Cannot delete POTI node: route ${routeIndex} is missing.`);
   if (pointIndex < 0 || pointIndex >= route.points.length) throw new Error(`Cannot delete POTI node: node ${pointIndex} is missing.`);
-  if (route.points.length <= 1) return removeBytesFromSection(document, 'POTI', section.offset, route.rawOffset, 4 + route.points.length * 0x10, true);
+  if (route.points.length === 1) {
+    const file = readKmpFile(document.original);
+    file.routes.splice(routeIndex, 1);
+    const remap = (index: number, none = 0xff) => index === none || index < routeIndex ? index : index === routeIndex ? none : index - 1;
+    for (const object of file.objects) object.routeIndex = remap(object.routeIndex, 0xffff);
+    for (const camera of file.cameras) if (cameraUsesRoute(camera.type)) camera.routeIndex = remap(camera.routeIndex);
+    for (const area of file.areas) if (area.type === 3) area.routeIndex = remap(area.routeIndex);
+    return writeKmpFile(file);
+  }
   const point = route.points[pointIndex];
   const out = removeBytesFromSection(document, 'POTI', section.offset, point.rawOffset, 0x10, false);
-  new DataView(out.buffer).setUint16(route.rawOffset, route.points.length - 1, false);
+  const view = new DataView(out.buffer);
+  view.setUint16(route.rawOffset, route.points.length - 1);
+  view.setUint16(section.offset + 6, document.routes.reduce((sum, r) => sum + r.points.length, -1));
   return out;
 }
 
@@ -2021,7 +2014,7 @@ function routePointEntities(routes: KmpRoute[], records: KmpEntity[]): KmpEntity
   );
 }
 
-function createGobjRecord(objectId: number, position: Vec3): Uint8Array {
+function createGobjRecord(objectId: number, position: Vec3, rotation?: Vec3): Uint8Array {
   const out = new Uint8Array(SECTION_RECORD_SIZE.GOBJ);
   const view = new DataView(out.buffer);
   view.setUint16(0x00, objectId & 0xffff, false);
@@ -2029,9 +2022,9 @@ function createGobjRecord(objectId: number, position: Vec3): Uint8Array {
   view.setFloat32(0x04, position.x, false);
   view.setFloat32(0x08, position.y, false);
   view.setFloat32(0x0c, position.z, false);
-  view.setFloat32(0x10, 0, false);
-  view.setFloat32(0x14, 0, false);
-  view.setFloat32(0x18, 0, false);
+  view.setFloat32(0x10, rotation?.x ?? 0, false);
+  view.setFloat32(0x14, rotation?.y ?? 0, false);
+  view.setFloat32(0x18, rotation?.z ?? 0, false);
   view.setFloat32(0x1c, 1, false);
   view.setFloat32(0x20, 1, false);
   view.setFloat32(0x24, 1, false);
@@ -2039,9 +2032,13 @@ function createGobjRecord(objectId: number, position: Vec3): Uint8Array {
   return out;
 }
 
-function writeGobjBehavior(view: DataView, objectId: number) {
-  // GCN Mario Circuit and Moonview Highway.
+export function objectPlacementSettings(objectId: number): number[] {
   const settings = objectId === 0x191 ? [600, 40, 120] : isMoonviewVehicle(objectId) ? [0, 30, 70] : [];
+  return Array.from({ length: 8 }, (_, i) => settings[i] ?? 0);
+}
+
+function writeGobjBehavior(view: DataView, objectId: number) {
+  const settings = objectPlacementSettings(objectId);
   view.setUint16(0x28, 0xffff, false);
   for (let i = 0; i < 8; i++) view.setUint16(0x2a + i * 2, settings[i] ?? 0, false);
   view.setUint16(0x3a, 0x003f, false);

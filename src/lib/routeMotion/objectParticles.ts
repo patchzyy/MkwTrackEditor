@@ -18,7 +18,7 @@ function layers(project: Map<string, CourseEmitter>, root: string) {
     mat4.rotateY(transform, transform, e.rotation[1]);
     mat4.rotateX(transform, transform, e.rotation[0]);
     mat4.scale(transform, transform, e.scale as vec3);
-    if ((e.texture && e.texture !== '#1_2') || e.textureKeys.length)
+    if ((e.texture && e.texture !== '#1_2') || e.textureKeys.length || (e.draw.stages.length && !(e.draw.flags & 0x70)))
       dst.push({ emitter: e, transform, source: source ?? e });
     for (const child of e.children)
       visit(child, transform, depth + 1, e.form === 5 ? e : undefined);

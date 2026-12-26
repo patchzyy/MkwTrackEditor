@@ -35,6 +35,7 @@ enum class ObjectId {
     CarA3 = 0xe8,
     Hwanwan = 0xe9,
     HeyhoBallGBA = 0xea,
+    BossHanachanHead = 0xf2,
     KBombCar1 = 0xf3,
     DokanSFC = 0x12e,
     CastleTree1c = 0x130,

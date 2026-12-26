@@ -14,6 +14,7 @@ import {
 } from './studioOutlinerModel';
 import { StudioTextureThumb, type StudioTextureSources } from './StudioTextureThumb';
 import { formatTextureSize, isImageFile } from './studioTextures';
+import { studioMaterialMime } from './studioGeometry';
 import type { StudioTextureRef } from './useStudioSession';
 
 export type StudioLeftTab = 'materials' | 'textures' | 'animations';
@@ -120,7 +121,12 @@ function MaterialsTab({ archives, sources, lookBadges, materialLabels, selectedM
                   role="treeitem"
                   aria-selected={selected}
                   className={`studioRow${selected ? ' is-selected' : ''}`}
-                  title={material.meshCount > 0 ? `${material.ref.materialName} · used by ${material.meshCount} mesh${material.meshCount === 1 ? '' : 'es'}` : material.ref.materialName}
+                  title={`${material.ref.materialName} · ${material.meshCount} mesh${material.meshCount === 1 ? '' : 'es'} · Drag onto a mesh to assign`}
+                  draggable
+                  onDragStart={event => {
+                    event.dataTransfer.effectAllowed = 'copy';
+                    event.dataTransfer.setData(studioMaterialMime, JSON.stringify(material.ref));
+                  }}
                   onClick={() => onSelectMaterial(material.ref)}
                   onDoubleClick={() => onFrameMaterial(material.ref)}
                 >

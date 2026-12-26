@@ -29,6 +29,9 @@ void ObjectItemboxPress::calc() {
 
 /// @brief Used by @ref ObjectItemboxLine to activate the stomper.
 void ObjectItemboxPress::startPress() {
+    if (!m_railInterpolator) {
+        return;
+    }
     m_state = 2;
     m_railInterpolator->init(0.0f, 0);
     m_railInterpolator->setPerPointVelocities(true);

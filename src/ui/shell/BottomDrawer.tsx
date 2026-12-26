@@ -2,6 +2,8 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { IconButton } from '../components/Button';
 import type { DrawerTab } from './shellLayout';
+import { DockGrip } from './DockTargets';
+import type { ShellLayoutApi } from './useShellLayout';
 
 export interface DrawerTabSpec {
   id: DrawerTab;
@@ -20,6 +22,7 @@ export interface DrawerTabSpec {
  * strip shows; clicking the tab in front folds it, like Unreal's content drawer (Ctrl+Space).
  */
 export function BottomDrawer({
+  shell,
   tabs,
   activeTab,
   open,
@@ -30,6 +33,7 @@ export function BottomDrawer({
   onBeginResize,
   onResetSize,
 }: {
+  shell: ShellLayoutApi;
   tabs: DrawerTabSpec[];
   activeTab: DrawerTab;
   open: boolean;
@@ -44,7 +48,8 @@ export function BottomDrawer({
     <section
       className={`shellDrawer${open ? ' isOpen' : ''}${resizing ? ' isResizing' : ''}`}
       style={open ? { height } : undefined}
-      aria-label="Bottom drawer"
+      data-dock={shell.layout.drawerDock}
+      aria-label="Editor drawer"
     >
       {open && (
         <div
@@ -57,6 +62,7 @@ export function BottomDrawer({
         />
       )}
       <div className="shellTabStrip" role="tablist" aria-label="Drawer tabs">
+        <DockGrip panel="drawer" onDock={shell.setDocking} />
         {tabs.map((tab) => {
           const selected = open && tab.id === activeTab;
           return (
@@ -83,10 +89,10 @@ export function BottomDrawer({
         <IconButton
           size="sm"
           variant="ghost"
-          icon={open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+          icon={open === (shell.layout.drawerDock === 'bottom') ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           tooltip={open ? 'Fold the drawer away' : 'Open the drawer'}
           shortcut="Ctrl+Space"
-          tooltipSide="top"
+          tooltipSide={shell.layout.drawerDock === 'top' ? 'bottom' : 'top'}
           onClick={onToggleOpen}
         />
       </div>

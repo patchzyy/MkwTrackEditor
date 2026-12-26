@@ -44,7 +44,7 @@ void ObjectFireSnakeV::calcSub() {
     StateManager::calc();
 
     u32 frame = System::RaceManager::Instance()->timer() - m_delayFrame;
-    if (frame % m_cycleDuration == 0) {
+    if (m_cycleDuration != 0 && frame % m_cycleDuration == 0) {
         m_nextStateId = 1;
     }
 

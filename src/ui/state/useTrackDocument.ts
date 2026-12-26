@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { buildPublicAssetUrl } from '../../lib/assetPaths';
-import { buildEditorProjectState, type EditorProjectState } from '../../lib/brresEditor';
+import { buildEditorProjectState, sameProjectArchives, type EditorProjectState } from '../../lib/brresEditor';
 import { resolveCommonResourceArchive, scoreCommonPreviewResource } from '../../lib/commonAssets';
 import { loadCourseAssetDatabase, type CourseAssetDatabase } from '../../lib/courseAssets';
 import { parseNoclipBrresSummary, type NoclipBrresSummary } from '../../lib/noclipBrres';
@@ -10,7 +10,8 @@ import type { TrackDocument } from '../../lib/track';
 import { loadTrack } from '../../lib/trackLoader';
 import type { TrackLoadProgress } from '../../lib/trackLoadProgress';
 import { getBrresThumbnail } from '../../lib/thumbnail';
-import type { U8Entry } from '../../lib/u8';
+import { buildU8, type U8Entry } from '../../lib/u8';
+import { readDraft, type DraftKey, type TrackDraft } from '../../lib/trackRecovery';
 import type { EditorHistory } from './useEditorHistory';
 
 /** URL query parameters the editor understands. */
@@ -45,6 +46,7 @@ export interface TrackDocumentState extends EditorUrlParams {
   courseAssetDb: CourseAssetDatabase | null;
   objFlow: CommonResourceArchive['objFlow'] | null;
   openFiles: (files: FileList | null) => Promise<void>;
+  restoreDraft: (key: DraftKey) => Promise<void>;
   importCommonArchive: (files: FileList | null) => Promise<void>;
   /** Wires the history stack in; called from the component body before any effect runs. */
   bindHistory: (history: EditorHistory) => void;
@@ -107,12 +109,12 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
     setCommonArchiveUrl(next);
   }
 
-  function acceptLoadedTrack(loaded: TrackDocument, fileName: string) {
-    setSavedTrack(loaded);
+  function acceptLoadedTrack(loaded: TrackDocument, fileName: string, recovered: boolean) {
+    setSavedTrack(recovered ? null : loaded);
     const history = historyRef.current;
     history?.applyEditorSnapshot({ track: loaded, selectedId: null, selectedIds: [] });
     history?.resetHistory();
-    setStatus(`Loaded ${fileName}: ${loaded.archiveEntries.length} files, ${loaded.kmp?.entities.length ?? 0} editable track records`);
+    setStatus(recovered ? `Recovered ${fileName}. Export to save a copy.` : `Loaded ${fileName}: ${loaded.archiveEntries.length} files, ${loaded.kmp?.entities.length ?? 0} editable track records`);
   }
 
   /**
@@ -120,12 +122,20 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
    * come through here. Reading happens in `trackLoad.worker.ts` when the browser has workers, so
    * the page keeps painting and the overlay's bar moves with real progress.
    */
-  async function openTrackBytes(bytes: Uint8Array, fileName: string, brresSummaryLimit?: number) {
+  async function openTrackBytes(source: Uint8Array | DraftKey, fileName: string, brresSummaryLimit?: number) {
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
     setLoadProgress({ stage: 'fetching', label: `Opening ${fileName}`, fraction: 0 });
     try {
+      let bytes: Uint8Array;
+      let draft: TrackDraft | undefined;
+      if (source instanceof Uint8Array) bytes = source;
+      else {
+        draft = await readDraft(source);
+        if (controller.signal.aborted) return;
+        bytes = buildU8(draft.archiveEntries, draft.archiveLayout);
+      }
       const { track: opened, projectState: loadedProjectState } = await loadTrack(bytes, fileName, {
         brresSummaryLimit,
         signal: controller.signal,
@@ -138,7 +148,14 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
       // it belongs to so the effect below leaves it alone.
       projectStateEntriesRef.current = opened.archiveEntries;
       setProjectState(loadedProjectState);
-      acceptLoadedTrack(opened, fileName);
+      if (draft) {
+        opened.compressed = draft.compressed;
+        opened.meshEdits = draft.meshEdits;
+        opened.importedMeshes = draft.importedMeshes;
+        opened.meshImportSources = draft.meshImportSources;
+        opened.checkpointLayoutBefore3D = draft.checkpointLayoutBefore3D;
+      }
+      acceptLoadedTrack(opened, fileName, !!draft);
       void fillInModelPreviews(opened);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -200,11 +217,10 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
       setProjectState(null);
       return;
     }
-    // The archives are what the project state is derived from, so a change that leaves them alone
-    // (a selection, a KMP edit, the model previews arriving) must not re-parse every BRRES.
-    if (projectStateEntriesRef.current === track.archiveEntries) return;
     const entries = track.archiveEntries;
-    void buildEditorProjectState(track).then((state) => {
+    const previous = projectStateEntriesRef.current;
+    if (sameProjectArchives(previous, entries)) return;
+    void buildEditorProjectState(track, previous && projectState ? { entries: previous, state: projectState } : undefined).then((state) => {
       if (cancelled) return;
       projectStateEntriesRef.current = entries;
       setProjectState(state);
@@ -212,7 +228,7 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
     return () => {
       cancelled = true;
     };
-  }, [track]);
+  }, [track, projectState]);
 
   useEffect(() => {
     let cancelled = false;
@@ -432,6 +448,7 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
     courseAssetDb,
     objFlow,
     openFiles,
+    restoreDraft: (key) => openTrackBytes(key, key[2]),
     importCommonArchive,
     bindHistory,
   };

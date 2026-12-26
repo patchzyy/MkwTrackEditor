@@ -9,6 +9,7 @@ class ObjectPylon final : public ObjectCollidable {
 public:
     ObjectPylon(const System::MapdataGeoObj &params);
     ~ObjectPylon() override;
+    void onItemHit(EGG::Vector3f &depth, bool blast) override;
 
     void init() override;
     void calc() override;

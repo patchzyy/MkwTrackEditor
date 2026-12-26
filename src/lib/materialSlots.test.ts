@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { parseU8 } from './u8';
 import { listCourseModels, parseWithNoclip } from './brres/brresFixtures.testdata';
 import { bakeCourseModel } from './brres/bakeCourseModel';
+import { collectAffectedVertices, computeJointMatrices, readShapeGeometryCache } from './brres/meshBake';
 import { BRRES_MODELS_GROUP, findSubFile, makeSubFileNameReader, readBrresRaw, writeBrres, type BrresSubFileRaw } from './brres/brresRaw';
 import { readResDic, writeResDic } from './brres/resDic';
 import { deriveStringRefs } from './gxMaterial/materialAnimRaw';
@@ -18,8 +19,10 @@ import { Mdl0Editor } from './brres/mdl0Raw';
 import { applyMaterial, decodeMaterial } from './gxMaterial/archive';
 import { createPassThroughStage } from './gxMaterial/defaults';
 import { decodeMaterialAnimations } from './gxMaterial/materialAnim';
+import { dropMaterialOnSurface } from './surfaceDrop';
 import { MATERIAL_FIELDS as MAT, MAT_LAYER_SIZE } from './gxMaterial/materialCodec';
 import {
+  assignModelSlots,
   duplicateModelMaterial,
   findMaterialIndex,
   listArchiveMaterialsBrief,
@@ -27,14 +30,17 @@ import {
   listModelSlots,
   setDrawOpMaterial,
   setDrawOpMaterialDetailed,
+  writeModel,
   MaterialSlotError,
 } from './materialSlots';
 import {
   assignDrawOpMaterial,
   bakeMeshEdits,
   ensureTrackLocalArchive,
+  exportTrack,
   findTrackArchiveEntry,
   getExportArchiveEntries,
+  loadTrackBytes,
   resolveArchiveBytes,
   type TrackDocument,
 } from './track';
@@ -441,6 +447,19 @@ describe('duplicateModelMaterial', () => {
 });
 
 describe('setDrawOpMaterial', () => {
+  it('moves a batch once and remaps every surface when the source pass empties', async () => {
+    const boxout = findMaterialIndex(itembox, 'itembox', 'mat_boxout');
+    const result = assignModelSlots(itembox, 'itembox', [1, 0, 0], boxout);
+    expect(result.indexMap).toEqual([1, 2, 0]);
+    expect(result.drawOpIndex).toBe(2);
+    const after = listModelSlots(result.bytes, 'itembox');
+    expect(after.map(slot => slot.materialIndex)).toEqual([boxout, boxout, boxout]);
+    const model = (await parseWithNoclip(result.bytes)).mdl0.find((m: { name: string }) => m.name === 'itembox');
+    expect(model.sceneGraph.drawOpaOps).toHaveLength(0);
+    expect(model.sceneGraph.drawXluOps).toHaveLength(3);
+    expect(() => assignModelSlots(itembox, 'itembox', [0, 3], boxout)).toThrow(MaterialSlotError);
+  });
+
   it('changes exactly the op material bytes when the pass stays the same', async () => {
     const question = findMaterialIndex(itembox, 'itembox', 'mat_question');
     const result = setDrawOpMaterialDetailed(itembox, 'itembox', 0, question);
@@ -525,6 +544,74 @@ describe('setDrawOpMaterial', () => {
 
 describe('track-local object models', () => {
   const course = courseModels[0]?.data ?? itembox;
+
+  it('creates a missing translucent draw list and reports its index change', async () => {
+    const raw = readBrresRaw(itembox);
+    const file = findSubFile(raw, BRRES_MODELS_GROUP, 'itembox')!;
+    const editor = new Mdl0Editor(file.data, makeSubFileNameReader(raw, file));
+    editor.writeDic('byteCode', editor.getDic('byteCode')!.entries.filter(entry => entry.name !== 'DrawXlu'));
+    const opaque = writeModel(raw, file, editor);
+    const doc = decodeMaterial(opaque, 'itembox', 'mat_boxin');
+    const moved = applyMaterial(opaque, 'itembox', doc.name, { ...doc, translucent: true });
+    expect(moved.indexMap).toEqual([1, 0]);
+    expect(listModelSlots(moved.brres, 'itembox')[1]).toMatchObject({ materialName: doc.name, pass: 'translucent' });
+    await parseWithNoclip(moved.brres);
+  });
+
+  it('keeps transforms and duplicates on the second opaque draw after a translucent drop and export', async () => {
+    const modelName = 'itembox', archivePath = './course_model.brres';
+    const slots = listModelSlots(itembox, modelName);
+    expect(slots.map(slot => slot.pass)).toEqual(['opaque', 'opaque', 'translucent']);
+    const target = { archivePath, modelName, drawOpIndex: 1, shapeIndex: slots[1].shapeIndex, nodeId: slots[1].nodeId, granularity: 'shape' as const, componentIndex: null };
+    const before = fakeTrack(itembox);
+    before.archiveEntries.push({ type: 'file', path: './glass.brres', data: itembox });
+    const transform = createIdentityMeshTransform();
+    transform.translation.y = 5;
+    before.meshEdits = [{ target, transform, visible: true, deleted: false }];
+    before.importedMeshes = [{ id: 'copy', modelName, sourcePath: archivePath, sourceShape: target, visible: true, transform: createIdentityMeshTransform() }];
+    const result = dropMaterialOnSurface({ applyMaterial, decodeMaterial }, before, null,
+      { ...slots[0], archivePath, modelName }, { ...slots[2], archivePath: './glass.brres', modelName }, 'surface');
+    expect(result.drawOpIndex).toBe(2);
+    expect(result.track.meshEdits![0].target.drawOpIndex).toBe(0);
+    expect(result.track.importedMeshes![0].sourceShape!.drawOpIndex).toBe(0);
+    expect(listModelSlots(result.bytes, modelName)[0].shapeIndex).toBe(target.shapeIndex);
+    const saved = await loadTrackBytes(exportTrack(result.track), 'glass.szs', { brresSummaryLimit: 0 });
+    const baked = findTrackArchiveEntry(saved, archivePath)!.data!;
+    const output = listModelSlots(baked, modelName);
+    expect(output.map(slot => slot.materialName)).toEqual([slots[1].materialName, slots[1].materialName, slots[2].materialName, result.materialName]);
+    expect(output[0].shapeIndex).toBe(target.shapeIndex);
+    expect(output[1].shapeIndex).not.toBe(target.shapeIndex);
+    expect(output[3].shapeIndex).toBe(slots[0].shapeIndex);
+    const minY = (bytes: Uint8Array, shapeIndex: number) => {
+      const raw = readBrresRaw(bytes);
+      const file = findSubFile(raw, BRRES_MODELS_GROUP, modelName)!;
+      const editor = new Mdl0Editor(file.data, makeSubFileNameReader(raw, file));
+      const shape = editor.getShape(shapeIndex)!;
+      const joints = computeJointMatrices(editor);
+      const cache = readShapeGeometryCache(editor, shape, joints[shape.mtxIdx] ?? joints[0])!;
+      return collectAffectedVertices(cache, null).min[1];
+    };
+    expect(minY(baked, output[0].shapeIndex) - minY(itembox, slots[1].shapeIndex)).toBeCloseTo(5, 0);
+    expect(minY(baked, output[1].shapeIndex)).toBeCloseTo(minY(baked, output[0].shapeIndex), 0);
+    expect(minY(baked, output[3].shapeIndex)).toBeCloseTo(minY(itembox, slots[0].shapeIndex), 0);
+    await parseWithNoclip(baked);
+    expect(before.meshEdits[0].target.drawOpIndex).toBe(1);
+    expect(before.importedMeshes[0].sourceShape!.drawOpIndex).toBe(1);
+    expect(listModelSlots(findTrackArchiveEntry(before, archivePath)!.data!, modelName)).toEqual(slots);
+  });
+
+  it('rejects stale shape references instead of moving or duplicating a different draw', () => {
+    const modelName = 'itembox', archivePath = './course_model.brres';
+    const target = { archivePath, modelName, drawOpIndex: 1, shapeIndex: 999, nodeId: 0, granularity: 'shape' as const, componentIndex: null };
+    const transform = createIdentityMeshTransform();
+    transform.translation.y = 5;
+    const baked = bakeCourseModel(itembox, {
+      edits: [{ target, transform, visible: true, deleted: false }],
+      importedMeshes: [{ id: 'copy', modelName, sourcePath: archivePath, sourceShape: target, visible: true, transform }],
+    });
+    expect(baked.warnings.map(issue => issue.code)).toEqual(['model.edit-unmatched', 'model.duplicate-missing']);
+    expect(baked.changed).toBe(false);
+  });
 
   it('copies a Common model into the track once, next to the course model', () => {
     const track = fakeTrack(course);

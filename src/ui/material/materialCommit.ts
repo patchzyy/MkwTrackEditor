@@ -40,6 +40,7 @@ export function compileMatches(doc: GxMaterialDoc, animations: GxMaterialAnimDoc
 }
 
 export interface WrittenMaterial {
+  indexMap?: number[];
   /** The whole archive with both halves written. */
   brres: Uint8Array;
   warnings: string[];
@@ -66,7 +67,7 @@ export function writeMaterialState(
 ): WrittenMaterial {
   const material = library.applyMaterial(bytes, ref.modelName, ref.materialName, doc);
   const renamed = doc.name !== ref.materialName;
-  if (!animations || !animationsChanged) return { brres: material.brres, warnings: material.warnings, animationsMoved: renamed };
+  if (!animations || !animationsChanged) return { brres: material.brres, warnings: material.warnings, animationsMoved: renamed, indexMap: material.indexMap };
   const moved = library.applyMaterialAnimations(material.brres, ref.modelName, doc.name, animations, { archivePath: ref.archivePath });
-  return { brres: moved.brres, warnings: [...material.warnings, ...moved.warnings], animationsMoved: true };
+  return { brres: moved.brres, warnings: [...material.warnings, ...moved.warnings], animationsMoved: true, indexMap: material.indexMap };
 }

@@ -49,7 +49,8 @@ public:
         return 0.0f;
     }
 
-    void setInitialPhysicsValues(const EGG::Vector3f &position, const EGG::Vector3f &angles);
+    void setInitialPhysicsValues(const EGG::Vector3f &position, const EGG::Vector3f &angles,
+            const EGG::Vector3f *gravityUp = nullptr);
     void resetDriftManual();
 
     void calc();

@@ -3,7 +3,7 @@
 // vendored types directly, and every member is optional so an older scene simply does nothing.
 import type { EditorMeshRendererScene } from '../../lib/brresRenderAdapter';
 
-export type VisualAnimationKind = 'srt0' | 'pat0' | 'clr0' | 'chr0' | 'vis0' | 'scn0';
+export type VisualAnimationKind = 'srt0' | 'pat0' | 'clr0' | 'chr0' | 'vis0' | 'shp0' | 'scn0';
 
 export interface VisualSceneModel {
   archivePath: string;
@@ -21,7 +21,6 @@ export interface VisualSceneAnimation {
   duration: number;
   loopMode: number;
   enabled: boolean;
-  /** False for animation kinds the BRRES renderer cannot play (SCN0). */
   supported: boolean;
 }
 

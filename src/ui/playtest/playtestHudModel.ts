@@ -35,6 +35,8 @@ export interface PlaytestHudView {
   charge: PlaytestHudCharge | null;
   /** Mushrooms left in the item slot, or `"∞"` when the slot is kept topped up. */
   mushrooms: number | '∞';
+  held?: string;
+  active?: string;
 }
 
 export interface PlaytestHudCharge {
@@ -100,10 +102,13 @@ export function playtestCenterText(
 
 export function buildPlaytestHudView(
   race: PlaytestRaceState,
-  kart: Pick<PlaytestKartState, 'speed'> & Partial<Pick<PlaytestKartState, 'miniTurbo' | 'mushrooms'>>,
+  kart: Pick<PlaytestKartState, 'speed'> & Partial<Pick<PlaytestKartState, 'miniTurbo' | 'mushrooms' | 'item'>>,
   raceStartFrame: number = PLAYTEST_RACE_START_FRAME,
   infiniteMushrooms = false,
 ): PlaytestHudView {
+  const { item } = kart;
+  const held = item && item.count > 0 ? itemNames[item.id] : undefined;
+  const active = item && item.frames > 0 ? itemNames[item.activeId] : undefined;
   return {
     stage: race.stage,
     lap: `${Math.max(1, race.lap)}/${Math.max(1, race.maxLap)}`,
@@ -113,8 +118,15 @@ export function buildPlaytestHudView(
     finalTime: race.stage === 'finished' ? formatPlaytestTime(race.timeMs) : null,
     charge: kart.miniTurbo ? playtestHudCharge(kart.miniTurbo) : null,
     mushrooms: infiniteMushrooms ? '∞' : Math.max(0, kart.mushrooms ?? 0),
+    ...(held && item ? { held: held + (item.count > 1 ? ' ×' + item.count : '') } : {}),
+    ...(active && item ? { active: active + ' ' + Math.ceil(item.frames / 60) + 's' } : {}),
   };
 }
+
+const itemNames: Record<number, string> = {
+  0: 'Green shell', 1: 'Red shell', 2: 'Banana', 6: 'Bob-omb', 9: 'Star',
+  11: 'Mega Mushroom', 14: 'Thunder Cloud', 16: 'Green shell',
+};
 
 function chargesEqual(a: PlaytestHudCharge | null, b: PlaytestHudCharge | null): boolean {
   if (a === b) return true;
@@ -133,6 +145,7 @@ export function playtestHudViewsEqual(a: PlaytestHudView | null, b: PlaytestHudV
     a.centerText === b.centerText &&
     a.finalTime === b.finalTime &&
     a.mushrooms === b.mushrooms &&
+    a.held === b.held && a.active === b.active &&
     chargesEqual(a.charge, b.charge)
   );
 }

@@ -183,12 +183,20 @@ void BoxColManager::calc() {
 
 /// @addr{0x80785E5C}
 ObjectCollidable *BoxColManager::getNextObject() {
-    return reinterpret_cast<ObjectCollidable *>(getNextImpl(m_nextObjectID, eBoxColFlag::Object));
+    ObjectCollidable *object;
+    do {
+        object = static_cast<ObjectCollidable *>(getNextImpl(m_nextObjectID, eBoxColFlag::Object));
+    } while (object && !object->conditionActive());
+    return object;
 }
 
 /// @addr{0x80785EC4}
 ObjectDrivable *BoxColManager::getNextDrivable() {
-    return reinterpret_cast<ObjectDrivable *>(getNextImpl(m_nextDrivableID, eBoxColFlag::Drivable));
+    ObjectDrivable *object;
+    do {
+        object = static_cast<ObjectDrivable *>(getNextImpl(m_nextDrivableID, eBoxColFlag::Drivable));
+    } while (object && !object->conditionActive());
+    return object;
 }
 
 /// @addr{0x80785F2C}

@@ -80,6 +80,8 @@ KartObjectManager::~KartObjectManager() {
 
     EGG::egg_delete(s_thunderScaleUpAnmChr);
     EGG::egg_delete(s_thunderScaleDownAnmChr);
+    EGG::egg_delete(s_megaScaleUpAnmChr);
+    EGG::egg_delete(s_megaScaleDownAnmChr);
     EGG::egg_delete(s_pressScaleUpAnmChr);
 
     // If the proxy list is not cleared when we're done with the KartObjectManager, the list's
@@ -99,11 +101,17 @@ void KartObjectManager::loadScaleAnimations() {
     s_thunderScaleUpAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
     resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("thunder_scale_down");
     s_thunderScaleDownAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
+    resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("kinoko_scale_up");
+    s_megaScaleUpAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
+    resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("kinoko_scale_down");
+    s_megaScaleDownAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
     resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("press_scale_up");
     s_pressScaleUpAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
 }
 
 Abstract::g3d::ResAnmChr *KartObjectManager::s_thunderScaleUpAnmChr = nullptr;
+Abstract::g3d::ResAnmChr *KartObjectManager::s_megaScaleUpAnmChr = nullptr;
+Abstract::g3d::ResAnmChr *KartObjectManager::s_megaScaleDownAnmChr = nullptr;
 Abstract::g3d::ResAnmChr *KartObjectManager::s_thunderScaleDownAnmChr = nullptr;
 Abstract::g3d::ResAnmChr *KartObjectManager::s_pressScaleUpAnmChr = nullptr;
 KartObjectManager *KartObjectManager::s_instance = nullptr;

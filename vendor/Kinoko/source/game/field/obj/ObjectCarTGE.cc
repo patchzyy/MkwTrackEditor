@@ -7,6 +7,8 @@
 
 #include "game/kart/KartObject.hh"
 
+#include <cmath>
+
 namespace Kinoko::Field {
 
 /// @addr{0x806D5EE4}
@@ -339,16 +341,92 @@ void ObjectCarTGE::calcState2() {
 
 /// @addr{0x806D7F58}
 void ObjectCarTGE::explode() {
-    constexpr f32 BLAST_RADIUS = 1250.0f;
     m_bombFrame = 0;
     m_recoveredFrame = 0;
+    const f32 length = m_railInterpolator->railLength();
+    m_railInterpolator->getPathLocation(BLAST_RADIUS, m_blastStart.point, m_blastStart.t);
+    m_railInterpolator->getPathLocation(std::max(0.0f, length - BLAST_RADIUS),
+            m_blastEnd.point, m_blastEnd.t);
     setScale(BLAST_RADIUS / m_bombRadius);
     resize(BLAST_RADIUS, 0.0f);
 }
 
+// pal 806d345c and 806ed428: a blast occupies its original span while the rail keeps moving.
+void ObjectCarTGE::hitByBlast(const ObjectCarTGE &source) {
+    if (m_bombFrame >= 0 || m_tumbleFrame >= 0 ||
+            !m_railInterpolator || !source.m_railInterpolator) {
+        return;
+    }
+
+    const auto *rail = m_railInterpolator;
+    const auto *origin = source.m_railInterpolator;
+    PathLocation start = source.m_blastStart;
+    PathLocation end = source.m_blastEnd;
+    if (rail->railIdx() != origin->railIdx()) {
+        if ((pos() - source.pos()).squaredLength() > 1.4f * BLAST_RADIUS * BLAST_RADIUS) {
+            return;
+        }
+        // pal 806d30bc and 806d5700: match the opposite lane in reverse point order.
+        const auto *other = RailManager::Instance()->rail(rail->railIdx());
+        const s32 count = other->pointCount();
+        if (count < 2) {
+            return;
+        }
+        const s32 span = std::max(origin->pointCount(), rail->pointCount());
+        auto nearest = [&](s32 index, const EGG::Vector3f &position) {
+            f32 best = 1.0e8f;
+            s32 result = -1;
+            for (s32 i = span - index - 20; i < span - index + 20; ++i) {
+                const s32 candidate = (i % count + count) % count;
+                f32 distance = (other->pointPos(candidate) - position).squaredLength();
+                if (distance <= best) {
+                    result = candidate;
+                    best = distance;
+                }
+            }
+            return result;
+        };
+        const s32 a = nearest(origin->curPointIdx(), origin->curPoint().pos);
+        const s32 b = nearest(origin->nextPointIdx(), origin->nextPoint().pos);
+        if (a < 0 || b < 0) {
+            return;
+        }
+        start = {static_cast<s16>((a + count - 2) % count), 0.0f};
+        end = {static_cast<s16>((b + 2) % count), 0.0f};
+    }
+    const s16 idx = rail->curPointIdx();
+    const bool after = idx > start.point || (idx == start.point && rail->segmentT() >= start.t);
+    const bool before = idx < end.point || (idx == end.point && rail->segmentT() <= end.t);
+    const bool wrapped = start.point > end.point || (start.point == end.point && start.t > end.t);
+    if (!(wrapped ? after || before : after && before)) {
+        return;
+    }
+    if (m_carType == CarType::BombCar) {
+        explode();
+    } else {
+        startTumble();
+    }
+}
+
+void ObjectCarTGE::onItemHit(EGG::Vector3f &, bool blast) {
+    if (m_carType == CarType::BombCar) {
+        if (m_bombFrame < 0) {
+            explode();
+        }
+    } else if (blast && m_tumbleFrame < 0) {
+        startTumble();
+    }
+}
+
+void ObjectCarTGE::startTumble() {
+    m_tumbleFrame = 0;
+    m_bounceFrame = 0;
+    m_launchHeight = pos().y;
+    disableCollision();
+}
+
 /// @addr{0x806D8B5C}
 void ObjectCarTGE::calcBomb() {
-    constexpr s32 BLAST_FRAMES = 46;
     constexpr s32 REVIVE_FRAME = 300;
     const s32 frame = m_bombFrame++;
     if (frame < BLAST_FRAMES) {
@@ -424,7 +502,42 @@ void ObjectCarTGE::calcPos() {
     }
 
     m_up = OrthonormalBasis(m_tangent).base(1);
+    if (m_tumbleFrame >= 0) {
+        calcTumble();
+    }
     setMatrixTangentTo(m_up, m_tangent);
+}
+
+// pal 806d827c: roll about the route tangent, bounce once, then rejoin traffic.
+void ObjectCarTGE::calcTumble() {
+    constexpr f32 FLIGHT = 200.0f / 3.0f;
+    const s32 frame = m_tumbleFrame++;
+    const f32 t = static_cast<f32>(frame - m_bounceFrame);
+    const f32 speed = m_bounceFrame ? 30.0f : 100.0f;
+    const f32 height = m_launchHeight + t * (speed - 1.5f * t);
+    const f32 slope = m_tangent.y > 0.05f ? 20.0f : m_tangent.y < -0.05f ? 33.0f : 24.0f;
+    const f32 roll = m_bounceFrame ? m_bounceFrame * (390.0f / FLIGHT) -
+                    t * m_rollSign * slope / (m_bounceFrame * 0.3f) :
+                                    t * (390.0f / FLIGHT);
+    const f32 edge = transform().base(0).y * 350.0f;
+    if (frame >= 6 && t > 5.0f && height - std::abs(edge) < pos().y) {
+        if (m_bounceFrame) {
+            m_tumbleFrame = -1;
+            enableCollision();
+        } else {
+            m_bounceFrame = frame;
+            m_rollSign = edge > 0.0f ? 1.0f : -1.0f;
+            m_launchHeight = pos().y + std::abs(edge);
+            setPos(EGG::Vector3f(pos().x, m_launchHeight, pos().z));
+            m_up = transform().base(1);
+        }
+        return;
+    }
+    EGG::Matrix34f rotation;
+    rotation.setAxisRotation(roll * DEG2RAD, m_tangent);
+    m_up = rotation.multVector33(m_up);
+    m_up.normalise2();
+    setPos(EGG::Vector3f(pos().x, height, pos().z));
 }
 
 } // namespace Kinoko::Field

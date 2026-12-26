@@ -11,7 +11,7 @@ import { SHADER_GRAPH_PRESETS } from './presets';
 import { compileShaderGraph } from './shaderGraph';
 import { withCompiledShader, type GxMaterialDoc, type ShaderGraphPreset } from './types';
 
-const LOOK_IDS = ['standard', 'flat', 'cutout', 'glass', 'shiny', 'glow', 'light-beam', 'scrolling', 'pulse', 'two-textures', 'water', 'solid-colour'];
+const LOOK_IDS = ['standard', 'flat', 'cutout', 'glass', 'shiny', 'glow', 'light-beam', 'scrolling', 'pulse', 'two-textures', 'water', 'solid-colour', 'lava', 'grass', 'metal', 'sign'];
 
 /** The material a look is compiled against: enough layers, and the look's colour slots filled in. */
 function prepare(doc: GxMaterialDoc, preset: ShaderGraphPreset): GxMaterialDoc {
@@ -38,7 +38,7 @@ function exposedNames(preset: ShaderGraphPreset): string[] {
 }
 
 describe('the looks', () => {
-  it('are the twelve the gallery shows, in order', () => {
+  it('matches the gallery order', () => {
     expect(SHADER_GRAPH_PRESETS.map((preset) => preset.id)).toEqual(LOOK_IDS);
   });
 

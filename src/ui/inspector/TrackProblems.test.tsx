@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { TrackIssue } from '../../lib/kmpValidation';
-import { buildIssueRows, issueCounts } from './issueRows';
+import { buildIssueRows, filterIssueRows, issueCounts } from './issueRows';
 import { IssuesList } from './TrackProblems';
 
 const issue = (n: number, level: TrackIssue['level'] = 'warning'): TrackIssue => ({
@@ -12,6 +12,16 @@ const issue = (n: number, level: TrackIssue['level'] = 'warning'): TrackIssue =>
 });
 
 describe('buildIssueRows', () => {
+  it('finds hidden details, entity IDs and repairs together with severity', () => {
+    const rows = buildIssueRows([{ ...issue(1, 'error'), message: 'Object 4 references missing route 9.' }, issue(2)], ['Load warning'],
+      candidate => candidate.level === 'error' ? { label: 'Disconnect', run: vi.fn() } : null);
+    expect(filterIssueRows(rows, 'all', ' ')).toBe(rows);
+    expect(filterIssueRows(rows, 'warning', 'gobj-2')).toEqual([rows[1]]);
+    expect(filterIssueRows(rows, 'repairable', 'route 9')).toEqual([rows[0]]);
+    expect(filterIssueRows(rows, 'error', 'Disconnect')).toEqual([rows[0]]);
+    expect(filterIssueRows(rows, 'repairable', 'load')).toEqual([]);
+  });
+
   it('lists errors before warnings and counts load warnings', () => {
     const rows = buildIssueRows([issue(1), issue(2, 'error')], ['Could not read a file']);
     expect(rows.map((row) => row.text)).toEqual(['Problem number 2', 'Problem number 1', 'Could not read a file']);
@@ -33,6 +43,13 @@ describe('buildIssueRows', () => {
 });
 
 describe('IssuesList', () => {
+  it('renders only the visible rows on a large course while retaining the total', () => {
+    const markup = renderToStaticMarkup(<IssuesList issues={Array.from({ length: 2500 }, (_, i) => issue(i))} />);
+    expect(markup).toContain('2500 warnings');
+    expect(markup).toContain('Problem number 0');
+    expect(markup).not.toContain('Problem number 2499');
+  });
+
   it('shows every issue with counts and Fix all when something is repairable', () => {
     const issues = [issue(1), issue(2), issue(3), issue(4), issue(5)];
     const markup = renderToStaticMarkup(

@@ -75,7 +75,7 @@ function glass(): ShaderGraph {
  * Lit, tinted texture with a reflection added on top through the Material node's Emissive, so the
  * shine stays bright in the shade. The reflection's coordinates follow the camera.
  */
-function shiny(): ShaderGraph {
+function shiny(metal = false): ShaderGraph {
   return graph((add, wire) => {
     const tex = add({ id: 'tex0', type: 'texture', sampler: 0, texCoord: 0, x: 240, y: 0, parameter: { name: 'Texture', priority: 0 } });
     const tint = add({ id: 'tint', type: 'constant', slot: 0, x: 240, y: 200, parameter: { name: 'Tint', field: 'rgb', priority: 1 } });
@@ -89,7 +89,7 @@ function shiny(): ShaderGraph {
     const color = add({ id: 'tinted', type: 'multiply', x: 540, y: 40 });
     const shine = add({ id: 'reflection', type: 'multiply', x: 540, y: 400 });
     const alpha = add({ id: 'alpha', type: 'multiply', x: 540, y: 640 });
-    const out = add({ id: 'out', type: 'output', shadingModel: 'lit', x: 840, y: 260 });
+    const out = add({ id: 'out', type: 'output', shadingModel: metal ? 'unlit' : 'lit', x: 840, y: 260 });
     wire(follow, 'uv', env, 'uv');
     wire(tex, 'rgb', color, 'a');
     wire(tint, 'rgb', color, 'b');
@@ -134,26 +134,31 @@ function lightBeam(): ShaderGraph {
 }
 
 /** Texture coordinate -> Panner -> Texture, tinted and lit. */
-function scrolling(): ShaderGraph {
+function scrolling(kind: 'scroll' | 'grass' | 'sign' | 'lava' = 'scroll'): ShaderGraph {
   return graph((add, wire) => {
     const coord = add({
-      id: 'uv0', type: 'texCoord', source: { kind: 'uvSet', set: 0 }, tilingU: 1, tilingV: 1, offsetU: 0, offsetV: 0, rotation: 0,
+      id: 'uv0', type: 'texCoord', source: { kind: 'uvSet', set: 0 }, tilingU: kind === 'grass' ? 3 : 1, tilingV: kind === 'grass' ? 3 : 1, offsetU: 0, offsetV: 0, rotation: 0,
       x: 0, y: 0, parameter: { name: 'Tiling', priority: 3 },
     });
-    const pan = add({ id: 'pan0', type: 'panner', speedU: 0, speedV: 0.25, x: 220, y: 0, parameter: { name: 'Speed', priority: 2 } });
+    const pan = kind === 'grass' ? null : add({ id: 'pan0', type: 'panner', speedU: kind === 'sign' ? -0.5 : 0,
+      speedV: kind === 'lava' ? 0.08 : kind === 'sign' ? 0 : 0.25, x: 220, y: 0, parameter: { name: 'Speed', priority: 2 } });
     const tex = add({ id: 'tex0', type: 'texture', sampler: 0, texCoord: 0, x: 440, y: 0, parameter: { name: 'Texture', priority: 0 } });
     const tint = add({ id: 'tint', type: 'constant', slot: 0, x: 440, y: 200, parameter: { name: 'Tint', field: 'rgb', priority: 1 } });
     const vertex = add({ id: 'vc0', type: 'vertexColor', channel: 0, x: 440, y: 340 });
     const color = add({ id: 'tinted', type: 'multiply', x: 720, y: 40 });
     const alpha = add({ id: 'alpha', type: 'multiply', x: 720, y: 300 });
-    const out = add({ id: 'out', type: 'output', shadingModel: 'lit', x: 1000, y: 140 });
-    wire(coord, 'uv', pan, 'uv');
-    wire(pan, 'uv', tex, 'uv');
+    const out = add({ id: 'out', type: 'output', shadingModel: kind === 'grass' || kind === 'scroll' ? 'lit' : 'unlit', x: 1000, y: 140 });
+    if (pan) wire(coord, 'uv', pan, 'uv');
+    wire(pan ?? coord, 'uv', tex, 'uv');
     wire(tex, 'rgb', color, 'a');
     wire(tint, 'rgb', color, 'b');
     wire(tex, 'alpha', alpha, 'a');
     wire(vertex, 'alpha', alpha, 'b');
-    wire(color, 'out', out, 'color');
+    if (kind === 'lava') {
+      const heat = add({ id: 'heat', type: 'scale', scale: 2, bias: 0, clamp: true, x: 920, y: 40, parameter: { name: 'Heat', field: 'factor', priority: 4 } });
+      wire(color, 'out', heat, 'x');
+      wire(heat, 'out', out, 'color');
+    } else wire(color, 'out', out, 'color');
     wire(alpha, 'out', out, 'alpha');
   });
 }
@@ -218,9 +223,9 @@ function twoTextures(): ShaderGraph {
 function water(): ShaderGraph {
   return graph((add, wire) => {
     const slowCoord = add({ id: 'uv0', type: 'texCoord', source: { kind: 'uvSet', set: 0 }, tilingU: 1, tilingV: 1, offsetU: 0, offsetV: 0, rotation: 0, x: 0, y: 0 });
-    const slow = add({ id: 'pan0', type: 'panner', speedU: 0.05, speedV: 0.1, x: 220, y: 0, label: 'Slow' });
+    const slow = add({ id: 'pan0', type: 'panner', speedU: 0.05, speedV: 0.1, x: 220, y: 0, label: 'Slow', parameter: { name: 'Current', priority: 1 } });
     const fastCoord = add({ id: 'uv1', type: 'texCoord', source: { kind: 'uvSet', set: 0 }, tilingU: 2, tilingV: 2, offsetU: 0, offsetV: 0, rotation: 0, x: 0, y: 220 });
-    const fast = add({ id: 'pan1', type: 'panner', speedU: -0.1, speedV: 0.2, x: 220, y: 220, label: 'Fast and finer' });
+    const fast = add({ id: 'pan1', type: 'panner', speedU: -0.1, speedV: 0.2, x: 220, y: 220, label: 'Fast and finer', parameter: { name: 'Ripples', priority: 2 } });
     const first = add({ id: 'tex0', type: 'texture', sampler: 0, texCoord: 0, x: 440, y: 0, parameter: { name: 'Texture', priority: 0 } });
     const second = add({ id: 'tex1', type: 'texture', sampler: 1, texCoord: 0, x: 440, y: 220, parameter: { name: 'Texture', priority: 0 } });
     const vertex = add({ id: 'vc0', type: 'vertexColor', channel: 0, x: 440, y: 440 });
@@ -366,7 +371,7 @@ export const SHADER_GRAPH_PRESETS: ShaderGraphPreset[] = [
     graph: water(),
     attributes: { blendMode: 'opaque' },
     layers: ['main', 'main'],
-    controls: ['Texture'],
+    controls: ['Texture', 'Current', 'Ripples'],
     animated: true,
   },
   {
@@ -378,6 +383,27 @@ export const SHADER_GRAPH_PRESETS: ShaderGraphPreset[] = [
     attributes: { blendMode: 'opaque' },
     konstColors: { 0: { r: 0.85, g: 0.2, b: 0.2, a: 1 } },
     controls: ['Colour'],
+  },
+  {
+    id: 'lava', title: 'Lava', description: 'Slow, glowing flow. Use a seamless rock or lava texture.',
+    graph: scrolling('lava'), samplerCount: 1, animated: true, attributes: { blendMode: 'opaque' },
+    konstColors: { 0: { r: 1, g: 0.34, b: 0.08, a: 1 } }, controls: ['Texture', 'Tint', 'Speed', 'Tiling', 'Heat'],
+  },
+  {
+    id: 'grass', title: 'Grass', description: 'Fine repeating, shaded turf. Adjust the tile size for the scale of the ground.',
+    graph: scrolling('grass'), samplerCount: 1, attributes: { blendMode: 'opaque' },
+    konstColors: { 0: { r: 0.68, g: 1, b: 0.55, a: 1 } }, controls: ['Texture', 'Tint', 'Tiling'],
+  },
+  {
+    id: 'metal', title: 'Metal', description: 'Polished dark base with a bright camera-following reflection.',
+    graph: shiny(true), samplerCount: 2, layers: ['main', 'reflection'], attributes: { blendMode: 'opaque' },
+    konstColors: { 0: { r: 0.3, g: 0.34, b: 0.38, a: 1 }, 1: { r: 0.9, g: 0.9, b: 0.9, a: 1 } },
+    controls: ['Texture', 'Tint', 'Reflection', 'Shine strength'],
+  },
+  {
+    id: 'sign', title: 'Moving sign', description: 'A bright horizontal ticker. Use a repeating sign or arrow texture.',
+    graph: scrolling('sign'), samplerCount: 1, animated: true, attributes: { blendMode: 'opaque', twoSided: true },
+    konstColors: { 0: WHITE }, controls: ['Texture', 'Tint', 'Speed', 'Tiling'],
   },
 ];
 

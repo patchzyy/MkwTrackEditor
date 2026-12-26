@@ -215,14 +215,35 @@ export function updateImportedMesh(meshes: readonly ImportedMesh[], id: string, 
 
 const MDL0_NODE_VISIBLE_FLAG = 0x00000100;
 
-export async function buildEditorProjectState(track: TrackDocument): Promise<EditorProjectState> {
-  const archives = (
-    await Promise.all(
-      track.archiveEntries
-        .filter((entry): entry is typeof entry & { data: Uint8Array } => entry.type === 'file' && entry.path.toLowerCase().endsWith('.brres') && !!entry.data)
-        .map((entry) => parseBrresEditorArchive(entry.path, entry.data)),
-    )
-  ).filter((archive): archive is BrresEditorArchive => archive !== null);
+type ProjectEntries = TrackDocument['archiveEntries'];
+
+function projectArchives(entries: ProjectEntries) {
+  return entries.filter((entry): entry is typeof entry & { data: Uint8Array } =>
+    entry.type === 'file' && !!entry.data && entry.path.toLowerCase().endsWith('.brres'));
+}
+
+export function sameProjectArchives(previous: ProjectEntries | null, next: ProjectEntries) {
+  if (!previous) return false;
+  if (previous === next) return true;
+  const before = projectArchives(previous);
+  const after = projectArchives(next);
+  return before.length === after.length && before.every((entry, i) => entry.path === after[i].path && entry.data === after[i].data);
+}
+
+export async function buildEditorProjectState(track: TrackDocument, previous?: { entries: ProjectEntries; state: EditorProjectState }): Promise<EditorProjectState> {
+  // unchanged entries share their byte buffers across immutable edits
+  const reusable = new Map<string, Uint8Array | null>();
+  const parsed = new Map(previous?.state.archives.map(archive => [archive.path, archive]));
+  if (previous) {
+    for (const entry of projectArchives(previous.entries)) {
+      reusable.set(entry.path, reusable.has(entry.path) ? null : entry.data);
+    }
+  }
+  const results = await Promise.all(projectArchives(track.archiveEntries).map(entry => {
+    const cached = reusable.get(entry.path) === entry.data ? parsed.get(entry.path) : undefined;
+    return cached ?? parseBrresEditorArchive(entry.path, entry.data);
+  }));
+  const archives = results.filter((archive): archive is BrresEditorArchive => archive !== null);
 
   const archiveNodes = archives
     .flatMap((archive) => archive.nodes)

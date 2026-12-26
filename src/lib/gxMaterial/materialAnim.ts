@@ -832,7 +832,7 @@ function rootSectionSize(groups: readonly BrresGroupRaw[]): number {
  * 32-byte aligned, and in a few archives a texture follows the animations). Sub-files laid out
  * ahead of the last change move relative to the string pool, so they declare their names.
  */
-function commitSubFiles(
+export function commitSubFiles(
   raw: BrresRaw,
   rewritten: ReadonlyMap<BrresSubFileRaw, { data: Uint8Array; stringRefs: NonNullable<BrresSubFileRaw['stringRefs']> }>,
   added: ReadonlyArray<{ kind: MaterialAnimKind; subFile: BrresSubFileRaw }>,

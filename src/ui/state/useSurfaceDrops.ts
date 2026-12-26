@@ -48,15 +48,17 @@ export function useSurfaceDrops(ctx: {
         ? typeof payload.modelName === 'string' && typeof payload.materialName === 'string' && Number.isInteger(payload.materialIndex) && payload.materialIndex >= 0
         : typeof payload.textureName === 'string');
       if (!valid) throw new Error('Drag a material or texture from the Content Browser.');
-      const [lib, drops] = await Promise.all([loadMaterialLibrary(), import('../../lib/surfaceDrop')]);
+      const [lib, drops, instances] = await Promise.all([loadMaterialLibrary(), import('../../lib/surfaceDrop'), import('../material/instances')]);
+      const original = resolveArchiveBytes(current, commonArchive, pick.archivePath)?.bytes;
+      if (original) await instances.restoreInstances(original);
       const latest = trackRef.current;
       if (!latest || latest.archiveLayout !== current.archiveLayout || latest.sourceId !== current.sourceId) return;
       const surface = { archivePath: pick.archivePath, modelName: pick.modelName, drawOpIndex: pick.drawOpIndex, materialName: pick.materialName };
       before = resolveArchiveBytes(latest, commonArchive, pick.archivePath)?.bytes;
       result =
         drop.kind === 'material'
-          ? drops.dropMaterialOnSurface(lib, latest, commonArchive, surface, payload as MaterialDragPayload)
-          : drops.dropTextureOnSurface(lib, latest, commonArchive, surface, payload as TextureDragPayload);
+          ? drops.dropMaterialOnSurface(lib, latest, commonArchive, surface, payload as MaterialDragPayload, 'surface')
+          : drops.dropTextureOnSurface(lib, latest, commonArchive, surface, payload as TextureDragPayload, 'surface');
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
       return;

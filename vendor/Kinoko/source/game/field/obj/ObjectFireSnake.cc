@@ -5,6 +5,8 @@
 
 #include "game/system/RaceManager.hh"
 
+#include <algorithm>
+
 namespace Kinoko::Field {
 
 /// @addr{0x806C0D18}
@@ -18,7 +20,7 @@ ObjectFireSnakeKid::~ObjectFireSnakeKid() = default;
 ObjectFireSnake::ObjectFireSnake(const System::MapdataGeoObj &params)
     : StateManager(this, STATE_ENTRIES), ObjectProjectile(params), m_initialPos(params.pos()),
       m_maxAge(static_cast<s16>(params.setting(1))) {
-    if (ObjectDirector::Instance()->managedObjects().size() > 0) {
+    if (static_cast<ObjectId>(params.id()) == ObjectId::FireSnake) {
         registerManagedObject();
     }
 
@@ -74,8 +76,9 @@ void ObjectFireSnake::initProjectile(const EGG::Vector3f &pos) {
     f32 dist = xzDist.length();
 
     m_fallAxis = RotateXZByYaw(F_PI / 2.0f, m_xzSunDist);
-    m_xzSpeed = dist * EGG::Mathf::sqrt(GRAVITY * 0.5f / (m_sunPos.y - m_initialPos.y));
-    m_fallDuration = static_cast<u16>(dist / m_xzSpeed);
+    const f32 height = m_sunPos.y - m_initialPos.y;
+    m_xzSpeed = height > 0.0f ? dist * EGG::Mathf::sqrt(GRAVITY * 0.5f / height) : 0.0f;
+    m_fallDuration = m_xzSpeed > 0.0f ? std::max<u16>(1, static_cast<u16>(dist / m_xzSpeed)) : 1;
 }
 
 /// @addr{0x806C29FC}
@@ -85,6 +88,11 @@ void ObjectFireSnake::onLaunch() {
 
 /// @addr{0x806C1930}
 void ObjectFireSnake::enterDespawned() {
+    for (auto *kid : m_kids) {
+        if (kid->getUnit()) {
+            kid->unregisterCollision();
+        }
+    }
     if (getUnit()) {
         unregisterCollision();
     }
@@ -207,10 +215,6 @@ void ObjectFireSnake::calcChildren() {
         if (m_currentStateId == 1 && idx == m_currentFrame) {
             if (!kid->getUnit()) {
                 kid->loadAABB(0.0f);
-            }
-        } else if (m_currentStateId == 0 && m_currentFrame == 0) {
-            if (kid->getUnit()) {
-                kid->unregisterCollision();
             }
         }
 

@@ -3,6 +3,7 @@
 #include "game/field/CollisionDirector.hh"
 
 #include "game/system/RaceManager.hh"
+#include "game/system/RaceConfig.hh"
 
 namespace Kinoko::Field {
 
@@ -17,6 +18,9 @@ ObjectObakeManager::ObjectObakeManager(const System::MapdataGeoObj &params)
     m_colSphere = EGG::egg_new<ObjectCollisionSphere>(1.0f, EGG::Vector3f::zero);
 
     addBlock(params);
+    setConditionSource(nullptr);
+    const auto &player = System::RaceConfig::Instance()->raceScenario().players[0];
+    m_race = player.type == System::RaceConfig::Player::Type::Local;
 }
 
 /// @addr{0x8080BEA4}
@@ -37,7 +41,7 @@ void ObjectObakeManager::calc() {
         u32 fallFrame = block->fallFrame();
 
         // Block is starting to fall
-        if (fallFrame > 0 && fallFrame <= frame &&
+        if (!m_race && block->conditionActive() && fallFrame > 0 && fallFrame <= frame &&
                 block->fallState() == ObjectObakeBlock::FallState::Rest) {
             block->setFallState(ObjectObakeBlock::FallState::Falling);
             block->calc();
@@ -46,7 +50,9 @@ void ObjectObakeManager::calc() {
     }
 
     for (auto *&block : m_calcBlocks) {
-        block->calc();
+        if (block->conditionActive()) {
+            block->calc();
+        }
     }
 }
 
@@ -158,11 +164,28 @@ bool ObjectObakeManager::checkSphereCachedFullPush(f32 radius, const EGG::Vector
 }
 
 /// @addr{0x8080B244}
-void ObjectObakeManager::addBlock(const System::MapdataGeoObj &params) {
+ObjectObakeBlock *ObjectObakeManager::addBlock(const System::MapdataGeoObj &params) {
+    if (m_blocks.size() >= MAX_BLOCKS) {
+        return nullptr;
+    }
     auto *block = EGG::egg_new<ObjectObakeBlock>(params);
     m_blocks.push_back(block);
     auto [spatialX, spatialZ] = SpatialIndex(block->pos());
+    block->nextInCell = m_blockCache[spatialZ][spatialX];
     m_blockCache[spatialZ][spatialX] = block;
+    return block;
+}
+
+bool ObjectObakeManager::triggerFall(ObjectObakeBlock *block, KCLTypeMask mask) {
+    if (!m_race || !(mask & KCL_TYPE_BIT(COL_TYPE_ITEM_STATE_MODIFIER))) {
+        return false;
+    }
+    if (block->fallState() == ObjectObakeBlock::FallState::Rest) {
+        block->setFallState(ObjectObakeBlock::FallState::Falling);
+        block->calc();
+        m_calcBlocks.push_back(block);
+    }
+    return true;
 }
 
 /// @addr{0x8080BEE4}
@@ -176,16 +199,11 @@ bool ObjectObakeManager::checkSpherePartialImpl(f32 radius, const EGG::Vector3f 
     t.makeT(pos);
     m_colSphere->transform(t, EGG::Vector3f(radius, radius, radius), EGG::Vector3f::zero);
 
-    for (s32 i = spatialZ - 1; i <= spatialZ + 1; ++i) {
-        for (s32 j = spatialX - 1; j <= spatialX + 1; ++j) {
-            // Make sure we're in bounds of the cache
-            if (j < 0 || static_cast<size_t>(j) >= CACHE_SIZE_X || i < 0 ||
-                    static_cast<size_t>(i) >= CACHE_SIZE_Z) {
-                continue;
-            }
-
-            auto *block = m_blockCache[i][j];
-            if (!block) {
+    for (s32 cell = 0; cell < 9; ++cell) {
+        const auto row = (spatialZ + cell / 3 - 1 + CACHE_SIZE_Z) % CACHE_SIZE_Z;
+        const auto col = (spatialX + cell % 3 - 1 + CACHE_SIZE_X) % CACHE_SIZE_X;
+        for (auto *block = m_blockCache[row][col]; block; block = block->nextInCell) {
+            if (!block->conditionActive() || !block->editorVisible()) {
                 continue;
             }
 
@@ -204,6 +222,7 @@ bool ObjectObakeManager::checkSpherePartialImpl(f32 radius, const EGG::Vector3f 
                     if (0.0f > distNrm.y || distNrm.y > 0.9f) {
                         collided = false;
                     } else {
+                        triggerFall(block, mask);
                         if (info) {
                             info->update(dist);
                         }
@@ -228,7 +247,7 @@ bool ObjectObakeManager::checkSpherePartialImpl(f32 radius, const EGG::Vector3f 
                     EGG::Vector3f distNrm = dist;
                     distNrm.normalise();
 
-                    if (0.9f >= distNrm.y) {
+                    if (0.9f >= distNrm.y || triggerFall(block, mask)) {
                         collided = false;
                     } else {
                         if (info) {
@@ -261,16 +280,11 @@ bool ObjectObakeManager::checkSpherePartialPushImpl(f32 radius, const EGG::Vecto
 
     m_colSphere->transform(t, EGG::Vector3f(radius, radius, radius), EGG::Vector3f::zero);
 
-    for (s32 i = spatialZ - 1; i <= spatialZ + 1; ++i) {
-        for (s32 j = spatialX - 1; j <= spatialX + 1; ++j) {
-            // Make sure we're in bounds of the cache
-            if (j < 0 || static_cast<size_t>(j) >= CACHE_SIZE_X || i < 0 ||
-                    static_cast<size_t>(i) >= CACHE_SIZE_Z) {
-                continue;
-            }
-
-            auto *block = m_blockCache[i][j];
-            if (!block) {
+    for (s32 cell = 0; cell < 9; ++cell) {
+        const auto row = (spatialZ + cell / 3 - 1 + CACHE_SIZE_Z) % CACHE_SIZE_Z;
+        const auto col = (spatialX + cell % 3 - 1 + CACHE_SIZE_X) % CACHE_SIZE_X;
+        for (auto *block = m_blockCache[row][col]; block; block = block->nextInCell) {
+            if (!block->conditionActive() || !block->editorVisible()) {
                 continue;
             }
 
@@ -289,6 +303,7 @@ bool ObjectObakeManager::checkSpherePartialPushImpl(f32 radius, const EGG::Vecto
                     if (0.0f > distNrm.y || distNrm.y > 0.9f) {
                         collided = false;
                     } else {
+                        triggerFall(block, mask);
                         if (info) {
                             info->update(dist);
                         }
@@ -316,7 +331,7 @@ bool ObjectObakeManager::checkSpherePartialPushImpl(f32 radius, const EGG::Vecto
                     EGG::Vector3f distNrm = dist;
                     distNrm.normalise();
 
-                    if (0.9f >= distNrm.y) {
+                    if (0.9f >= distNrm.y || triggerFall(block, mask)) {
                         collided = false;
                     } else {
                         if (info) {
@@ -350,16 +365,11 @@ bool ObjectObakeManager::checkSphereFullImpl(f32 radius, const EGG::Vector3f &po
     t.makeT(pos);
     m_colSphere->transform(t, EGG::Vector3f(radius, radius, radius), EGG::Vector3f::zero);
 
-    for (s32 i = spatialZ - 1; i <= spatialZ + 1; ++i) {
-        for (s32 j = spatialX - 1; j <= spatialX + 1; ++j) {
-            // Make sure we're in bounds of the cache
-            if (j < 0 || static_cast<size_t>(j) >= CACHE_SIZE_X || i < 0 ||
-                    static_cast<size_t>(i) >= CACHE_SIZE_Z) {
-                continue;
-            }
-
-            auto *block = m_blockCache[i][j];
-            if (!block) {
+    for (s32 cell = 0; cell < 9; ++cell) {
+        const auto row = (spatialZ + cell / 3 - 1 + CACHE_SIZE_Z) % CACHE_SIZE_Z;
+        const auto col = (spatialX + cell % 3 - 1 + CACHE_SIZE_X) % CACHE_SIZE_X;
+        for (auto *block = m_blockCache[row][col]; block; block = block->nextInCell) {
+            if (!block->conditionActive() || !block->editorVisible()) {
                 continue;
             }
 
@@ -379,6 +389,7 @@ bool ObjectObakeManager::checkSphereFullImpl(f32 radius, const EGG::Vector3f &po
                     if (0.0f > distNrm.y || distNrm.y > 0.9f) {
                         collided = false;
                     } else {
+                        triggerFall(block, mask);
                         if (info) {
                             info->update(dist.length(), dist, distNrm, KCL_TYPE_WALL);
                         }
@@ -403,7 +414,7 @@ bool ObjectObakeManager::checkSphereFullImpl(f32 radius, const EGG::Vector3f &po
                     EGG::Vector3f distNrm = dist;
                     distNrm.normalise();
 
-                    if (0.9f >= distNrm.y) {
+                    if (0.9f >= distNrm.y || triggerFall(block, mask)) {
                         collided = false;
                     } else {
                         if (info) {
@@ -435,16 +446,11 @@ bool ObjectObakeManager::checkSphereFullPushImpl(f32 radius, const EGG::Vector3f
     t.makeT(pos);
     m_colSphere->transform(t, EGG::Vector3f(radius, radius, radius), EGG::Vector3f::zero);
 
-    for (s32 i = spatialZ - 1; i <= spatialZ + 1; ++i) {
-        for (s32 j = spatialX - 1; j <= spatialX + 1; ++j) {
-            // Make sure we're in bounds of the cache
-            if (j < 0 || static_cast<size_t>(j) >= CACHE_SIZE_X || i < 0 ||
-                    static_cast<size_t>(i) >= CACHE_SIZE_Z) {
-                continue;
-            }
-
-            auto *block = m_blockCache[i][j];
-            if (!block) {
+    for (s32 cell = 0; cell < 9; ++cell) {
+        const auto row = (spatialZ + cell / 3 - 1 + CACHE_SIZE_Z) % CACHE_SIZE_Z;
+        const auto col = (spatialX + cell % 3 - 1 + CACHE_SIZE_X) % CACHE_SIZE_X;
+        for (auto *block = m_blockCache[row][col]; block; block = block->nextInCell) {
+            if (!block->conditionActive() || !block->editorVisible()) {
                 continue;
             }
 
@@ -464,6 +470,7 @@ bool ObjectObakeManager::checkSphereFullPushImpl(f32 radius, const EGG::Vector3f
                     if (0.0f > distNrm.y || distNrm.y > 0.9f) {
                         collided = false;
                     } else {
+                        triggerFall(block, mask);
                         if (info) {
                             info->update(dist.length(), dist, distNrm, KCL_TYPE_WALL);
                         }
@@ -491,7 +498,7 @@ bool ObjectObakeManager::checkSphereFullPushImpl(f32 radius, const EGG::Vector3f
                     EGG::Vector3f distNrm = dist;
                     distNrm.normalise();
 
-                    if (0.9f >= distNrm.y) {
+                    if (0.9f >= distNrm.y || triggerFall(block, mask)) {
                         collided = false;
                     } else {
                         if (info) {
@@ -524,7 +531,9 @@ std::pair<s32, s32> ObjectObakeManager::SpatialIndex(const EGG::Vector3f &pos) {
     s32 x = (pos.x - ORIGIN_OFFSET_X + GRID_HALF_WIDTH) / GRID_WIDTH;
     s32 z = (pos.z - ORIGIN_OFFSET_Z + GRID_HALF_WIDTH) / GRID_WIDTH;
 
-    return std::make_pair(x, z);
+    constexpr s32 width = CACHE_SIZE_X;
+    constexpr s32 depth = CACHE_SIZE_Z;
+    return std::make_pair((x % width + width) % width, (z % depth + depth) % depth);
 }
 
 } // namespace Kinoko::Field

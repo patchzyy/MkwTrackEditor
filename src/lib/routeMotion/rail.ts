@@ -80,7 +80,7 @@ function safeInv(length: number): number {
   return length > 1e-6 ? 1 / length : 1e6;
 }
 
-function cubicBezier(t: number, tr: SplineTransition): V3 {
+export function cubicBezier(t: number, tr: SplineTransition): V3 {
   const dt = 1 - t;
   const a = dt * dt * dt;
   const b = 3 * t * dt * dt;

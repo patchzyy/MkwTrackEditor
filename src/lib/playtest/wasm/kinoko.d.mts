@@ -18,7 +18,10 @@ export interface KinokoModule {
 
   _kinoko_provide_file(pathPtr: KinokoPtr, dataPtr: KinokoPtr, size: number): number;
   _kinoko_clear_files(): void;
-  _kinoko_load_course(character: number, vehicle: number, driftIsAuto: number): number;
+  _kinoko_load_course(character: number, vehicle: number, driftIsAuto: number, retroRewind: number,
+    customStart: number, x: number, y: number, z: number, yaw: number): number;
+  _kinoko_collect_item_box(setting: number): void;
+  _kinoko_object_active(index: number): number;
   _kinoko_set_inputs(buttons: number, stickXRaw: number, stickYRaw: number, trick: number): void;
   _kinoko_set_infinite_items(enabled: number): void;
   _kinoko_step(): void;

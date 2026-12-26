@@ -17,6 +17,7 @@ public:
 
     ObjectCarTGE(const System::MapdataGeoObj &params);
     ~ObjectCarTGE() override;
+    void onItemHit(EGG::Vector3f &depth, bool blast) override;
 
     void init() override;
     void calc() override;
@@ -28,6 +29,12 @@ public:
 
     [[nodiscard]] s32 bombFrame() const {
         return m_bombFrame;
+    }
+
+    void hitByBlast(const ObjectCarTGE &source);
+
+    [[nodiscard]] bool blasting() const {
+        return m_bombFrame >= 0 && m_bombFrame <= BLAST_FRAMES;
     }
 
     /// @addr{0x806DA7AC}
@@ -77,6 +84,22 @@ private:
     void calcPos();
     void explode();
     void calcBomb();
+    void calcTumble();
+    void startTumble();
+
+    struct PathLocation {
+        s16 point = 0;
+        f32 t = 0.0f;
+    };
+
+    static constexpr f32 BLAST_RADIUS = 1250.0f;
+    static constexpr s32 BLAST_FRAMES = 46;
+    PathLocation m_blastStart;
+    PathLocation m_blastEnd;
+    s32 m_tumbleFrame = -1;
+    s32 m_bounceFrame = 0;
+    f32 m_launchHeight = 0;
+    f32 m_rollSign = -1.0f;
 
     const ObjectHighwayManager *m_highwayMgr = nullptr;
     ObjectCollisionBase *m_auxCollision;

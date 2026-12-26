@@ -21,7 +21,10 @@
 //              3 drift MT charging, 4 drift MT charged (blue), 5 drift SMT charged (orange)
 //     [32]     mini-turbo charge, 0..1 (progress towards the next level; 1 when charged)
 //     [33]     mushrooms left in the item slot (time trials start with 3; 0 when empty)
-//     [34..35] reserved
+//     [34..36] local up vector
+//     [37..40] held item, count, active item, remaining frames
+//     [41]     number of live item hazards (0..16)
+//     [42..]   id, position xyz, velocity xyz, lifetime, explosion flag per hazard
 //
 //   kinoko_read_race_state(int32_t outInts[KINOKO_RACE_STATE_INTS],
 //                          float outFloats[KINOKO_RACE_STATE_FLOATS])
@@ -32,19 +35,18 @@
 //           [3] lap count from the KMP STGI section, or 0 when the course has no STGI
 //           [4] current checkpoint index
 //           [5] respawn (JGPT) index the player would be sent to
-//           [6] number of valid lap splits in floats[2..4]
+//           [6] number of valid lap splits in floats[2..10]
 //           [7] reserved
 //     floats[0] race timer in milliseconds
 //           [1] lap completion, 0..1
-//           [2..4] lap splits in milliseconds (only the first ints[6] entries are meaningful)
-//           [5] race completion (lap index + lap completion)
-//           [6..7] reserved
+//           [2..10] lap splits in milliseconds
+//           [11] race completion
 //
 //   kinoko_read_camera_state(float out[KINOKO_CAMERA_STATE_FLOATS])
 //     [0..2] camera position x, y, z
 //     [3..5] camera target x, y, z
 //     [6]    vertical FOV in degrees
-//     [7]    reserved
+//     [7..9] camera up vector
 //
 //   kinoko_read_kart_visual_state(float out[KINOKO_KART_VISUAL_FLOATS])
 //     Presentation-only values for the animated kart/driver model. Nothing here feeds physics.
@@ -83,10 +85,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KINOKO_KART_STATE_FLOATS 36
+#define KINOKO_KART_STATE_FLOATS (42 + 16 * 9)
 #define KINOKO_RACE_STATE_INTS 8
-#define KINOKO_RACE_STATE_FLOATS 8
-#define KINOKO_CAMERA_STATE_FLOATS 8
+#define KINOKO_RACE_STATE_FLOATS 12
+#define KINOKO_CAMERA_STATE_FLOATS 10
 #define KINOKO_KART_VISUAL_FLOATS 104
 
 // Status bits in kinoko_read_kart_visual_state()[3].
@@ -146,7 +148,9 @@ void kinoko_clear_files(void);
 /// Boots the engine on the course registered as "Race/Course/beginner_course.szs" with a single
 /// local player. Returns one of the KINOKO_* status codes. Traps (via Kinoko's PANIC) if the
 /// archive is not a simulable course; the caller is expected to catch that.
-int kinoko_load_course(int character, int vehicle, int driftIsAuto);
+int kinoko_load_course(int character, int vehicle, int driftIsAuto, int retroRewind,
+        int customStart, float x, float y, float z, float yaw);
+void kinoko_collect_item_box(int setting);
 
 /// Replaces the controller state used by subsequent kinoko_step() calls.
 /// `stickXRaw` / `stickYRaw` are 7-centered raw stick values in 0..14.
@@ -173,6 +177,7 @@ uint32_t kinoko_probe_floor(float x, float y, float z, float radius, uint32_t ma
 
 /// Writes position, three basis columns, scale, animation state and frame to out[0..16].
 int kinoko_read_object_pose(uint32_t index, uint32_t id, float *out);
+int kinoko_object_active(uint32_t index);
 
 /// Presentation state for the animated kart model (steering envelope, drift side, status bits,
 /// per-tire frames). Zero-filled when nothing is loaded. See the layout at the top of this file.

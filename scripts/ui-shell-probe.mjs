@@ -29,7 +29,7 @@ const child = spawn(edge, [
   `--remote-debugging-port=${port}`,
   `--window-size=${width},${height}`,
   '--window-position=-2400,-2400',
-  `--user-data-dir=${resolve(root, `.probe-profile/${process.env.PROBE_PROFILE ?? 'ui-shell'}`)}`,
+  `--user-data-dir=${resolve(root, process.env.PROBE_PROFILE_ROOT ?? '.probe-profile', process.env.PROBE_PROFILE ?? 'ui-shell')}`,
   '--no-first-run',
   '--no-default-browser-check',
   '--disable-background-timer-throttling',
@@ -62,6 +62,12 @@ let nextId = 1;
 const pending = new Map();
 ws.addEventListener('message', (event) => {
   const message = JSON.parse(event.data);
+  if (message.method === 'Runtime.exceptionThrown') {
+    const error = message.params.exceptionDetails;
+    console.error(error.exception?.description ?? error.text);
+  }
+  if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error')
+    console.error(...message.params.args.map(arg => arg.value ?? arg.description));
   if (!message.id || !pending.has(message.id)) return;
   const { resolve: done, reject } = pending.get(message.id);
   pending.delete(message.id);

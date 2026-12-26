@@ -24,6 +24,15 @@ void ObjectHighwayManager::init() {
 /// @addr{0x806D345C}
 void ObjectHighwayManager::calc() {
     calcSquash();
+    for (auto *bomb : m_cars) {
+        if (bomb->conditionActive() && bomb->blasting()) {
+            for (auto *target : m_cars) {
+                if (target->conditionActive()) {
+                    target->hitByBlast(*bomb);
+                }
+            }
+        }
+    }
 }
 
 /// @addr{0x806D50AC}
@@ -33,7 +42,7 @@ void ObjectHighwayManager::calcSquash() {
     bool vulnerable = m_squashTimer >= SQUASH_INVULNERABILITY;
 
     for (auto *&obj : m_cars) {
-        if (obj->squashed() && vulnerable) {
+        if (obj->conditionActive() && obj->squashed() && vulnerable) {
             m_squashTimer = 0;
         }
 

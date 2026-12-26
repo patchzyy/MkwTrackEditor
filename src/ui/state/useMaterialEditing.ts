@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import type { CompiledShader, GxArchiveMaterials, GxMaterialAnimDoc, GxMaterialDoc, GxMaterialRef } from '../../lib/gxMaterial';
 import type { CommonResourceArchive } from '../../lib/objflow';
 import type { SurfacePick } from '../../lib/surfacePick';
-import { ensureTrackLocalArchive, findTrackArchiveEntry, replaceArchiveFile, resolveArchiveBytes, type TrackDocument } from '../../lib/track';
+import { ensureTrackLocalArchive, findTrackArchiveEntry, remapDrawOpIndices, replaceArchiveFile, resolveArchiveBytes, type TrackDocument } from '../../lib/track';
 import { useToast } from '../components';
 import { animDocEquals, writeMaterialState } from '../material/materialCommit';
+import { instancesReady, materialInstances, resolveInstance, restoreInstances, writeInstances, type InstanceControls, type InstanceLink } from '../material/instances';
 import type { MaterialEdit } from '../material/looks';
 import type { ImportedTexture } from '../material/MaterialInspector';
 import { loadMaterialLibrary, type GxMaterialLibrary } from '../material/materialLibrary';
@@ -16,6 +17,8 @@ import type { EditorSelection } from './useSelection';
 
 /** A material whose edits are in Details but not yet in the track or the viewport. */
 interface DirtyMaterial {
+  graph?: MaterialEdit['graph'];
+  instance?: InstanceLink;
   ref: GxMaterialRef;
   doc: GxMaterialDoc;
   animations: GxMaterialAnimDoc | null;
@@ -35,6 +38,7 @@ export interface MaterialEditingContext {
   sceneRef: MutableRefObject<MaterialRendererScene | null>;
   /** The surface whose material Details edits, or null. Placed models are never edited here. */
   pick: SurfacePick | null;
+  onMoveDrawOp?: (index: number) => void;
 }
 
 /**
@@ -158,6 +162,9 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
     }
 
     let nextTrack: TrackDocument = base;
+    let passChanged = false;
+    const active = ctxRef.current.pick;
+    let activeIndex = active?.drawOpIndex;
     const swaps: Array<{ ref: GxMaterialRef; bytes: Uint8Array; animationsChanged: boolean; textures: ImportedTexture[] }> = [];
     const copied: string[] = [];
     let workingDocs = docsRef.current;
@@ -175,10 +182,26 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
         let archiveData = file.data;
         for (const texture of entry.textures) archiveData = lib.addTexture(archiveData, { ...texture, format: texture.format as never });
         const result = writeMaterialState(lib, archiveData, { ...entry.ref, archivePath: local.path }, entry.doc, entry.animations, animationsChanged);
-        nextTrack = replaceArchiveFile(local.track, local.path, result.brres);
+        const family = writeInstances(lib, file.data, result.brres, entry.ref, entry.doc, entry.animations, entry.graph, entry.instance, result.indexMap);
+        nextTrack = replaceArchiveFile(local.track, local.path, family.brres);
+        if (family.indexMap) {
+          passChanged = true;
+          nextTrack = remapDrawOpIndices(nextTrack, local.path, entry.ref.modelName, family.indexMap);
+          if (active && activeIndex !== undefined && active.modelName === entry.ref.modelName && archiveKey(active.archivePath) === archiveKey(entry.ref.archivePath)) {
+            activeIndex = family.indexMap[activeIndex] ?? activeIndex;
+          }
+        }
+        for (const child of family.writes) {
+          const childKey = materialRefKey(child.ref);
+          workingDocs = { ...workingDocs, [childKey]: child.doc };
+          workingAnims = { ...workingAnims, [childKey]: child.animations };
+          refsByKeyRef.current.set(childKey, child.ref);
+          swaps.push({ ref: child.ref, bytes: family.brres, animationsChanged: true, textures: [] });
+        }
+        surfaceWarnings(family.warnings);
         if (local.copied) copied.push(entry.ref.modelName);
         const written: GxMaterialRef = { archivePath: local.path, modelName: entry.ref.modelName, materialName: entry.ref.materialName };
-        swaps.push({ ref: written, bytes: result.brres, animationsChanged: result.animationsMoved, textures: entry.textures });
+        swaps.push({ ref: written, bytes: family.brres, animationsChanged: result.animationsMoved, textures: entry.textures });
         refsByKeyRef.current.set(materialRefKey(written), written);
         surfaceWarnings(result.warnings);
       } catch (error) {
@@ -204,10 +227,15 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
       docsByTrackRef.current.set(nextTrack, workingDocs);
       animsByTrackRef.current.set(base, baselineAnims);
       animsByTrackRef.current.set(nextTrack, workingAnims);
-      if (swaps.some((swap) => swap.textures.length > 0)) historyApi.applyArchiveChange(nextTrack, requestRefresh);
+      if (passChanged || swaps.some((swap) => swap.textures.length > 0)) historyApi.applyArchiveChange(nextTrack, requestRefresh);
       else historyApi.applyEditorChange(nextTrack, selectionApi.selectedIdRef.current, true, selectionApi.selectedIdsRef.current);
     }
 
+    if (passChanged) {
+      if (activeIndex !== undefined && activeIndex !== active?.drawOpIndex) ctxRef.current.onMoveDrawOp?.(activeIndex);
+      requestRefresh();
+      return;
+    }
     let swapFailed = false;
     for (const swap of swaps) {
       for (const texture of swap.textures) if (!(sceneRef.current?.addEditorTexture?.(texture.name, texture) ?? false)) swapFailed = true;
@@ -309,28 +337,18 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
     if (!track) return;
     const stored = docsByTrackRef.current.get(track);
     if (!stored) return;
-    setDocs((current) => {
-      let changed = false;
-      const merged = { ...current };
-      for (const [key, value] of Object.entries(stored)) {
-        if (dirtyRef.current.has(key) || merged[key] === value) continue;
-        merged[key] = value;
-        changed = true;
+    const restore = <T,>(snapshot: Record<string, T>, current: Record<string, T>) => {
+      if (current === snapshot || !dirtyRef.current.size) return snapshot;
+      const merged = { ...snapshot };
+      for (const key of dirtyRef.current.keys()) {
+        if (key in current) merged[key] = current[key];
       }
-      return changed ? merged : current;
-    });
+      return merged;
+    };
+    setDocs(current => restore(stored, current));
     const storedAnims = animsByTrackRef.current.get(track);
     if (!storedAnims) return;
-    setAnims((current) => {
-      let changed = false;
-      const merged = { ...current };
-      for (const [key, value] of Object.entries(storedAnims)) {
-        if (dirtyRef.current.has(key) || merged[key] === value) continue;
-        merged[key] = value;
-        changed = true;
-      }
-      return changed ? merged : current;
-    });
+    setAnims(current => restore(storedAnims, current));
   }, [track]);
 
   // A track version this hook did not produce (the Model Studio, a slot reassignment, a texture
@@ -396,7 +414,7 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
       setDocs(nextDocs);
       if (options.status) setStatus(options.status);
       if (!libraryRef.current || !ctxRef.current.trackRef.current) return;
-      dirtyRef.current.set(key, { ref, doc: next, animations: animsRef.current[key] ?? null, textures: dirtyRef.current.get(key)?.textures ?? [] });
+      dirtyRef.current.set(key, { ...dirtyRef.current.get(key), ref, doc: next, animations: animsRef.current[key] ?? null, textures: dirtyRef.current.get(key)?.textures ?? [] });
       touchPending();
     },
     [selectedRef, setStatus, touchPending],
@@ -408,17 +426,15 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
       const ref = selectedRef;
       if (!ref) return;
       const key = materialRefKey(ref);
-      if (dirtyRef.current.size === 0) {
-        baselineDocsRef.current = docsRef.current;
-        baselineAnimsRef.current = animsRef.current;
-      }
+      updateDoc(edit.doc, { status: edit.status });
+      const pending = dirtyRef.current.get(key);
       if (edit.animations) {
         const nextAnims = { ...animsRef.current, [key]: edit.animations };
         animsRef.current = nextAnims;
         setAnims(nextAnims);
+        if (pending) pending.animations = edit.animations;
       }
-      updateDoc(edit.doc, { status: edit.status });
-      const pending = dirtyRef.current.get(key);
+      if (pending && edit.graph) pending.graph = edit.graph;
       if (pending && edit.newTextures?.length) pending.textures = [...pending.textures, ...edit.newTextures];
     },
     [selectedRef, updateDoc],
@@ -474,6 +490,36 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
   );
 
   const selectedArchive = selectedRef ? (archives[archiveKey(selectedRef.archivePath)] ?? null) : null;
+  const bytes = selectedRef ? bytesFor(selectedRef.archivePath) : null;
+  const [loadedLinks, setLoadedLinks] = useState<Uint8Array | null>(null);
+  useEffect(() => {
+    if (!bytes) return;
+    let active = true;
+    void restoreInstances(bytes).then(() => { if (active) setLoadedLinks(bytes); });
+    return () => { active = false; };
+  }, [bytes]);
+  const pendingEdit = selectedKey ? dirtyRef.current.get(selectedKey) : undefined;
+  const links = materialInstances(bytes).filter(link => link.model === selectedRef?.modelName);
+  const link = pendingEdit?.instance ?? links.find(item => item.child === selectedRef?.materialName);
+  const instance: InstanceControls | undefined = link && selectedRef && bytes && library && selectedKey ? {
+    link,
+    change: (name, value) => {
+      try {
+        const overrides = { ...link.overrides };
+        if (value) overrides[name] = value;
+        else delete overrides[name];
+        const parent = library.decodeMaterial(bytes, link.model, link.parent);
+        const animations = library.decodeMaterialAnimations(bytes, link.model, link.parent);
+        const timebase = library.describeAnimationTimebase(bytes, selectedRef.archivePath);
+        const next = resolveInstance(library, { doc: parent, animations, graph: link.graph, textures: [], timebase }, { ...link, overrides }, bytes);
+        applyEdit({ doc: next.doc, graph: next.graph, animations: next.animations ?? undefined, status: (value ? 'Overrode ' : 'Inherited ') + name + '.' });
+        const dirty = dirtyRef.current.get(selectedKey);
+        if (dirty) dirty.instance = next.link;
+      } catch (error) {
+        toast.showToast({ tone: 'error', title: 'Could not update instance', detail: String(error) });
+      }
+    },
+  } : undefined;
   const summary =
     selectedArchive?.models.find((model) => model.modelName === selectedRef?.modelName)?.materials.find((material) => material.materialName === selectedRef?.materialName) ??
     null;
@@ -486,7 +532,7 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
     pending: idle.pending,
     flush: flushPending,
     /** The props `MaterialInspector` takes for the material overview (no shader graph here). */
-    inspectorProps: selectedRef
+    inspectorProps: selectedRef && (!bytes || bytes === loadedLinks || instancesReady(bytes))
       ? {
           materialRef: selectedRef,
           doc,
@@ -494,7 +540,9 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
           summary,
           textures: selectedArchive?.textures ?? [],
           archivePath: selectedRef.archivePath,
-          archiveBytes: bytesFor(selectedRef.archivePath),
+          archiveBytes: bytes,
+          instance,
+          graph: pendingEdit?.graph ?? link?.graph ?? links.find(item => item.parent === selectedRef.materialName)?.graph,
           meshCount: summary?.meshes.length ?? 0,
           onChange: updateDoc,
           onImportTexture: importTexture,

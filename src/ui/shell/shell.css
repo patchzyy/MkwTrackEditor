@@ -135,6 +135,23 @@
   width: 88px;
 }
 
+.shellLapProgress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.shellLapProgress input {
+  width: clamp(56px, 8vw, 138px);
+  accent-color: var(--accent);
+}
+
+.shellLapProgress output {
+  width: 4ch;
+}
+
 .shellDropdown.isToolActive {
   border-color: var(--accent-border);
   background: var(--accent-soft);
@@ -180,6 +197,7 @@
 /* ------------------------------------------------------------ body */
 
 .shellFrame {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -338,6 +356,78 @@
 
 .shellDrawer.isOpen {
   min-height: var(--panel-header-height);
+}
+
+.shellDrawer[data-dock='top'] {
+  order: -1;
+}
+
+.shellDrawer[data-dock='top'] > .shellSplitter {
+  order: 2;
+}
+
+.shellSideHost {
+  display: flex;
+  min-width: 0;
+  flex: none;
+}
+
+.shellSplitHost,
+.shellSplitHost > .shellSide {
+  display: contents;
+}
+
+.shellDockGrip {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  color: var(--text-dim);
+  cursor: grab;
+  padding: 0 2px;
+}
+
+.shellDockGrip:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.shellDockGrip svg,
+.shellDockTarget span {
+  pointer-events: none;
+}
+
+.shellDockTargets {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  z-index: 590;
+  padding: var(--space-3);
+  gap: var(--space-3);
+  background: rgb(0 0 0 / 40%);
+}
+
+.shellDockTargets.isVertical {
+  flex-direction: column;
+}
+
+.shellDockTarget {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  border: 1px dashed var(--accent-border);
+  border-radius: var(--radius-md);
+}
+
+.shellDockTarget:hover {
+  background: var(--accent-soft);
+  border-style: solid;
+}
+
+.shellDockTarget span {
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-1);
+  color: var(--text-strong);
+  border-radius: var(--radius-md);
 }
 
 .shellDrawerBody {
@@ -582,7 +672,109 @@
 
 .shellWelcome {
   width: min(360px, calc(100% - var(--space-8)));
+  max-height: 95%;
+  overflow: auto;
   text-align: center;
+}
+
+.shellDialog {
+  margin: clamp(20px, 14vh, 160px) auto auto;
+  padding: 0;
+  width: min(560px, 92vw);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 45%);
+  color: var(--text);
+  font: inherit;
+}
+
+.shellDialog::backdrop {
+  background: rgb(0 0 0 / 46%);
+}
+
+.shellDialogBody {
+  display: flex;
+  flex-direction: column;
+  max-height: 74vh;
+  padding: var(--space-2);
+  gap: var(--space-2);
+}
+
+.shellDialogBody > header,
+.shellDraft {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: var(--space-2);
+}
+
+.shellDialogBody > input,
+.issuesBar > input {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-strong);
+  font: inherit;
+}
+
+.shellDialogBody > input:focus,
+.issuesBar > input:focus {
+  outline: 1px solid var(--accent-border);
+}
+
+.shellDialogList {
+  overflow: auto;
+  min-height: 0;
+}
+
+.shellDialogList p {
+  color: var(--text-muted);
+  padding: var(--space-3);
+}
+
+.shellResult {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.shellResult > span:first-of-type {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.shellResult small {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  max-width: 42%;
+}
+
+.shellResult:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.shellResult:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.shellResult[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--text-strong);
 }
 
 .shellWelcome .uiWelcomeActions {
@@ -693,6 +885,76 @@
 
 @media (max-width: 880px) {
   .shellApp .uiStatusStat[data-stat='entities'] {
+    display: none;
+  }
+}
+
+@media (max-width: 1040px) {
+  .shellToolbar {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+  }
+}
+
+@media (max-width: 760px) {
+  .shellToolbar .uiButtonLabel {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .shellToolbar .uiButton {
+    padding-inline: 5px;
+  }
+
+  .shellMenuTitle {
+    padding-inline: 5px;
+  }
+
+  .shellApp .uiStatusStats {
+    gap: var(--space-2);
+  }
+
+  .shellApp .uiStatusStat[data-stat='fps'],
+  .shellApp .uiStatusStat[data-stat='selection'] .uiStatusStatLabel {
+    display: none;
+  }
+}
+
+@media (max-width: 642px) {
+  .shellApp .uiStatusStat[data-stat='selection'],
+  .shellApp .uiStatusStat[data-stat='unsaved'] .uiStatusStatLabel {
+    display: none;
+  }
+
+  .shellMenuBar {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .shellMenuTitle {
+    white-space: nowrap;
+  }
+
+  .shellFrame > .shellSideHost {
+    position: absolute;
+    z-index: 8;
+    inset-block: 0;
+    right: 0;
+    max-width: calc(100% - 44px);
+  }
+
+  .shellFrame > .shellSideHost[data-dock='left'] {
+    right: auto;
+    left: 0;
+  }
+
+  .shellFrame > .shellSplitterColumn {
     display: none;
   }
 }

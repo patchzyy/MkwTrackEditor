@@ -35,7 +35,7 @@ import {
 } from './types';
 
 // Buffer layouts; keep in step with native/kinoko-shim/kinoko_shim.h.
-const KART_STATE_FLOATS = 36;
+const KART_STATE_FLOATS = 42 + 16 * 9;
 
 /**
  * Decodes the shim's mini-turbo kind (`kinoko_shim.h`, kart floats `[31]`) and charge (`[32]`):
@@ -79,8 +79,8 @@ export function readMiniTurbo(kind: number, charge: number, out: PlaytestMiniTur
   return out;
 }
 const RACE_STATE_INTS = 8;
-const RACE_STATE_FLOATS = 8;
-const CAMERA_STATE_FLOATS = 8;
+const RACE_STATE_FLOATS = 12;
+const CAMERA_STATE_FLOATS = 10;
 const KART_VISUAL_FLOATS = 104;
 const KART_VISUAL_FLOORS_OFFSET = 96;
 const KART_VISUAL_TIRES_OFFSET = 16;
@@ -322,6 +322,8 @@ class KinokoRuntime implements PlaytestRuntime {
         options.character,
         options.vehicle,
         options.driftIsAuto ? 1 : 0,
+        Number(!!options.retroRewind),
+        Number(!!options.startAt), options.startAt?.x ?? 0, options.startAt?.y ?? 0, options.startAt?.z ?? 0, options.startAt?.yaw ?? 0,
       );
     });
 
@@ -394,6 +396,23 @@ class KinokoRuntime implements PlaytestRuntime {
       state.boosting = floats[30] !== 0;
       readMiniTurbo(floats[31] | 0, floats[32], state.miniTurbo);
       state.mushrooms = Math.max(0, floats[33] | 0);
+      readVec(floats, 34, state.gravityUp ??= vec3());
+      const item = state.item ??= { id: 20, count: 0, activeId: 20, frames: 0 };
+      item.id = floats[37];
+      item.count = floats[38];
+      item.activeId = floats[39];
+      item.frames = floats[40];
+      const hazards = state.hazards ??= [];
+      hazards.length = Math.min(16, Math.max(0, floats[41] | 0));
+      for (let i = 0; i < hazards.length; i++) {
+        const p = 42 + i * 9;
+        const hazard = hazards[i] ??= { id: 20, position: vec3(), velocity: vec3(), life: 0, exploding: false };
+        hazard.id = floats[p];
+        readVec(floats, p + 1, hazard.position);
+        readVec(floats, p + 4, hazard.velocity);
+        hazard.life = floats[p + 7];
+        hazard.exploding = !!floats[p + 8];
+      }
     });
 
     return state;
@@ -426,15 +445,14 @@ class KinokoRuntime implements PlaytestRuntime {
       state.stage = stageFromKinoko(ints[0]);
       state.frame = ints[1];
       state.lap = ints[2];
-      // Courses without an STGI section report 0; Kinoko itself always finishes after 3 laps.
-      state.maxLap = ints[3] > 0 ? ints[3] : 3;
+      state.maxLap = ints[3] > 0 && ints[3] <= 9 ? ints[3] : 3;
       state.checkpointId = ints[4];
       state.respawnId = ints[5];
 
       state.timeMs = floats[0];
       state.lapCompletion = floats[1];
 
-      const splitCount = Math.max(0, Math.min(3, ints[6]));
+      const splitCount = Math.max(0, Math.min(9, ints[6]));
       const splits = state.lapSplitsMs;
       splits.length = splitCount;
       for (let i = 0; i < splitCount; i++) {
@@ -456,10 +474,18 @@ class KinokoRuntime implements PlaytestRuntime {
     });
   };
 
-  readonly readObjectPose = (index: number, id: number): PlaytestObjectPose | null => {
-    if (!this.#loaded) return null;
+  readonly collectItemBox = (setting: number) => {
+    if (this.#loaded) this.#guard('collect an item', module => module._kinoko_collect_item_box(setting));
+  };
+
+  readonly objectActive = (index: number) => this.#loaded &&
+    this.#guard('read object conditions', module => !!module._kinoko_object_active(index));
+
+  readonly readObjectPose = (index: number, id: number, part?: number): PlaytestObjectPose | null => {
+    if (!this.#loaded || index < 0 || index > 0xffff || (part !== undefined && (part < 0 || part >= 0xffff))) return null;
+    const packed = part === undefined ? index : index | ((part + 1) << 16);
     return this.#guard('read the course object pose', (module) => {
-      if (!module._kinoko_read_object_pose(index, id, this.#objectPtr)) return null;
+      if (!module._kinoko_read_object_pose(packed, id, this.#objectPtr)) return null;
       const base = this.#objectPtr >> 2;
       const h = module.HEAPF32;
       const vector = (i: number): PlaytestObjectPose['pos'] => [h[base + i], h[base + i + 1], h[base + i + 2]];
@@ -484,6 +510,7 @@ class KinokoRuntime implements PlaytestRuntime {
       readVec(floats, 0, state.position);
       readVec(floats, 3, state.target);
       state.fovY = floats[6];
+      readVec(floats, 7, state.up ??= vec3());
       return true;
     });
 

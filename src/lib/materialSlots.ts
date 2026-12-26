@@ -84,7 +84,7 @@ function modelEntries(raw: BrresRaw): BrresSubFileRaw[] {
   return raw.groups.find((group) => group.name === BRRES_MODELS_GROUP)?.entries ?? [];
 }
 
-function openModel(raw: BrresRaw, modelName: string): { subFile: BrresSubFileRaw; editor: Mdl0Editor } {
+export function openModel(raw: BrresRaw, modelName: string): { subFile: BrresSubFileRaw; editor: Mdl0Editor } {
   const models = modelEntries(raw);
   const subFile = models.find((entry) => entry.name === modelName) ?? (modelName === '' ? models[0] : undefined);
   if (!subFile) throw new MaterialSlotError(`This archive has no model called "${modelName}".`);
@@ -202,53 +202,52 @@ export function listArchiveMaterialsBrief(brres: Uint8Array): MaterialBrief[] {
  * tracks do this on purpose) is left in its list.
  */
 export function setDrawOpMaterialDetailed(brres: Uint8Array, modelName: string, drawOpIndex: number, materialIndex: number): SetDrawOpMaterialResult {
+  return assignModelSlots(brres, modelName, [drawOpIndex], materialIndex);
+}
+
+export function assignModelSlots(brres: Uint8Array, modelName: string, indices: readonly number[], materialIndex: number): SetDrawOpMaterialResult {
   const raw = readBrresRaw(brres);
   const { subFile, editor } = openModel(raw, modelName);
   const locations = locateDrawOps(editor);
   const identity = locations.map((_, index) => index);
-  const target = locations[drawOpIndex];
-  if (!target) throw new MaterialSlotError(`Model "${modelName}" has no draw call ${drawOpIndex}.`);
+  const drawOpIndex = indices[0];
+  if (!indices.length) throw new MaterialSlotError('Select at least one surface.');
+  const targets = new Set(indices.map(index => {
+    if (!locations[index]) throw new MaterialSlotError(`Model "${modelName}" has no draw call ${index}.`);
+    return locations[index];
+  }));
   const translucency = materialTranslucency(editor);
   if (!Number.isInteger(materialIndex) || materialIndex < 0 || materialIndex >= translucency.length) {
     throw new MaterialSlotError(`Model "${modelName}" has no material ${materialIndex}.`);
   }
-  if (target.op.materialId === materialIndex) {
-    return { bytes: brres, changed: false, drawOpIndex, moved: false, indexMap: identity };
-  }
+  for (const target of targets) if (target.op.materialId === materialIndex) targets.delete(target);
+  if (!targets.size) return { bytes: brres, changed: false, drawOpIndex, moved: false, indexMap: identity };
 
-  const oldTranslucent = translucency[target.op.materialId] ?? target.list === 'translucent';
-  const newTranslucent = translucency[materialIndex];
-  const inOldPass = target.list === (oldTranslucent ? 'translucent' : 'opaque');
-  const move = oldTranslucent !== newTranslucent && inOldPass;
-
-  if (!move) {
+  const to: Mdl0DrawList = translucency[materialIndex] ? 'translucent' : 'opaque';
+  const from: Mdl0DrawList = to === 'opaque' ? 'translucent' : 'opaque';
+  const moved = new Set(locations.filter(location =>
+    targets.has(location) && location.list === from && (translucency[location.op.materialId] ?? (from === 'translucent')) === (from === 'translucent')));
+  if (!moved.size) {
     if (subFile.sourceOffset < 0) throw new MaterialSlotError('The model is not where the archive says it is.');
-    const out = brres.slice();
-    const at = subFile.sourceOffset + target.offset + 0x01;
-    out[at] = (materialIndex >> 8) & 0xff;
-    out[at + 1] = materialIndex & 0xff;
+    const out = new Uint8Array(brres);
+    const view = new DataView(out.buffer);
+    for (const target of targets) view.setUint16(subFile.sourceOffset + target.offset + 1, materialIndex);
     return { bytes: out, changed: true, drawOpIndex, moved: false, indexMap: identity };
   }
 
-  const from: Mdl0DrawList = target.list;
-  const to: Mdl0DrawList = from === 'opaque' ? 'translucent' : 'opaque';
-  const fromOps = locations.filter((location) => location.list === from);
-  const toOps = locations.filter((location) => location.list === to);
-  const keptFrom = fromOps.filter((location) => location !== target);
-  const movedOp: Mdl0DrawOp = { ...target.op, materialId: materialIndex };
-  editor.writeDrawOps(from, keptFrom.map((location) => location.op));
-  editor.writeDrawOps(to, [...toOps.map((location) => location.op), movedOp]);
-
-  // New combined order: opaque list first, then translucent.
-  const order = from === 'opaque'
-    ? [...keptFrom, ...toOps, target]
-    : [...toOps, target, ...keptFrom];
-  const indexMap = locations.map((location) => order.indexOf(location));
-
+  const kept = locations.filter(location => location.list === from && !moved.has(location));
+  const destination = [...locations.filter(location => location.list === to), ...moved];
+  const op = (location: typeof locations[number]): Mdl0DrawOp =>
+    targets.has(location) ? { ...location.op, materialId: materialIndex } : location.op;
+  editor.writeDrawOps(from, kept.map(op));
+  editor.writeDrawOps(to, destination.map(op));
+  const order = from === 'opaque' ? [...kept, ...destination] : [...destination, ...kept];
+  const remap = new Map(order.map((location, index) => [location, index]));
+  const indexMap = locations.map(location => remap.get(location)!);
   return { bytes: writeModel(raw, subFile, editor), changed: true, drawOpIndex: indexMap[drawOpIndex], moved: true, indexMap };
 }
 
-function writeModel(raw: BrresRaw, subFile: BrresSubFileRaw, editor: Mdl0Editor): Uint8Array {
+export function writeModel(raw: BrresRaw, subFile: BrresSubFileRaw, editor: Mdl0Editor): Uint8Array {
   const finished = editor.finish();
   if (finished.data.length !== subFile.data.length) declareNamesBefore(raw, subFile);
   subFile.data = finished.data;
@@ -262,7 +261,7 @@ function writeModel(raw: BrresRaw, subFile: BrresSubFileRaw, editor: Mdl0Editor)
  * its distance to the pool and has to spell its names out. Object archives often carry several
  * models (`itembox`, `itembox-low`, `itembox-shadow`), which is when this matters.
  */
-function declareNamesBefore(raw: BrresRaw, grown: BrresSubFileRaw): void {
+export function declareNamesBefore(raw: BrresRaw, grown: BrresSubFileRaw): void {
   const index = raw.layout.indexOf(grown);
   for (let i = 0; i < index; i++) {
     const subFile = raw.layout[i];

@@ -5,13 +5,14 @@ import { Button } from './Button';
 export interface WelcomeOverlayProps {
   /** Opens the file picker. */
   onOpenTrack: () => void;
+  onRecover?: () => void;
   /** Newest first. Entries without a URL were picked from disk and cannot be re-opened. */
   recentTracks?: readonly RecentTrack[];
   onOpenRecent?: (entry: RecentTrack) => void;
 }
 
 /** The card over the empty viewport before a track is open. */
-export function WelcomeOverlay({ onOpenTrack, recentTracks = [], onOpenRecent }: WelcomeOverlayProps) {
+export function WelcomeOverlay({ onOpenTrack, onRecover, recentTracks = [], onOpenRecent }: WelcomeOverlayProps) {
   const recent = recentTracks.slice(0, 5);
   return (
     <div className="uiWelcomeScrim" data-welcome="empty">
@@ -24,6 +25,7 @@ export function WelcomeOverlay({ onOpenTrack, recentTracks = [], onOpenRecent }:
           <Button variant="primary" icon={<Upload size={15} />} onClick={onOpenTrack}>
             Open a track
           </Button>
+          {onRecover && <Button onClick={onRecover}>Recover edits</Button>}
         </div>
         {recent.length > 0 && (
           <div className="shellWelcomeRecent">

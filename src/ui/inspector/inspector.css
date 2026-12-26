@@ -173,11 +173,23 @@
 
 .issuesBar {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-height: 28px;
-  padding: 0 var(--space-3);
+  padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.issuesBar > input {
+  flex: 1 1 130px;
+  max-width: 290px;
+  height: 24px;
+}
+
+.issuesBar > .uiSelect {
+  flex: 0 0 104px;
 }
 
 .issuesCount {
@@ -198,6 +210,8 @@
 }
 
 .issuesRows {
+  flex: 1 1 auto;
+  overflow-anchor: none;
   margin: 0;
   padding: 0;
   overflow: auto;

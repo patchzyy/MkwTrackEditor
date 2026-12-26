@@ -43,6 +43,10 @@ public:
         return s_thunderScaleDownAnmChr;
     }
 
+    [[nodiscard]] static const Abstract::g3d::ResAnmChr *MegaScaleAnmChr(bool growing) {
+        return growing ? s_megaScaleUpAnmChr : s_megaScaleDownAnmChr;
+    }
+
     [[nodiscard]] static const Abstract::g3d::ResAnmChr *PressScaleUpAnmChr() {
         return s_pressScaleUpAnmChr;
     }
@@ -58,6 +62,9 @@ private:
     ~KartObjectManager() override;
 
     void loadScaleAnimations();
+
+    static Abstract::g3d::ResAnmChr *s_megaScaleUpAnmChr;
+    static Abstract::g3d::ResAnmChr *s_megaScaleDownAnmChr;
 
     size_t m_count;
     KartObject **m_objects;

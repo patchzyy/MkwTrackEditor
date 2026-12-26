@@ -20,6 +20,7 @@ public:
 
     MapdataGeoObj(const SData *data);
     void read(EGG::Stream &stream);
+    [[nodiscard]] bool conditionActive() const;
 
     /// @beginGetters
     [[nodiscard]] u16 id() const {
@@ -55,6 +56,8 @@ public:
 private:
     [[maybe_unused]] const SData *m_rawData;
     u16 m_id;
+    u16 m_progress;
+    u8 m_condition = 0;
     EGG::Vector3f m_pos;
     EGG::Vector3f m_rot;
     EGG::Vector3f m_scale;

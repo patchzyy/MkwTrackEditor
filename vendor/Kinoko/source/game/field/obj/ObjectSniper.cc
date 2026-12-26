@@ -24,6 +24,9 @@ void ObjectSniper::init() {
 
     for (size_t i = 0; i < m_projectiles.size(); ++i) {
         auto *obj = m_projectiles[i];
+        if (obj->idx() < 0 || static_cast<size_t>(obj->idx()) >= m_pointIdxs.size()) {
+            continue;
+        }
         m_pointIdxs[obj->idx()] = i;
         obj->initProjectile(launcherRail->pointPos(obj->idx()));
     }
@@ -31,10 +34,16 @@ void ObjectSniper::init() {
 
 /// @addr{0x806DDC44}
 void ObjectSniper::calc() {
+    if (!m_launcher->conditionActive()) {
+        return;
+    }
     s32 idx = m_launcher->launchPointIdx();
 
-    if (idx != -1) {
-        m_projectiles[m_pointIdxs[idx]]->onLaunch();
+    if (idx >= 0 && static_cast<size_t>(idx) < m_pointIdxs.size()) {
+        const s16 projectile = m_pointIdxs[idx];
+        if (projectile >= 0 && m_projectiles[projectile]->conditionActive()) {
+            m_projectiles[projectile]->onLaunch();
+        }
     }
 }
 

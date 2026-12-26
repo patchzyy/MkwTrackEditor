@@ -55,6 +55,20 @@ it.skipIf(![common, course, wasm].every(path => existsSync(path)))(
       expect(bird()).toMatchObject({ state: 1, frame: 80 });
       advance(1);
       expect(bird().state).toBe(0);
+
+      kmp.objects[0].presenceFlags = 7 | (1 << 3) | (1 << 6) | (1 << 9);
+      entry.data = writeKmpFile(kmp);
+      entries.push({ type: 'file', path: './enable.cobj', data: new Uint8Array([1]) });
+      const archive = buildU8(entries);
+      runtime.loadCourse(archive, { ...DEFAULT_PLAYTEST_COURSE_OPTIONS, retroRewind: true });
+      expect(runtime.objectActive!(0)).toBe(false);
+      advance(550);
+      expect(runtime.readKartState().airborne).toBe(false);
+      expect(bird().state).toBe(0);
+      runtime.loadCourse(archive, { ...DEFAULT_PLAYTEST_COURSE_OPTIONS, retroRewind: false });
+      expect(runtime.objectActive!(0)).toBe(true);
+      for (let i = 0; i < 550 && bird().state === 0; i++) runtime.step();
+      expect(bird().state).toBe(1);
     } finally {
       runtime.dispose();
     }

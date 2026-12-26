@@ -17,7 +17,10 @@
 
 #include <egg/math/Math.hh>
 
+#include "game/system/RetroRewind.hh"
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 KartSub::KartSub() = default;
 
@@ -112,6 +115,8 @@ void KartSub::calcPass0() {
     }
 
     state()->calc();
+    RR::Update(dynamics()->pos(), dynamics()->mainRot(), status.onBit(eStatus::TouchingGround),
+            status.onBit(eStatus::TriggerRespawn));
 
     if (status.onBit(eStatus::TriggerRespawn)) {
         setInertiaScale(EGG::Vector3f(1.0f, 1.0f, 1.0f));
@@ -228,7 +233,7 @@ void KartSub::calcPass1() {
         }
 
         EGG::Vector3f colPerpBounceDir = 2.0f * m_colPerpendicularity * scale().x * right;
-        colPerpBounceDir.y = 0.0f;
+        RR::SetHeight(colPerpBounceDir, 0.0f);
         setPos(pos() + colPerpBounceDir);
         collide()->setMovement(collide()->movement() + colPerpBounceDir);
     }
@@ -264,7 +269,7 @@ void KartSub::calcPass1() {
     EGG::Vector3f forward = fullRot().rotateVector(EGG::Vector3f::ez);
     m_someScale = std::max(scale().y, param()->stats().shrinkScale);
 
-    const EGG::Vector3f gravity(0.0f, -1.3f, 0.0f);
+    const auto gravity = RR::Up() * (-1.3f * RR::Strength());
     f32 speedFactor = 1.0f;
     f32 handlingFactor = 0.0f;
     for (u16 i = 0; i < suspCount(); ++i) {
@@ -388,7 +393,7 @@ void KartSub::tryEndHWG() {
                 status.onBit(eStatus::AirtimeOver20, eStatus::AllWheelsCollision)) {
             status.resetBit(eStatus::SoftWallUnlockRotation);
         } else if (status.onBit(eStatus::TouchingGround)) {
-            if (EGG::Mathf::abs(componentXAxis().dot(EGG::Vector3f::ey)) > 0.8f) {
+            if (EGG::Mathf::abs(componentXAxis().dot(RR::Up())) > 0.8f) {
                 status.resetBit(eStatus::SoftWallUnlockRotation);
             }
         }

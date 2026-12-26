@@ -19,6 +19,9 @@ import { previewMaterialBytes } from '../material/viewportPreview';
 import type { GraphEditOptions } from '../material/GraphEditor';
 import type { ImportedTexture } from '../material/MaterialInspector';
 import { animationWarning, prepareStudioEdit, shaderChanged } from './studioEdits';
+import { carryArchiveMetadata } from '../../lib/archiveMetadata';
+import { duplicateModelMaterial } from '../../lib/materialSlots';
+import { instanceGraph, materialInstances, rememberInstances, resolveInstance, restoreInstances, writeInstances, type InstanceControls, type InstanceLink, type InstanceWrite } from '../material/instances';
 import { compileMatches, compiledMaterialState, writeMaterialState, animDocEquals } from '../material/materialCommit';
 import { loadMaterialLibrary, type GxMaterialLibrary } from '../material/materialLibrary';
 import { materialRefKey } from '../material/materialOutlinerModel';
@@ -42,7 +45,8 @@ import {
   studioTimelineDuration,
   type StudioArchiveSummary,
 } from './studioOutlinerModel';
-import { findStudioMaterialMeshes, type StudioRendererScene } from './studioScene';
+import { findStudioMaterialMeshes, studioMeshKey, type StudioRendererScene } from './studioScene';
+import { assignStudioMaterial, combineStudioRemaps, reverseRemap, type GeometryEdit, type StudioRemap } from './studioGeometry';
 import { loadStudioRecents, rememberStudioFile, type StudioRecentRecord } from './studioRecent';
 import { copyLookEdit, lookBadge } from './studioLooks';
 import { describeStudioTextures, encodeStudioReplacement, mainTextureOf } from './studioTextures';
@@ -60,7 +64,7 @@ export interface StudioTrackBridge {
   /** The archive bytes as the track holds them right now. */
   bytes: Uint8Array;
   /** Puts new bytes into the track document and the editor's undo history. */
-  commit: (bytes: Uint8Array, status: string) => void;
+  commit: (bytes: Uint8Array, status: string, remap?: StudioRemap) => void;
 }
 
 /** The viewport's one "Lit" menu. */
@@ -93,6 +97,8 @@ export interface StudioTextureRef {
 }
 
 interface StudioSnapshot {
+  remap?: StudioRemap;
+  meshKey: string | null;
   doc: StudioDocument;
   materials: Record<string, GxArchiveMaterials>;
   docs: Record<string, GxMaterialDoc>;
@@ -109,6 +115,8 @@ interface StudioHistoryEntry extends StudioSnapshot {
 }
 
 interface UpdateOptions {
+  batchRemaps?: StudioRemap[];
+  instance?: InstanceLink;
   transient?: boolean;
   status?: string;
   /** False when the caller records and publishes the batch as one step. */
@@ -124,7 +132,14 @@ interface UpdateOptions {
 /** Archive notes that describe how an edit was stored, not anything the user has to act on. */
 const QUIET_WARNINGS = [/no longer fits where it was/, /was given a copy of its own/, /It was already like that, so it was left alone/, /now draws in the (translucent|opaque) pass/];
 
+function studioSrtTimebase(files: { kind: string; name: string; duration: number; loop: boolean; materials: string[] }[] | undefined, material?: string) {
+  const clips = files?.filter(file => file.kind === 'srt0');
+  const clip = clips?.find(file => material && file.materials.includes(material)) ?? clips?.[0];
+  return clip && { file: clip.name, duration: clip.duration, loop: clip.loop };
+}
+
 export interface StudioSession {
+  instance: InstanceControls | undefined;
   doc: StudioDocument | null;
   hasUnsavedChanges: boolean;
   markExported: (snapshot: StudioDocument) => void;
@@ -143,8 +158,15 @@ export interface StudioSession {
   materialDoc: GxMaterialDoc | null;
   /** The selected material's animations; null when it has none that could be read. */
   materialAnims: GxMaterialAnimDoc | null;
+  srtTimebase?: { duration: number; loop: boolean; file: string };
   materialSummary: GxArchiveMaterials | null;
   selectedMeshes: SceneMeshEntry[];
+  selectedMesh: SceneMeshEntry | null;
+  selectMesh: (mesh: SceneMeshEntry) => void;
+  isolated: boolean;
+  setIsolated: (value: boolean) => void;
+  assignMaterial: (mesh: SceneMeshEntry, ref: GxMaterialRef) => void;
+  commitGeometry: (edit: GeometryEdit) => boolean;
   hoveredMesh: SceneMeshEntry | null;
   setHoveredMesh: (mesh: SceneMeshEntry | null) => void;
   updateMaterial: (next: GxMaterialDoc, options?: { transient?: boolean; status?: string }) => void;
@@ -230,6 +252,10 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
   const [selectedRef, setSelectedRef] = useState<GxMaterialRef | null>(null);
   const [selectedTexture, setSelectedTexture] = useState<StudioTextureRef | null>(null);
   const [hoveredMesh, setHoveredMesh] = useState<SceneMeshEntry | null>(null);
+  const [meshKey, setMeshKey] = useState<string | null>(null);
+  const [isolated, setIsolated] = useState(false);
+  const selectedMeshKey = useRef(meshKey);
+  selectedMeshKey.current = meshKey;
   const [docs, setDocs] = useState<Record<string, GxMaterialDoc>>({});
   /** Each material's animations, decoded with its document; null when they could not be read. */
   const [anims, setAnims] = useState<Record<string, GxMaterialAnimDoc | null>>({});
@@ -357,6 +383,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
         const materialLibrary = latestRef.current.library ?? (await loadMaterialLibrary());
         if (latestRef.current.library === null) setLibrary(materialLibrary);
         const next = openStudioDocument(fileName, bytes, origin);
+        await Promise.all(next.brresFiles.map(file => restoreInstances(file.bytes)));
         // The viewport may attach its scene before this render lands; it loads whatever is here.
         latestRef.current = { ...latestRef.current, doc: next };
         const scene = sceneRef.current;
@@ -386,6 +413,8 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
         setAnims({});
         setGraphs({});
         setSelectedRef(initial);
+        setMeshKey(null);
+        setIsolated(false);
         setSelectedTexture(null);
         setCompiledState(null);
         setUndoStack([]);
@@ -537,6 +566,12 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     if (!selectedRef || !library || !materialDoc || materialAnims === undefined) return;
     const key = sessionGraphKey(selectedRef);
     if (graphs[key]) return;
+    const storedParent = materialInstances(archiveBytes(selectedRef.archivePath))
+      .find(link => link.model === selectedRef.modelName && link.parent === selectedRef.materialName);
+    if (storedParent) {
+      setGraphs(current => ({ ...current, [key]: storedParent.graph }));
+      return;
+    }
     let cancelled = false;
     const fallback = autoLayout(library.decompileShader(materialDoc, materialAnims ?? undefined));
     void Promise.all([loadStoredGraph(selectedRef, materialDoc, materialAnims), loadStoredParameters(selectedRef)]).then(([stored, names]) => {
@@ -549,7 +584,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     return () => {
       cancelled = true;
     };
-  }, [graphs, library, materialAnims, materialDoc, selectedRef]);
+  }, [archiveBytes, graphs, library, materialAnims, materialDoc, selectedRef]);
 
   /** The archive's animation files, so a new scroll can join a length the model already plays. */
   const timebase = useMemo(() => {
@@ -570,11 +605,28 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     return () => window.clearTimeout(timer);
   }, [graph, library, materialAnims, materialDoc, timebase]);
 
-  const selectedMeshes = useMemo<SceneMeshEntry[]>(() => {
+  const materialMeshes = useMemo<SceneMeshEntry[]>(() => {
     void sceneEpoch;
     if (!selectedRef) return [];
     return findStudioMaterialMeshes(sceneRef.current, selectedRef.archivePath, selectedRef.modelName, selectedRef.materialName);
   }, [sceneEpoch, selectedRef]);
+
+  const selectedMesh = materialMeshes.find(mesh => studioMeshKey(mesh) === meshKey) ?? null;
+  const selectedMeshes = useMemo(() => selectedMesh ? [selectedMesh] : materialMeshes, [selectedMesh, materialMeshes]);
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || !isolated) return;
+    if (!selectedMeshes.length || selectedTexture) {
+      setIsolated(false);
+      return;
+    }
+    const keep = new Set(selectedMeshes.map(studioMeshKey));
+    const hidden = (scene.listEditorMeshes?.() ?? []).filter(mesh => !keep.has(studioMeshKey(mesh)));
+    for (const mesh of hidden) scene.setEditorMeshVisible?.(mesh, false);
+    return () => {
+      for (const mesh of hidden) scene.setEditorMeshVisible?.(mesh, true);
+    };
+  }, [isolated, selectedMeshes, selectedTexture]);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -593,10 +645,16 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
   }, [hoveredMesh, renderSettings.bounds, selectedMeshes]);
 
   const selectMaterial = useCallback((ref: GxMaterialRef | null) => {
+    setMeshKey(null);
     setDraft(null);
     setSelectedRef(ref);
     setSelectedTexture(null);
   }, []);
+
+  const selectMesh = useCallback((mesh: SceneMeshEntry) => {
+    selectMaterial({ archivePath: mesh.archivePath, modelName: mesh.modelName, materialName: mesh.materialName });
+    setMeshKey(studioMeshKey(mesh));
+  }, [selectMaterial]);
 
   const selectTexture = useCallback((ref: StudioTextureRef | null) => {
     setDraft(null);
@@ -626,6 +684,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     if (!latest.doc) return null;
     return {
       doc: latest.doc,
+      meshKey: selectedMeshKey.current,
       materials: latest.materials,
       docs: latest.docs,
       anims: latest.anims,
@@ -650,14 +709,16 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
 
   /** A batch publishes its final bytes to the track once. */
   const commitArchive = useCallback(
-    (archivePath: string, bytes: Uint8Array, message: string, publish = true) => {
+    (archivePath: string, bytes: Uint8Array, message: string, publish = true, remap?: StudioRemap) => {
       const latest = latestRef.current;
       if (!latest.doc) return null;
+      const before = latest.doc.brresFiles.find(file => file.path === archivePath)?.bytes;
+      if (before) carryArchiveMetadata(before, bytes);
       const nextDoc = replaceStudioBrres(latest.doc, archivePath, bytes);
       latestRef.current = { ...latest, doc: nextDoc };
       setDoc(nextDoc);
       const bridge = trackBridgeRef.current;
-      if (publish && bridge && bridge.origin.archivePath === nextDoc.origin?.archivePath) bridge.commit(bytes, message);
+      if (publish && bridge && bridge.origin.archivePath === nextDoc.origin?.archivePath) bridge.commit(bytes, message, remap);
       return nextDoc;
     },
     [],
@@ -670,6 +731,49 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     latestRef.current = { ...latestRef.current, materials };
     setMaterials(materials);
   }, []);
+
+  const commitGeometry = useCallback((edit: GeometryEdit) => {
+    const { archivePath, bytes, label, mesh, remap } = edit;
+    const before = snapshot();
+    const latest = latestRef.current;
+    if (!before || !latest.library || archiveBytes(archivePath) !== edit.before) {
+      setStatus('The model changed. Preview the edit again.');
+      return false;
+    }
+    try {
+      const listing = latest.library.listArchiveMaterials(archivePath, bytes);
+      sceneRef.current?.loadStudioArchive?.(archivePath, bytes);
+      pushHistory(label, { ...before, remap: reverseRemap(remap) });
+      commitArchive(archivePath, bytes, label, true, remap);
+      refreshListing(archivePath, listing);
+      setHoveredMesh(null);
+      if (mesh) selectMesh(mesh);
+      else if (!edit.preserveView) {
+        setIsolated(false);
+        setMeshKey(null);
+        setFrameRequest(value => value + 1);
+      }
+      setTextureRevision(value => value + 1);
+      setSceneEpoch(value => value + 1);
+      setStatus(label + '.');
+      return true;
+    } catch (error) {
+      toast.showToast({ tone: 'error', title: 'Could not update the mesh', detail: String(error) });
+      return false;
+    }
+  }, [archiveBytes, commitArchive, pushHistory, refreshListing, selectMesh, snapshot, toast]);
+
+  const assignMaterial = useCallback((mesh: SceneMeshEntry, ref: GxMaterialRef) => {
+    const latest = latestRef.current;
+    if (!latest.doc || !latest.library) return;
+    try {
+      const edit = assignStudioMaterial(latest.doc, latest.library, mesh, ref);
+      if (edit) commitGeometry(edit);
+      else selectMesh(mesh);
+    } catch (error) {
+      toast.showToast({ tone: 'error', title: 'Could not assign material', detail: String(error) });
+    }
+  }, [commitGeometry, selectMesh, toast]);
 
   const updateMaterialState = useCallback(
     (next: GxMaterialDoc, nextAnims: GxMaterialAnimDoc | null, options: UpdateOptions = {}): boolean => {
@@ -685,8 +789,17 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       const bytes = archiveBytes(ref.archivePath);
       if (!bytes) return false;
       let result: ReturnType<typeof prepareStudioEdit>;
+      let linked: InstanceWrite[];
       try {
         result = prepareStudioEdit(latest.library, bytes, ref, latest.docs[key], options.previousAnimations ?? latest.anims[key] ?? null, next, nextAnims, options.newTextures);
+        const family = writeInstances(latest.library, bytes, result.brres, ref, next, nextAnims, options.graph ?? latest.graphs[key], options.instance, result.indexMap);
+        result.indexMap = family.indexMap;
+        linked = family.writes;
+        if (linked.length) {
+          result.brres = family.brres;
+          result.warnings.push(...family.warnings);
+          result.listing = latest.library.listArchiveMaterials(ref.archivePath, result.brres);
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         setStatus(`${ref.materialName} could not be saved. ${message}`);
@@ -695,13 +808,35 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       }
 
       const message = options.status ?? `Edited ${ref.materialName}.`;
-      if (options.record !== false) pushHistory(message.replace(/\.$/, ''));
+      const remap = result.indexMap ? { modelName: ref.modelName, indexMap: result.indexMap } : undefined;
+      if (options.record !== false) {
+        const before = snapshot();
+        if (before) pushHistory(message.replace(/\.$/, ''), { ...before, remap: reverseRemap(remap) });
+      } else if (remap) options.batchRemaps?.push(remap);
+      if (remap) {
+        const prefix = ref.archivePath + '|' + ref.modelName + '|';
+        const current = selectedMeshKey.current;
+        if (current?.startsWith(prefix)) {
+          const index = remap.indexMap[Number(current.slice(prefix.length))];
+          if (index !== undefined) {
+            selectedMeshKey.current = prefix + index;
+            setMeshKey(selectedMeshKey.current);
+          }
+        }
+        setHoveredMesh(null);
+      }
       const renamed = ref.materialName !== next.name;
       const target = renamed ? { ...ref, materialName: next.name } : ref;
       const targetKey = materialRefKey(target);
       const nextDocs = { ...latest.docs, [targetKey]: next };
       const nextAnimsByKey = { ...latest.anims, [targetKey]: nextAnims };
       const nextGraphs = { ...latest.graphs };
+      for (const child of linked) {
+        const childKey = materialRefKey(child.ref);
+        nextGraphs[childKey] = child.graph;
+        nextDocs[childKey] = child.doc;
+        nextAnimsByKey[childKey] = child.animations;
+      }
       if (renamed) {
         delete nextDocs[key];
         delete nextAnimsByKey[key];
@@ -727,14 +862,14 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       setDocs(nextDocs);
       setAnims(nextAnimsByKey);
       setGraphs(nextGraphs);
-      commitArchive(ref.archivePath, result.brres, message, options.record !== false);
+      commitArchive(ref.archivePath, result.brres, message, options.record !== false, remap);
       if (result.listing) refreshListing(ref.archivePath, result.listing);
       if (options.newTextures?.length) setTextureRevision((value) => value + 1);
       setStatus(message);
       surfaceWarnings(result.warnings);
       const scene = sceneRef.current;
       try {
-        const materialLive = !renamed && !options.newTextures?.length && scene?.reloadEditorMaterial?.(ref.archivePath, ref.modelName, ref.materialName, result.brres);
+        const materialLive = !remap && !linked.length && !renamed && !options.newTextures?.length && scene?.reloadEditorMaterial?.(ref.archivePath, ref.modelName, ref.materialName, result.brres);
         const animationsLive = !result.animationsMoved || (materialLive && scene?.reloadEditorAnimations?.(ref.archivePath, result.brres));
         if (!(materialLive && animationsLive)) scene?.loadStudioArchive?.(ref.archivePath, result.brres);
       } catch (error) {
@@ -743,7 +878,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       setSceneEpoch((value) => value + 1);
       return true;
     },
-    [archiveBytes, commitArchive, pushHistory, refreshListing, surfaceWarnings, toast],
+    [archiveBytes, commitArchive, pushHistory, refreshListing, snapshot, surfaceWarnings, toast],
   );
 
   /** An edit to the material alone (the Details panel's): its animations stay as they are. */
@@ -830,6 +965,8 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       const ref = latest.selectedRef;
       if (!ref || !latest.library || ref !== selectedRef) return;
       const key = sessionGraphKey(ref);
+      const family = materialInstances(archiveBytes(ref.archivePath)).filter(link => link.model === ref.modelName);
+      if (family.some(link => link.child === ref.materialName)) return;
       if (options.newTextures?.length && latest.graphs[key] !== graph) return;
       const current = latest.docs[key];
       if (!current) return;
@@ -860,6 +997,11 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
         }
         setStatus(error ?? options.status ?? 'Edited the shader graph.');
       }
+      if (!changed && before && family.some(link => link.parent === ref.materialName) &&
+          JSON.stringify(parameterRecords(before)) !== JSON.stringify(parameterRecords(next))) {
+        updateMaterialState(current, latest.anims[key] ?? null, { graph: next, status: 'Updated instance parameters.' });
+        return;
+      }
       pushHistory('Edit the shader graph');
       if (options.edited === false) editedGraphsRef.current.delete(key);
       else if (changed) editedGraphsRef.current.add(key);
@@ -867,7 +1009,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       latestRef.current = { ...latestRef.current, graphs: nextGraphs };
       setGraphs(nextGraphs);
     },
-    [graph, pushHistory, selectedRef, timebase, updateMaterialState],
+    [archiveBytes, graph, pushHistory, selectedRef, timebase, updateMaterialState],
   );
 
   // Only ever store a graph that really compiles to the material as it is.
@@ -1018,11 +1160,11 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
   );
 
   const writeEdit = useCallback(
-    (ref: GxMaterialRef, edit: MaterialEdit, record = true) => {
+    (ref: GxMaterialRef, edit: MaterialEdit, batchRemaps?: StudioRemap[]) => {
       const state = materialState(ref);
       if (!state) return false;
       return updateMaterialState(edit.doc, edit.animations ?? state.anims, {
-        ref, graph: edit.graph, previousAnimations: state.anims, newTextures: edit.newTextures, status: edit.status, record,
+        ref, graph: edit.graph, previousAnimations: state.anims, newTextures: edit.newTextures, status: edit.status, record: !batchRemaps, batchRemaps,
       });
     },
     [materialState, updateMaterialState],
@@ -1104,16 +1246,18 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       }
       const before = snapshot();
       let applied = 0;
+      const remaps: StudioRemap[] = [];
       for (const { ref, edit } of edits) {
-        if (writeEdit(ref, edit, false)) applied++;
+        if (writeEdit(ref, edit, remaps)) applied++;
         else failed.push(ref.materialName);
       }
       if (!applied || !before) return;
       const label = `Copy the look of ${source.materialName}`;
-      pushHistory(label, before);
+      const remap = combineStudioRemaps(remaps);
+      pushHistory(label, { ...before, remap: reverseRemap(remap) });
       const bridge = trackBridgeRef.current;
       const updated = latestRef.current.doc;
-      if (bridge && updated?.origin?.archivePath === bridge.origin.archivePath) bridge.commit(updated.brresFiles[0].bytes, label);
+      if (bridge && updated?.origin?.archivePath === bridge.origin.archivePath) bridge.commit(updated.brresFiles[0].bytes, label, remap);
       setStatus(
         `Gave ${applied} material${applied === 1 ? '' : 's'} the look of ${source.materialName}.` +
           (failed.length > 0 ? ` ${failed.join(', ')} could not take it.` : ''),
@@ -1189,6 +1333,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       setPreviewNodeId(null);
       setSelectedTexture(entry.selectedTexture);
       setSelectedRef(entry.selectedRef);
+      setMeshKey(entry.meshKey);
       latestRef.current = { ...latestRef.current, doc: entry.doc, materials: entry.materials, docs: entry.docs, anims: entry.anims, graphs: entry.graphs, selectedRef: entry.selectedRef, selectedTexture: entry.selectedTexture };
 
       const scene = sceneRef.current;
@@ -1204,7 +1349,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       const bridge = trackBridgeRef.current;
       if (changed.length && bridge && entry.doc.origin?.archivePath === bridge.origin.archivePath) {
         const file = entry.doc.brresFiles[0];
-        if (file) bridge.commit(file.bytes, direction === 'undo' ? `Undid: ${label}.` : `Redid: ${label}.`);
+        if (file) bridge.commit(file.bytes, direction === 'undo' ? `Undid: ${label}.` : `Redid: ${label}.`, entry.remap);
       }
       setSceneEpoch((value) => value + 1);
       setStatus(direction === 'undo' ? `Undid: ${label}.` : `Redid: ${label}.`);
@@ -1221,7 +1366,7 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     const current = snapshot();
     if (!entry || !current) return;
     const remaining = from.slice(0, -1);
-    const appended = [...to.slice(-(HISTORY_LIMIT - 1)), { ...current, label: entry.label }];
+    const appended = [...to.slice(-(HISTORY_LIMIT - 1)), { ...current, label: entry.label, remap: reverseRemap(entry.remap) }];
     const undoStack = undoing ? remaining : appended;
     const redoStack = undoing ? appended : remaining;
     latestRef.current = { ...latest, undoStack, redoStack };
@@ -1305,7 +1450,65 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     setSceneEpoch((value) => value + 1);
   }, []);
 
+  const instanceControls = (): InstanceControls | undefined => {
+    const ref = selectedRef;
+    if (!ref || !library || !materialDoc) return;
+    const bytes = archiveBytes(ref.archivePath);
+    if (!bytes) return;
+    const links = materialInstances(bytes);
+    const family = links.filter(link => link.model === ref.modelName);
+    const link = family.find(entry => entry.child === ref.materialName);
+    if (!link) return {
+      count: family.filter(entry => entry.parent === ref.materialName).length,
+      create: graph && !activeDraft ? () => {
+        if (archiveBytes(ref.archivePath) !== bytes) return;
+        try {
+          const copy = duplicateModelMaterial(bytes, ref.modelName, ref.materialName);
+          const child = { ...ref, materialName: copy.materialName };
+          const listing = library.listArchiveMaterials(ref.archivePath, copy.bytes);
+          const source = instanceGraph(graph);
+          const message = 'Created ' + copy.materialName + ' from ' + ref.materialName;
+          rememberInstances(copy.bytes, [...links, { model: ref.modelName, parent: ref.materialName, child: copy.materialName, graph: source, overrides: {} }]);
+          sceneRef.current?.loadStudioArchive?.(ref.archivePath, copy.bytes);
+          pushHistory(message);
+          commitArchive(ref.archivePath, copy.bytes, message);
+          refreshListing(ref.archivePath, listing);
+          const nextGraphs = { ...latestRef.current.graphs, [materialRefKey(child)]: source };
+          latestRef.current = { ...latestRef.current, graphs: nextGraphs };
+          setGraphs(nextGraphs);
+          selectMaterial(child);
+          setSceneEpoch(value => value + 1);
+          setStatus(message + '. Assign it to a mesh in the viewport.');
+        } catch (error) {
+          toast.showToast({ tone: 'error', title: 'Could not create an instance', detail: String(error) });
+        }
+      } : undefined,
+    };
+    const parentRef = { ...ref, materialName: link.parent };
+    return {
+      link,
+      openParent: () => selectMaterial(parentRef),
+      change: (name, value) => {
+        try {
+          const active = materialInstances(archiveBytes(ref.archivePath)).find(item => item.model === link.model && item.child === link.child);
+          const parent = materialState(parentRef);
+          if (!active || !parent) throw new Error('The parent material is missing.');
+          const overrides = { ...active.overrides };
+          if (value) overrides[name] = value;
+          else delete overrides[name];
+          const next = resolveInstance(library, { doc: parent.doc, graph: active.graph, animations: parent.anims, textures: [], timebase }, { ...active, overrides }, bytes);
+          updateMaterialState(next.doc, next.animations, {
+            ref, instance: next.link, graph: next.graph, status: (value ? 'Overrode ' : 'Inherited ') + name + '.',
+          });
+        } catch (error) {
+          toast.showToast({ tone: 'error', title: 'Could not update instance', detail: String(error) });
+        }
+      },
+    };
+  };
+
   return {
+    instance: instanceControls(),
     doc,
     hasUnsavedChanges: doc !== null && doc.origin === null && doc !== savedDoc,
     markExported: setSavedDoc,
@@ -1321,8 +1524,15 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
     selectTexture,
     materialDoc,
     materialAnims: materialAnims ?? null,
+    srtTimebase: studioSrtTimebase(timebase?.files, selectedRef?.materialName),
     materialSummary,
     selectedMeshes,
+    selectedMesh,
+    selectMesh,
+    isolated,
+    setIsolated,
+    commitGeometry,
+    assignMaterial,
     hoveredMesh,
     setHoveredMesh,
     updateMaterial,

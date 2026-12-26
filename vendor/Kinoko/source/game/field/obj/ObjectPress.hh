@@ -14,6 +14,12 @@ public:
     void init() override;
     void calc() override;
 
+    [[nodiscard]] bool editorVisible() const override {
+        return m_hasFloor;
+    }
+
+    [[nodiscard]] f32 editorFrame() const;
+
     /// @addr{0x807787E8}
     [[nodiscard]] u32 loadFlags() const override {
         return 1;
@@ -57,6 +63,8 @@ private:
     f32 m_raisedHeight;
     f32 m_loweredHeight;
     bool m_startedLowered; ///< Used to induce crush effect even if it hit floor this frame
+    bool m_hasFloor = false;
+    f32 m_animationLength = 31.0f; // bundled press clip for courses without a local model
 
     static constexpr f32 ANM_RATE = 2.0f;
 };

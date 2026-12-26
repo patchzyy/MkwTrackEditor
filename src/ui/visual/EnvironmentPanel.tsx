@@ -348,7 +348,7 @@ export function EnvironmentPanel({
 
       {rrConditions && (
         <DetailsCategory name="Retro Rewind" help="Enable rules in the exported track. Turning them off keeps the rules in the KMP.">
-          <p className="detailsNote">Test these rules in Retro Rewind. Play uses standard course rules.</p>
+          <p className="detailsNote">Use the lap preview to inspect object and route changes. Play follows your kart’s progress.</p>
           <ToggleRow label="Conditional objects" help="Adds enable.cobj so Retro Rewind checks when objects appear." checked={rrConditions.enabled('enable.cobj')} onChange={(on) => rrConditions.setEnabled('enable.cobj', on)} />
           <ToggleRow label="Route conditions" help="Adds enable.rgrp so Retro Rewind checks which laps use each driver and item route." checked={rrConditions.enabled('enable.rgrp')} onChange={(on) => rrConditions.setEnabled('enable.rgrp', on)} />
         </DetailsCategory>

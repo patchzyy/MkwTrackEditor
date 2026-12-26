@@ -23,6 +23,9 @@ void ObjectWoodboxWSub::calcPosition() {
 
     if (status == RailInterpolator::Status::ChangingDirection) {
         m_state = 0;
+        if (getUnit()) {
+            disableCollision();
+        }
     }
 
     setPos(m_railInterpolator->curPos());

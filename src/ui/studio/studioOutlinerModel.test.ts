@@ -200,6 +200,8 @@ describe('studio animations tab', () => {
     expect(animationKindLabel('chr0')).toBe('Skeletal');
     expect(animationKindLabel('srt0')).toBe('Texture motion');
     expect(animationKindLabel('vis0')).toBe('Visibility');
+    expect(animationKindLabel('shp0')).toBe('Shape morph');
+    expect(animationKindLabel('scn0')).toBe('Scene lighting');
   });
 
   it('reports what is playing and how long the timeline is', () => {

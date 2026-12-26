@@ -312,13 +312,13 @@ export class EditorOverlayRenderer {
      * A game-space line drawn `width` CSS pixels wide. `arrow` adds a small chevron at the middle of the
      * on-screen part, pointing from a to b. `dash` (CSS px) draws it dashed.
      */
-    public line(a: { x: number; y: number; z: number }, bp: { x: number; y: number; z: number }, color: OverlayRgba, width: number, options: { arrow?: boolean; onTop?: boolean; dash?: number } = {}): void {
+    public line(a: { x: number; y: number; z: number }, bp: { x: number; y: number; z: number }, color: OverlayRgba, width: number, options: { arrow?: boolean | 'curve'; onTop?: boolean; dash?: number } = {}): void {
         const s = this.frame?.worldScale ?? 1;
         this.lineScene(a.x * s, a.y * s, a.z * s, bp.x * s, bp.y * s, bp.z * s, color, width, options);
     }
 
     /** `line` for points already in scene units. */
-    public lineScene(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, color: OverlayRgba, width: number, options: { arrow?: boolean; onTop?: boolean; dash?: number } = {}): void {
+    public lineScene(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, color: OverlayRgba, width: number, options: { arrow?: boolean | 'curve'; onTop?: boolean; dash?: number } = {}): void {
         const frame = this.frame;
         if (frame === null)
             return;
@@ -362,7 +362,7 @@ export class EditorOverlayRenderer {
         } else {
             this.segment(b, ax, ay, az, bx, by, bz, w, color);
         }
-        if (options.arrow && len > this.px(34)) {
+        if (options.arrow && len > this.px(options.arrow === 'curve' ? 3 : 34)) {
             const mx = (ax + bx) * 0.5, my = (ay + by) * 0.5, mz = (az + bz) * 0.5;
             const angle = Math.atan2(by - ay, bx - ax);
             const size = this.px(Math.min(5.5, 2.5 + width * 1.6));

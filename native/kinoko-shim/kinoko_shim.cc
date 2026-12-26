@@ -15,6 +15,7 @@
 #include <game/item/ItemDirector.hh>
 #include <game/field/CollisionDirector.hh>
 #include <game/field/ObjectDirector.hh>
+#include <game/field/obj/EditorObjectPose.hh>
 #include <game/field/obj/ObjectCarTGE.hh>
 #include <game/field/obj/ObjectKinoko.hh>
 #include <game/field/obj/ObjectKuribo.hh>
@@ -29,6 +30,8 @@
 #include <game/render/KartCamera.hh>
 #include <game/render/KartModel.hh>
 #include <game/system/CourseMap.hh>
+#include <game/system/EditorStart.hh>
+#include <game/system/RetroRewind.hh>
 #include <game/system/KPadDirector.hh>
 #include <game/system/RaceConfig.hh>
 #include <game/system/RaceManager.hh>
@@ -107,7 +110,8 @@ void RefillItems() {
 
     if (auto *item = PlayerKartItem()) {
         auto &inventory = item->inventory();
-        if (inventory.id() == Item::ItemId::NONE || inventory.currentCount() < 3) {
+        if (inventory.id() == Item::ItemId::NONE ||
+                (inventory.id() == Item::ItemId::TRIPLE_MUSHROOM && inventory.currentCount() < 3)) {
             inventory.setItem(Item::ItemId::TRIPLE_MUSHROOM);
         }
     }
@@ -186,7 +190,8 @@ void TearDown() {
 
 } // namespace
 
-extern "C" int kinoko_load_course(int character, int vehicle, int driftIsAuto) {
+extern "C" int kinoko_load_course(int character, int vehicle, int driftIsAuto, int retroRewind,
+        int customStart, float x, float y, float z, float yaw) {
     if (s_loaded) {
         TearDown();
     }
@@ -206,6 +211,10 @@ extern "C" int kinoko_load_course(int character, int vehicle, int driftIsAuto) {
     s_character = static_cast<Character>(character);
     s_vehicle = static_cast<Vehicle>(vehicle);
     s_driftIsAuto = driftIsAuto != 0;
+    System::RetroRewind::SetEnabled(retroRewind != 0);
+    System::EditorStart::enabled = customStart != 0;
+    System::EditorStart::position = EGG::Vector3f(x, y, z);
+    System::EditorStart::yaw = yaw;
 
     // Both archives are decompressed into the engine heap and then parsed out of it, so budget a
     // multiple of the compressed sizes on top of the fixed base.
@@ -274,6 +283,15 @@ extern "C" void kinoko_step(void) {
     ++s_frame;
 }
 
+extern "C" void kinoko_collect_item_box(int setting) {
+    if (!s_loaded) {
+        return;
+    }
+    if (auto *item = PlayerKartItem()) {
+        item->collectBox(setting);
+    }
+}
+
 extern "C" void kinoko_set_infinite_items(int enabled) {
     s_infiniteItems = enabled != 0;
     if (s_loaded) {
@@ -327,8 +345,26 @@ extern "C" void kinoko_read_kart_state(float *out) {
 
     if (const auto *item = PlayerKartItem()) {
         const auto &inventory = item->inventory();
-        out[33] = inventory.id() == Item::ItemId::NONE ? 0.0f : static_cast<float>(inventory.currentCount());
+        if (inventory.id() == Item::ItemId::TRIPLE_MUSHROOM || inventory.id() == Item::ItemId::MUSHROOM) {
+            out[33] = static_cast<float>(inventory.currentCount());
+        }
+        out[37] = static_cast<float>(inventory.id());
+        out[38] = static_cast<float>(inventory.currentCount());
+        out[39] = static_cast<float>(item->activeItem());
+        out[40] = static_cast<float>(item->activeFrames());
+        size_t count = 0;
+        for (const auto &hazard : item->hazards()) {
+            if (hazard.id == Item::ItemId::NONE || count >= 16) continue;
+            float *slot = &out[42 + count++ * 9];
+            slot[0] = static_cast<float>(hazard.id);
+            WriteVec(slot + 1, hazard.position);
+            WriteVec(slot + 4, hazard.velocity);
+            slot[7] = static_cast<float>(hazard.life);
+            slot[8] = hazard.exploding ? 1.0f : 0.0f;
+        }
+        out[41] = static_cast<float>(count);
     }
+    WriteVec(&out[34], System::RetroRewind::Up());
 
     // Mini-turbo charge for the HUD. Stand-still MT: hold accelerate + brake for 75 frames, then
     // release brake. Drift MT: 270 charge frames to blue, then (karts only) 300 more to orange.
@@ -392,7 +428,7 @@ extern "C" void kinoko_read_race_state(int32_t *outInts, float *outFloats) {
 
     outFloats[0] = TimerToMs(raceMgr->timerManager().currentTimer());
     outFloats[1] = player.lapCompletion();
-    outFloats[5] = player.raceCompletion();
+    outFloats[11] = player.raceCompletion();
 
     const auto &lapTimers = player.lapTimers();
     int32_t splitCount = 0;
@@ -434,15 +470,27 @@ extern "C" uint32_t kinoko_probe_floor(float x, float y, float z, float radius, 
     return flags;
 }
 
+extern "C" int kinoko_object_active(uint32_t index) {
+    const auto *map = System::CourseMap::Instance();
+    const auto *obj = s_loaded && map && index < map->getGeoObjCount() ? map->getGeoObj(index) : nullptr;
+    return obj && (obj->presenceFlag() & 1) && obj->conditionActive();
+}
+
 extern "C" int kinoko_read_object_pose(uint32_t index, uint32_t id, float *out) {
     using namespace Kinoko::Field;
     auto *director = ObjectDirector::Instance();
     if (!s_loaded || !director || !out) {
         return 0;
     }
-    const auto *obj = director->courseObject(index);
+    const auto *obj = director->courseObject(index & 0xffff);
     if (!obj || static_cast<u32>(obj->id()) != id) {
         return 0;
+    }
+    if (index >> 16) {
+        obj = EditorObjectPart(*obj, (index >> 16) - 1);
+        if (!obj) {
+            return 0;
+        }
     }
     out[15] = out[16] = 0.0f;
     switch (obj->id()) {
@@ -475,10 +523,13 @@ extern "C" int kinoko_read_object_pose(uint32_t index, uint32_t id, float *out) 
         out[15] = static_cast<float>(static_cast<const ObjectPylon *>(obj)->animationState());
         break;
     default:
-        return 0;
+        if (!ReadEditorObjectPose(*obj, out[15], out[16])) {
+            return 0;
+        }
+        break;
     }
     WriteVec(out, obj->pos());
-    const auto &mat = obj->transform();
+    const auto mat = obj->editorTransform();
     for (size_t c = 0; c < 3; ++c) {
         for (size_t r = 0; r < 3; ++r) {
             out[3 + c * 3 + r] = mat[r, c];
@@ -504,6 +555,7 @@ extern "C" int kinoko_read_camera_state(float *out) {
     WriteVec(&out[0], state.pos());
     WriteVec(&out[3], state.targetPos());
     out[6] = camera->fov();
+    WriteVec(&out[7], System::RetroRewind::CameraUp());
 
     return 1;
 }

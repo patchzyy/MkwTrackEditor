@@ -40,7 +40,7 @@ export interface StudioViewportProps {
   gridVisible: boolean;
   onSceneChange: (scene: StudioRendererScene | null) => void;
   onReady: (api: StudioViewportApi | null) => void;
-  onPickMesh: (pick: StudioMeshPick | null) => void;
+  onPickMesh: (pick: StudioMeshPick | null, selectMaterial: boolean) => void;
   onHoverMesh: (pick: StudioMeshPick | null) => void;
   overlay?: ReactNode;
 }
@@ -409,7 +409,7 @@ export function StudioViewport({
     const point = normalizedFromEvent(event.clientX, event.clientY);
     const scene = sceneRef.current;
     if (!point || !scene) return;
-    onPickMeshRef.current(scene.pickEditorMesh(point.x, point.y) as StudioMeshPick | null);
+    onPickMeshRef.current(scene.pickEditorMesh(point.x, point.y) as StudioMeshPick | null, event.ctrlKey || event.metaKey);
   }
 
   function handleWheel(event: React.WheelEvent<HTMLCanvasElement>) {

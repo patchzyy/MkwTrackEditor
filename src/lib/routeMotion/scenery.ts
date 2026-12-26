@@ -255,6 +255,10 @@ export class SunController implements RoutedPose {
   private wait = -1;
   private timer = 0;
 
+  get launchIndex(): number {
+    return this.wait >= 0 && this.timer === 31 ? this.rail.currPointIdx : -1;
+  }
+
   constructor(rail: Rail, private readonly settings: readonly number[], public pos: V3, public basis: Basis) {
     this.rail = createRailInterpolator(rail, s16(settings[0]));
     this.rail.init(0, 0);

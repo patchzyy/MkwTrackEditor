@@ -2,7 +2,10 @@
 
 #include <egg/math/Math.hh>
 
+#include "game/system/RetroRewind.hh"
+
 namespace Kinoko::Kart {
+namespace RR = System::RetroRewind;
 
 /// @addr{0x805B4AF8}
 KartDynamics::KartDynamics() {
@@ -92,14 +95,18 @@ void KartDynamics::calc(f32 dt, f32 maxSpeed, bool air) {
     constexpr f32 TERMINAL_Y_VEL = 120.0f;
 
     if (!m_noGravity) {
-        m_totalForce.y += m_gravity;
+        if (RR::Custom()) {
+            m_totalForce += RR::Up() * (m_gravity * RR::Strength());
+        } else {
+            m_totalForce.y += m_gravity;
+        }
     }
 
     m_acceleration = m_totalForce;
     m_extVel += m_acceleration * dt;
 
     if (m_killExtVelY) {
-        m_extVel.y = std::min(0.0f, m_extVel.y);
+        RR::SetHeight(m_extVel, std::min(0.0f, RR::Height(m_extVel)));
     }
 
     m_extVel *= 0.998f;
@@ -107,7 +114,7 @@ void KartDynamics::calc(f32 dt, f32 maxSpeed, bool air) {
 
     EGG::Vector3f playerBack = m_mainRot.rotateVector(EGG::Vector3f::ez);
     EGG::Vector3f playerBackHoriz = playerBack;
-    playerBackHoriz.y = 0.0f;
+    RR::SetHeight(playerBackHoriz, 0.0f);
 
     if (playerBackHoriz.squaredLength() > std::numeric_limits<f32>::epsilon()) {
         playerBackHoriz.normalise();
@@ -125,7 +132,7 @@ void KartDynamics::calc(f32 dt, f32 maxSpeed, bool air) {
     }
 
     if (air) {
-        m_intVel.y = std::min(TERMINAL_Y_VEL, m_intVel.y);
+        RR::SetHeight(m_intVel, std::min(TERMINAL_Y_VEL, RR::Height(m_intVel)));
     }
 
     m_velocity = m_extVel * dt + m_intVel + m_movingObjVel + m_movingRoadVel;
@@ -202,7 +209,11 @@ void KartDynamics::reset() {
 /// @param ignoreX If true, no x-axis torque is applied (e.g. when in a wheelie)
 void KartDynamics::applySuspensionWrench(const EGG::Vector3f &p, const EGG::Vector3f &Flinear,
         const EGG::Vector3f &Frot, bool ignoreX) {
-    m_totalForce.y += Flinear.y;
+    if (RR::Custom()) {
+        m_totalForce += Flinear.proj(RR::Up());
+    } else {
+        m_totalForce.y += Flinear.y;
+    }
     EGG::Vector3f fBody = m_fullRot.rotateVectorInv(Frot);
     EGG::Vector3f rBody = m_fullRot.rotateVectorInv(p - m_pos);
     EGG::Vector3f torque = rBody.cross(fBody);

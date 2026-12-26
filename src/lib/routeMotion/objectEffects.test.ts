@@ -43,7 +43,10 @@ describe('course effects', () => {
     expect(objectEffect('cruiserR', 0)?.path).toBe('./effect/cruiser/rk_cruiser');
     expect(objectEffect('truckChimSmk', 92, 2)?.root).toBe('rk_truckChimSmkW_A');
     expect(objectEffect('truckChimSmk', 0, 0)).toBeNull();
-    expect(objectEffect('itembox', 0)).toBeNull();
+    expect(objectEffect('itembox', 0)).toMatchObject({ root: 'rk_itemBox', path: './Effect/RKRace' });
+    expect(objectEffect('Hwanwan', 0, 3)).toEqual(objectEffect('itembox', 0));
+    expect(objectEffect('Hwanwan', 0, 0)).toBeNull();
+    expect(objectEffect('w_woodbox', 0)?.path).toBe('./effect/woodbox/rk_woodbox');
   });
 
   it('uses the flame jet delay, ascent, hold, descent and additional cycle frames', () => {
@@ -64,6 +67,21 @@ describe('course effects', () => {
     expect(effectEnabled('Hanabi', 750, [750], true)).toBe(false);
     const smoke = (frame: number) => effectEnabled('volsmk', frame, [0, 3, 2], true);
     expect([179, 180, 299, 300, 309, 310].map(smoke)).toEqual([false, true, true, true, true, false]);
+  });
+
+  it('reads the palette following CI8 texture bytes and rejects truncated colors', () => {
+    const v = project(0x52454654, 100);
+    v.setUint16(68, 8);
+    v.setUint16(70, 8);
+    v.setUint32(72, 64);
+    v.setUint8(76, 9);
+    v.setUint8(77, 2);
+    v.setUint16(78, 2);
+    v.setUint32(80, 4);
+    v.setUint32(160, 0xabcd1234);
+    expect(readEffectTextures(v).get('fog')?.palette).toEqual(new Uint8Array([0xab, 0xcd, 0x12, 0x34]));
+    v.setUint16(78, 3);
+    expect(readEffectTextures(v).has('fog')).toBe(false);
   });
 
   it.each([7, 9])('keeps v%i archive-relative texture data inside its view', (version) => {
@@ -112,6 +130,9 @@ describe.skipIf(!existsSync(retail + 'koopa_course/effect/taimatsu/rk_taimatsu.b
     const torch = readEffectProject(read(path + '.breff')).get('rk_taimatsu')!;
     const textures = readEffectTextures(read(path + '.breft'));
     expect(torch.life).toBe(25);
+    expect(torch.draw.stages[0].color).toEqual([2, 4, 8, 15]);
+    expect(torch.draw.sources[1]).toEqual({ rgb: 2, alpha: 1 });
+    expect(torch.draw.blend).toEqual([1, 4, 1, 0]);
     expect(torch.textureKeys.map(key => key.name)).toEqual(Array.from({ length: 9 }, (_, i) => 'mr_Fireanim' + String(4 + i).padStart(2, '0')));
     for (const key of torch.textureKeys) expect(textures.get(key.name)?.data.length).toBe(1024);
     // The 25th alpha key is 0x0a. The zeros after it are alignment padding.

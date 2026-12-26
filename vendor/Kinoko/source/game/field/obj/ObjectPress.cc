@@ -5,6 +5,8 @@
 
 #include "game/kart/KartObject.hh"
 
+#include <algorithm>
+
 namespace Kinoko::Field {
 
 /// @addr{0x80777564}
@@ -32,14 +34,23 @@ void ObjectPress::init() {
     CollisionInfo info;
     auto *colDir = CollisionDirector::Instance();
 
-    // The game performs floor collision checks here to make sure that if a stomper is positioned
-    // above a sloped floor, it does not partially clip through the floor when it stomps down.
-    // If there is no floor below the stomper, then we get stuck in an infinite loop here.
-    while (!hasCol) {
+    // keep the game's slope correction but stop on gaps in unfinished courses
+    constexpr u32 MAX_PROBES = 2048;
+    const auto origin = pos();
+    for (u32 probe = 0; probe < MAX_PROBES && !hasCol; ++probe) {
         subPos(EGG::Vector3f(0.0f, FLOOR_CHECK_SPEED, 0.0f));
 
         hasCol = colDir->checkSphereFull(HEIGHT, pos() + HITBOX_OFFSET, EGG::Vector3f::inf,
                 KCL_TYPE_FLOOR, &info, nullptr, 0);
+    }
+
+    m_hasFloor = hasCol;
+    if (!hasCol) {
+        setPos(origin);
+        if (getUnit()) {
+            disableCollision();
+        }
+        return;
     }
 
     EGG::Vector3f loweredPos = pos() + info.tangentOff;
@@ -50,6 +61,9 @@ void ObjectPress::init() {
 
 /// @addr{0x8077788C}
 void ObjectPress::calc() {
+    if (!m_hasFloor) {
+        return;
+    }
     m_startedLowered = false;
 
     switch (m_state) {
@@ -165,12 +179,11 @@ void ObjectPress::calcLowered() {
     if (m_startingRise) {
         m_state = State::Raising;
     } else {
-        auto *anmMgr = m_drawMdl->anmMgr();
-        f32 frameCount = anmMgr->activeAnim(Render::AnmType::Chr)->frameCount();
-        anmMgr->playAnim(frameCount, -ANM_RATE, 0);
-
+        if (m_drawMdl) {
+            m_drawMdl->anmMgr()->playAnim(m_animationLength, -ANM_RATE, 0);
+        }
         m_startingRise = true;
-        m_anmDuration = frameCount / ANM_RATE;
+        m_anmDuration = std::max<u32>(1, static_cast<u32>(m_animationLength / ANM_RATE));
     }
 }
 
@@ -198,19 +211,34 @@ void ObjectPress::checkCollisionLowering() {
 
     if (!CollisionDirector::Instance()->checkSphereFull(RADIUS, pos() + HITBOX_OFFSET,
                 EGG::Vector3f::inf, KCL_TYPE_FLOOR, &info, nullptr, 0)) {
-        return;
+        if (pos().y > m_loweredHeight) {
+            return;
+        }
+        setPos(EGG::Vector3f(pos().x, m_loweredHeight, pos().z));
+    } else {
+        addPos(info.tangentOff);
     }
 
     m_loweringVelocity = 0.0f;
-    addPos(info.tangentOff);
-
-    auto *anmMgr = m_drawMdl->anmMgr();
-    anmMgr->playAnim(0.0f, ANM_RATE, 0);
+    if (m_drawMdl) {
+        auto *anmMgr = m_drawMdl->anmMgr();
+        anmMgr->playAnim(0.0f, ANM_RATE, 0);
+        m_animationLength = anmMgr->activeAnim(Render::AnmType::Chr)->frameCount();
+    }
 
     m_state = State::Lowered;
     m_startingRise = false;
-    m_anmDuration = anmMgr->activeAnim(Render::AnmType::Chr)->frameCount() / ANM_RATE;
+    m_anmDuration = std::max<u32>(1, static_cast<u32>(m_animationLength / ANM_RATE));
     m_startedLowered = true;
+}
+
+f32 ObjectPress::editorFrame() const {
+    if (m_state != State::Lowered) {
+        return 0.0f;
+    }
+    const u32 duration = std::max<u32>(1, static_cast<u32>(m_animationLength / ANM_RATE));
+    const f32 elapsed = (duration - m_anmDuration) * ANM_RATE;
+    return m_startingRise ? m_animationLength - elapsed : elapsed;
 }
 
 /// @addr{0x8076E7AC}
