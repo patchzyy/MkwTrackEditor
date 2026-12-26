@@ -44,6 +44,8 @@ import { GfxrAttachmentSlot } from '../gfx/render/GfxRenderGraph.js';
 import { colorNewFromRGBA, type Color } from '../Color.js';
 import { DebugDrawFlags } from '../gfx/helpers/DebugDraw.js';
 import {
+    buildPosedOutline,
+    collectOutlineEdges,
     createEmptyBounds,
     expandBounds,
     isBoundsEmpty,
@@ -211,6 +213,7 @@ interface StudioDrawCache {
     nodeName: string;
     materialName: string;
     positions: Float32Array;
+    vertexMatrix: Int32Array | null;
     indices: Uint16Array;
     bounds: MeshBounds;
     triangleCount: number;
@@ -254,6 +257,7 @@ export class StudioScene implements Viewer.SceneGfx {
 
     private drawCaches: StudioDrawCache[] | null = null;
     private drawCachesByKey = new Map<string, StudioDrawCache>();
+    private outlines = new WeakMap<ArrayBufferLike, ReturnType<typeof buildPosedOutline>>();
     private drawCacheTimeFrames = Number.NaN;
     private highlights: Array<{ ref: StudioMeshRef; selected: boolean }> = [];
     private hiddenMeshes = new Set<string>();
@@ -949,6 +953,7 @@ export class StudioScene implements Viewer.SceneGfx {
                         nodeName: node?.name ?? `node${op.nodeId}`,
                         materialName: mdl0.materials[op.matId]?.name ?? '',
                         positions: geometry.positions,
+                        vertexMatrix: geometry.vertexMatrix,
                         indices: geometry.indices,
                         bounds: geometry.bounds,
                         triangleCount: Math.floor(geometry.indices.length / 3),
@@ -1215,28 +1220,34 @@ export class StudioScene implements Viewer.SceneGfx {
         }
     }
 
-    /** Mark the corners so the material stays visible through the selection. */
     private drawHighlights(): void {
         if (this.highlights.length === 0)
             return;
-        const debugDraw = this.renderHelper.debugDraw;
         this.ensureDrawCaches();
+        const [x, y, z] = this.cameraWorldPosition;
+        const eye = { x, y, z };
+        let remaining = 12000;
         for (const highlight of this.highlights) {
+            if (remaining <= 0) break;
             const cache = this.drawCachesByKey.get(meshKey(highlight.ref.archivePath, highlight.ref.modelName, highlight.ref.drawOpIndex));
-            if (cache === undefined || isBoundsEmpty(cache.bounds))
+            if (!cache?.instance.visible || this.hiddenMeshes.has(cache.key) || isBoundsEmpty(cache.bounds))
                 continue;
-            const { min, max } = cache.bounds;
-            const color = highlight.selected ? meshSelectedColor : meshHoverColor;
-            for (let corner = 0; corner < 8; corner++) {
-                vec3.set(scratchVec3a, corner & 1 ? max.x : min.x, corner & 2 ? max.y : min.y, corner & 4 ? max.z : min.z);
-                for (let axis = 0; axis < 3; axis++) {
-                    const span = axis === 0 ? max.x - min.x : axis === 1 ? max.y - min.y : max.z - min.z;
-                    if (span <= 0) continue;
-                    vec3.copy(scratchVec3b, scratchVec3a);
-                    scratchVec3b[axis] += (corner & (1 << axis) ? -0.085 : 0.085) * span;
-                    debugDraw.drawLine(scratchVec3a, scratchVec3b, color, undefined, gridLineOptions);
-                }
+            const { positions, indices } = cache;
+            let pose = this.outlines.get(indices.buffer);
+            if (!pose) {
+                pose = buildPosedOutline(positions, indices, cache.vertexMatrix);
+                this.outlines.set(indices.buffer, pose);
             }
+            const mesh = pose(positions);
+            const p = mesh.positions;
+            const color = highlight.selected ? meshSelectedColor : meshHoverColor;
+            collectOutlineEdges(mesh, eye, false, (i, j) => {
+                if (remaining <= 0) return;
+                remaining--;
+                vec3.set(scratchVec3a, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+                vec3.set(scratchVec3b, p[j * 3], p[j * 3 + 1], p[j * 3 + 2]);
+                this.renderHelper.debugDraw.drawLine(scratchVec3a, scratchVec3b, color, undefined, gridLineOptions);
+            });
         }
     }
 
@@ -1318,7 +1329,7 @@ function defaultEnabledAnimations(rres: BRRES.RRES): Array<{ kind: StudioAnimati
  * each `LoadedVertexDraw` carries the table that turns that slot into a joint index — the same
  * lookup the vertex shader does through `u_PosMtx`.
  */
-function readShapeWorldGeometry(shape: BRRES.MDL0_ShapeEntry, jointToWorld: mat4[]): { positions: Float32Array; indices: Uint16Array; bounds: MeshBounds } | null {
+function readShapeWorldGeometry(shape: BRRES.MDL0_ShapeEntry, jointToWorld: mat4[]): Pick<StudioDrawCache, 'positions' | 'vertexMatrix' | 'indices' | 'bounds'> | null {
     const loaded = shape.loadedVertexData;
     const layout = shape.loadedVertexLayout;
     const stride = layout.vertexBufferStrides[0];
@@ -1381,5 +1392,5 @@ function readShapeWorldGeometry(shape: BRRES.MDL0_ShapeEntry, jointToWorld: mat4
 
     if (indices.length < 3 || isBoundsEmpty(bounds))
         return null;
-    return { positions, indices, bounds };
+    return { positions, vertexMatrix, indices, bounds };
 }

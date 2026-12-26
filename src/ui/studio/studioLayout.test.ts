@@ -22,4 +22,11 @@ describe('studio layout', () => {
     expect(clampStudioSize('left', 300.4)).toBe(300);
     expect(clampStudioSize('graph', Number.NaN)).toBe(STUDIO_LAYOUT_LIMITS.graph.initial);
   });
+
+  it('restores a supported camera speed and keeps older layouts usable', () => {
+    expect(parseStudioLayout({ cameraSpeed: 0.1 }).cameraSpeed).toBe(0.1);
+    for (const cameraSpeed of [undefined, 0, -1, 100, '2', NaN]) {
+      expect(parseStudioLayout({ cameraSpeed }).cameraSpeed).toBe(1);
+    }
+  });
 });

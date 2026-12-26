@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import type { CompiledShader, GxArchiveMaterials, GxMaterialAnimDoc, GxMaterialDoc, GxMaterialRef } from '../../lib/gxMaterial';
 import type { CommonResourceArchive } from '../../lib/objflow';
 import type { SurfacePick } from '../../lib/surfacePick';
-import { ensureTrackLocalArchive, findTrackArchiveEntry, remapDrawOpIndices, replaceArchiveFile, resolveArchiveBytes, type TrackDocument } from '../../lib/track';
+import { drawOpRemapper, ensureTrackLocalArchive, findTrackArchiveEntry, remapDrawOpIndices, replaceArchiveFile, resolveArchiveBytes, type TrackDocument } from '../../lib/track';
 import { useToast } from '../components';
 import { animDocEquals, writeMaterialState } from '../material/materialCommit';
 import { instancesReady, materialInstances, resolveInstance, restoreInstances, writeInstances, type InstanceControls, type InstanceLink } from '../material/instances';
@@ -165,6 +165,7 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
     let passChanged = false;
     const active = ctxRef.current.pick;
     let activeIndex = active?.drawOpIndex;
+    let meshes = selectionApi.stateRef.current.meshes;
     const swaps: Array<{ ref: GxMaterialRef; bytes: Uint8Array; animationsChanged: boolean; textures: ImportedTexture[] }> = [];
     const copied: string[] = [];
     let workingDocs = docsRef.current;
@@ -187,6 +188,7 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
         if (family.indexMap) {
           passChanged = true;
           nextTrack = remapDrawOpIndices(nextTrack, local.path, entry.ref.modelName, family.indexMap);
+          meshes = meshes.map(drawOpRemapper(local.path, entry.ref.modelName, family.indexMap));
           if (active && activeIndex !== undefined && active.modelName === entry.ref.modelName && archiveKey(active.archivePath) === archiveKey(entry.ref.archivePath)) {
             activeIndex = family.indexMap[activeIndex] ?? activeIndex;
           }
@@ -227,14 +229,14 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
       docsByTrackRef.current.set(nextTrack, workingDocs);
       animsByTrackRef.current.set(base, baselineAnims);
       animsByTrackRef.current.set(nextTrack, workingAnims);
-      if (passChanged || swaps.some((swap) => swap.textures.length > 0)) historyApi.applyArchiveChange(nextTrack, requestRefresh);
+      if (passChanged || swaps.some((swap) => swap.textures.length > 0)) historyApi.applyArchiveChange(nextTrack, requestRefresh, meshes);
       else historyApi.applyEditorChange(nextTrack, selectionApi.selectedIdRef.current, true, selectionApi.selectedIdsRef.current);
     }
 
     if (passChanged) {
       if (activeIndex !== undefined && activeIndex !== active?.drawOpIndex) ctxRef.current.onMoveDrawOp?.(activeIndex);
       requestRefresh();
-      return;
+      return activeIndex;
     }
     let swapFailed = false;
     for (const swap of swaps) {
@@ -531,6 +533,13 @@ export function useMaterialEditing(ctx: MaterialEditingContext) {
     /** True while an edit waits for the pause before it is written. */
     pending: idle.pending,
     flush: flushPending,
+    // a blend change can move the selected draw call before react renders again
+    flushSurface: () => {
+      if (!pick || dirtyRef.current.size === 0) return pick;
+      cancelPending();
+      const drawOpIndex = commitPending();
+      return drawOpIndex === undefined ? pick : { ...pick, drawOpIndex };
+    },
     /** The props `MaterialInspector` takes for the material overview (no shader graph here). */
     inspectorProps: selectedRef && (!bytes || bytes === loadedLinks || instancesReady(bytes))
       ? {

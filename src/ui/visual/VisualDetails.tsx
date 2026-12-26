@@ -161,7 +161,6 @@ export function VisualDetails({
             </Button>
           </PropertyRow>
         )}
-        {materialQuickEdit}
         {!readOnlyReason && (
           <PropertyRow label="" wide>
             <div className="propActions">
@@ -178,6 +177,7 @@ export function VisualDetails({
             </div>
           </PropertyRow>
         )}
+        {materialQuickEdit}
       </DetailsCategory>
 
       {!embedded && <AdvancedCategory>

@@ -1,5 +1,6 @@
 import { Eye, Focus, RotateCw, Sun } from 'lucide-react';
-import { IconButton } from '../components';
+import { IconButton, Select } from '../components';
+import { STUDIO_CAMERA_SPEEDS } from './studioLayout';
 import { StudioMenuButton } from './StudioMenuButton';
 import type { StudioRenderSettings, StudioViewMode } from './useStudioSession';
 
@@ -10,14 +11,17 @@ const VIEW_MODES: Array<{ value: StudioViewMode; label: string }> = [
   { value: 'wireframe', label: 'Wireframe' },
 ];
 
-/** The viewport's overlay toolbar: one Lit menu, one Show menu, Frame and Turntable. */
 export function StudioViewportChrome({
+  cameraSpeed,
+  onCameraSpeed,
   settings,
   onChange,
   wireframeSupported,
   onFrame,
   frameTooltip,
 }: {
+  cameraSpeed: number;
+  onCameraSpeed: (speed: number) => void;
   settings: StudioRenderSettings;
   onChange: (next: StudioRenderSettings) => void;
   wireframeSupported: boolean;
@@ -58,12 +62,18 @@ export function StudioViewportChrome({
             id: 'show',
             items: [
               { id: 'grid', label: 'Grid', checked: settings.grid, onSelect: () => onChange({ ...settings, grid: !settings.grid }) },
-              { id: 'bounds', label: 'Selection box', checked: settings.bounds, onSelect: () => onChange({ ...settings, bounds: !settings.bounds }) },
+              { id: 'bounds', label: 'Selection outline', checked: settings.bounds, onSelect: () => onChange({ ...settings, bounds: !settings.bounds }) },
             ],
           },
         ]}
       />
       <span className="studioViewToolbarDivider" aria-hidden="true" />
+      <label className="studioCameraSpeed">
+        Speed
+        <Select label="Camera speed" size="sm" value={cameraSpeed} onChange={(value) => onCameraSpeed(Number(value))}>
+          {STUDIO_CAMERA_SPEEDS.map(speed => <option key={speed} value={speed}>{speed}×</option>)}
+        </Select>
+      </label>
       <IconButton tooltip={frameTooltip} tooltipSide="bottom" shortcut="F" size="sm" variant="ghost" icon={<Focus size={13} />} onClick={onFrame} />
       <IconButton
         tooltip="Turntable"

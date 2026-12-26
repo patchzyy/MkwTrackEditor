@@ -10,11 +10,8 @@ export interface StudioLaunchRequest {
    * a material changed in the studio lands in the same undo history as one changed in-place.
    */
   trackArchivePath?: string;
-  /**
-   * With `trackArchivePath`: the material to select ("Edit material" on a track surface). The
-   * workspace is then titled Material Editor. Pass it to `ModelStudio` as `initialMaterial`.
-   */
-  material?: { modelName?: string; materialName: string };
+  // a surface can also point to the exact draw call using this material
+  material?: { modelName?: string; materialName: string; drawOpIndex?: number };
   /** Or bytes the caller already has — a picked file, a library asset. */
   file?: { fileName: string; bytes: Uint8Array };
 }

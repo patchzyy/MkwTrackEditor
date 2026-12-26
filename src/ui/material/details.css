@@ -585,6 +585,27 @@ button.detailsCoordLine:hover {
   font-size: var(--font-size-xs);
 }
 
+.surfaceMaterialEditor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.surfaceMaterialActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--font-size-sm);
+}
+
+.surfaceMaterialBody {
+  overflow: auto;
+}
+
 .materialBackBar {
   display: flex;
   align-items: center;

@@ -427,7 +427,7 @@ export function ContentBrowser(props: ContentBrowserProps) {
         });
         break;
       case 'material': {
-        const items = [activateItem('Edit material')];
+        const items = [activateItem('Open in Model Studio')];
         const duplicate = actions?.duplicateMaterial;
         if (duplicate) items.push({
           id: 'duplicate-material',

@@ -9,7 +9,10 @@ export interface StudioLayout {
   leftCollapsed: boolean;
   detailsCollapsed: boolean;
   leftTab: StudioLeftTab;
+  cameraSpeed: number;
 }
+
+export const STUDIO_CAMERA_SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4];
 
 export const STUDIO_LAYOUT_LIMITS = {
   left: { min: 200, max: 480, initial: 272 },
@@ -26,6 +29,7 @@ export const defaultStudioLayout: StudioLayout = {
   leftCollapsed: false,
   detailsCollapsed: false,
   leftTab: 'materials',
+  cameraSpeed: 1,
 };
 
 export function clampStudioSize(which: keyof typeof STUDIO_LAYOUT_LIMITS, value: number): number {
@@ -48,6 +52,8 @@ export function parseStudioLayout(raw: unknown): StudioLayout {
     leftCollapsed: value.leftCollapsed === true,
     detailsCollapsed: value.detailsCollapsed === true,
     leftTab: tab,
+    cameraSpeed: typeof value.cameraSpeed === 'number' && STUDIO_CAMERA_SPEEDS.includes(value.cameraSpeed)
+      ? value.cameraSpeed : defaultStudioLayout.cameraSpeed,
   };
 }
 

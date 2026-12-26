@@ -478,18 +478,23 @@ export interface DrawShapeChange {
 }
 
 // shape changes are scoped to the original draw call, since other draws may still share its shape
-export function remapDrawOpIndices(track: TrackDocument, archivePath: string, modelName: string,
-  indexMap: readonly number[], shapeChanges?: readonly DrawShapeChange[]): TrackDocument {
+export function drawOpRemapper(archivePath: string, modelName: string,
+  indexMap: readonly number[], shapeChanges?: readonly DrawShapeChange[]) {
   const archive = normalizeArchivePath(archivePath);
   const matches = (target: { archivePath: string; modelName: string }) =>
     normalizeArchivePath(target.archivePath) === archive && target.modelName === modelName;
-  const remap = (target: EditorMeshTarget): EditorMeshTarget => {
+  return (target: EditorMeshTarget): EditorMeshTarget => {
     if (!matches(target)) return target;
     const drawOpIndex = indexMap[target.drawOpIndex] ?? target.drawOpIndex;
     const shape = shapeChanges?.find(change => change.drawOpIndex === target.drawOpIndex && change.fromShapeIndex === target.shapeIndex);
     const shapeIndex = shape?.toShapeIndex ?? target.shapeIndex;
     return drawOpIndex === target.drawOpIndex && shapeIndex === target.shapeIndex ? target : { ...target, drawOpIndex, shapeIndex };
   };
+}
+
+export function remapDrawOpIndices(track: TrackDocument, archivePath: string, modelName: string,
+  indexMap: readonly number[], shapeChanges?: readonly DrawShapeChange[]): TrackDocument {
+  const remap = drawOpRemapper(archivePath, modelName, indexMap, shapeChanges);
   const meshEdits = track.meshEdits?.map((edit) => {
     const target = remap(edit.target);
     return target === edit.target ? edit : { ...edit, target };

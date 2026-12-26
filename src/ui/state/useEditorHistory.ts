@@ -20,7 +20,7 @@ export interface EditorHistory {
     selectedValues?: string[],
   ) => EditorSnapshot;
   resetHistory: () => void;
-  applyArchiveChange: (track: TrackDocument, refreshScene: () => void) => void;
+  applyArchiveChange: (track: TrackDocument, refreshScene: () => void, meshes?: EditorSnapshot['meshes']) => void;
   applyEditorSnapshot: (snapshot: EditorSnapshot, transient?: boolean) => void;
   /**
    * Applies an edit as one undo step. The track-data selection defaults to the current one; when
@@ -165,12 +165,12 @@ export function useEditorHistory({
   }
 
   // Texture, model and material drops can change the scene's resources and draw order.
-  function applyArchiveChange(track: TrackDocument, refreshScene: () => void) {
+  function applyArchiveChange(track: TrackDocument, refreshScene: () => void, meshes?: EditorSnapshot['meshes']) {
     endEditSession();
     const before = captureSnapshot();
     if (before.track === track) return;
     pushUndoSnapshot({ ...before, onRestore: refreshScene });
-    applyEditorSnapshot({ ...before, track });
+    applyEditorSnapshot({ ...before, track, meshes: meshes ?? before.meshes });
   }
 
   function undoEdit() {

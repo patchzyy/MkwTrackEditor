@@ -631,11 +631,25 @@
   top: var(--space-2);
   left: var(--space-2);
   display: flex;
+  max-width: calc(100% - 2 * var(--space-2));
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius-md);
   background: var(--surface-overlay);
+}
+
+.studioCameraSpeed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+.studioCameraSpeed .uiSelect {
+  width: 66px;
 }
 
 .studioViewToolbarDivider {

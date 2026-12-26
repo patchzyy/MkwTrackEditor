@@ -36,6 +36,7 @@ export interface StudioViewportApi {
 export interface StudioViewportProps {
   /** Bumped by the host when the loaded archives changed and the camera should re-frame. */
   frameRequest: number;
+  cameraSpeed?: number;
   turntable: boolean;
   gridVisible: boolean;
   onSceneChange: (scene: StudioRendererScene | null) => void;
@@ -78,6 +79,7 @@ const worldUp = vec3.fromValues(0, 1, 0);
  */
 export function StudioViewport({
   frameRequest,
+  cameraSpeed = 1,
   turntable,
   gridVisible,
   onSceneChange,
@@ -95,7 +97,9 @@ export function StudioViewport({
 
   // Orbit camera state. Kept in a ref because the render loop reads it every frame.
   const cameraRef = useRef({ target: vec3.fromValues(0, 0, 0), distance: 1200, yaw: 0.6, pitch: 0.35 });
-  const dragRef = useRef<{ pointerId: number; mode: 'orbit' | 'pan' | 'look'; x: number; y: number; moved: number } | null>(null);
+  const speedRef = useRef(cameraSpeed);
+  speedRef.current = cameraSpeed;
+  const dragRef = useRef<{ pointerId: number; mode: 'orbit' | 'pan' | 'look'; x: number; y: number; dragging: boolean } | null>(null);
   /** Fly keys held during a right-drag look. */
   const flyKeysRef = useRef(new Set<string>());
   const turntableRef = useRef(turntable);
@@ -313,7 +317,7 @@ export function StudioViewport({
     const right = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0);
     const up = (keys.has('e') ? 1 : 0) - (keys.has('q') ? 1 : 0);
     const camera = cameraRef.current;
-    const step = Math.max(10, camera.distance) * (deltaMs / 1000);
+    const step = Math.max(10, camera.distance) * speedRef.current * 0.45 * (Math.min(deltaMs, 64) / 1000);
     // The camera looks down its -Z axis.
     vec3.scaleAndAdd(camera.target, camera.target, vec3.set(scratchRight, world[8], world[9], world[10]), -forward * step);
     vec3.scaleAndAdd(camera.target, camera.target, vec3.set(scratchRight, world[0], world[1], world[2]), right * step);
@@ -331,7 +335,10 @@ export function StudioViewport({
     const onKeyUp = (event: KeyboardEvent) => {
       if (flyKey(event)) flyKeysRef.current.delete(event.key.toLowerCase());
     };
-    const clear = () => flyKeysRef.current.clear();
+    const clear = () => {
+      dragRef.current = null;
+      flyKeysRef.current.clear();
+    };
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', clear);
@@ -352,7 +359,7 @@ export function StudioViewport({
       // Not capturable; dragging still works through the element's own listeners.
     }
     const mode = event.button === 2 ? 'look' : event.button === 1 || event.shiftKey ? 'pan' : 'orbit';
-    dragRef.current = { pointerId: event.pointerId, mode, x: event.clientX, y: event.clientY, moved: 0 };
+    dragRef.current = { pointerId: event.pointerId, mode, x: event.clientX, y: event.clientY, dragging: false };
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -361,21 +368,30 @@ export function StudioViewport({
       hoverRef.current = normalizedFromEvent(event.clientX, event.clientY);
       return;
     }
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
+    let dx = event.clientX - drag.x;
+    let dy = event.clientY - drag.y;
+    if (!drag.dragging && drag.mode === 'orbit') {
+      const distance = Math.hypot(dx, dy);
+      if (distance <= 6) return;
+      // only orbit by the part of the drag beyond the click tolerance
+      dx *= 1 - 6 / distance;
+      dy *= 1 - 6 / distance;
+    }
+    drag.dragging = true;
     drag.x = event.clientX;
     drag.y = event.clientY;
-    drag.moved += Math.abs(dx) + Math.abs(dy);
+    dx *= cameraSpeed;
+    dy *= cameraSpeed;
 
     const camera = cameraRef.current;
     if (drag.mode === 'orbit') {
-      camera.yaw -= dx * 0.008;
-      camera.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, camera.pitch + dy * 0.008));
+      camera.yaw -= dx * 0.003;
+      camera.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, camera.pitch + dy * 0.003));
     } else if (drag.mode === 'look') {
       // Turn the view about the eye: the eye stays put and the target swings round it.
       const eye = vec3.copy(scratchEye, eyeOf(camera));
-      camera.yaw -= dx * 0.004;
-      camera.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, camera.pitch + dy * 0.004));
+      camera.yaw -= dx * 0.002;
+      camera.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, camera.pitch + dy * 0.002));
       const offset = vec3.sub(scratchTarget, eyeOf(camera), camera.target);
       vec3.sub(camera.target, eye, offset);
     } else {
@@ -405,8 +421,10 @@ export function StudioViewport({
     } catch {
       // See `handlePointerDown`.
     }
-    if (drag.mode !== 'orbit' || drag.moved > 6 || event.button !== 0) return;
-    const point = normalizedFromEvent(event.clientX, event.clientY);
+    if (event.type !== 'pointerup') return;
+    hoverRef.current = normalizedFromEvent(event.clientX, event.clientY);
+    if (drag.mode !== 'orbit' || drag.dragging || event.button !== 0 || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 6) return;
+    const point = normalizedFromEvent(drag.x, drag.y);
     const scene = sceneRef.current;
     if (!point || !scene) return;
     onPickMeshRef.current(scene.pickEditorMesh(point.x, point.y) as StudioMeshPick | null, event.ctrlKey || event.metaKey);
@@ -414,7 +432,8 @@ export function StudioViewport({
 
   function handleWheel(event: React.WheelEvent<HTMLCanvasElement>) {
     const camera = cameraRef.current;
-    const factor = Math.exp(event.deltaY * 0.0012);
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? event.currentTarget.clientHeight : 1);
+    const factor = Math.exp(Math.max(-150, Math.min(150, pixels)) * 0.0008 * cameraSpeed);
     camera.distance = Math.max(1, Math.min(5_000_000, camera.distance * factor));
     applyCamera();
   }
@@ -428,6 +447,7 @@ export function StudioViewport({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
         onPointerLeave={() => {
           hoverRef.current = null;
           if (hoverKeyRef.current !== null) {

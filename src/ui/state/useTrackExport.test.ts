@@ -49,6 +49,29 @@ describe('export state', () => {
     }
   });
 
+  it('restores the corresponding selected draw call across blend changes and undo', () => {
+    const original = makeTrack();
+    const trackRef = { current: original };
+    let history!: EditorHistory;
+    let selection!: ReturnType<typeof useSelection>;
+    function Harness() {
+      selection = useSelection();
+      history = useEditorHistory({ selection, trackDocument: { trackRef, setTrack: vi.fn() }, setStatus: vi.fn() });
+      return null;
+    }
+    renderToStaticMarkup(createElement(Harness));
+    const road = { archivePath: 'course_model.brres', modelName: 'course', shapeIndex: 8, drawOpIndex: 8,
+      nodeId: 0, granularity: 'shape' as const, componentIndex: null };
+    const moved = { ...road, drawOpIndex: 21 };
+    selection.setMeshes([road]);
+    history.applyArchiveChange({ ...original }, vi.fn(), [moved]);
+    expect(selection.stateRef.current.meshes).toEqual([moved]);
+    history.undoEdit();
+    expect(selection.stateRef.current.meshes).toEqual([road]);
+    history.redoEdit();
+    expect(selection.stateRef.current.meshes).toEqual([moved]);
+  });
+
   it('marks undo past export as unsaved and refreshes the scene only for archive edits', () => {
     const original = makeTrack();
     const trackRef = { current: original };

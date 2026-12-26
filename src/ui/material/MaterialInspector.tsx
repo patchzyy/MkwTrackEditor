@@ -38,6 +38,7 @@ export interface MaterialInspectorProps {
   onFrameGeometry?: () => void;
   materialRef: GxMaterialRef | null;
   displayName?: string;
+  onSurface?: boolean;
   doc: GxMaterialDoc | null;
   /**
    * What is wrong with `doc` right now (`collectMaterialIssues`). Retail materials really do ship
@@ -180,6 +181,7 @@ function MaterialOverview({
   onFrameGeometry,
   importLayer,
   displayName,
+  onSurface = false,
   doc,
   issues,
   summary,
@@ -225,9 +227,9 @@ function MaterialOverview({
       className="materialInspector"
       header={
         <InspectorHeader
-          title={doc.name}
+          title={onSurface ? displayName ?? doc.name : doc.name}
           displayName={displayName}
-          onRename={(name) => onChange({ ...doc, name }, { status: `Renamed the material to ${name}.` })}
+          onRename={onSurface ? undefined : (name) => onChange({ ...doc, name }, { status: `Renamed the material to ${name}.` })}
           typeName={link ? 'Material instance' : materialFacts(doc, material.ctx?.graph ?? null)}
           badge={meshCount > 1 ? `${meshCount} meshes` : undefined}
           description={material.current ? `${material.current.title} look. ${material.current.description}` : undefined}
@@ -236,7 +238,7 @@ function MaterialOverview({
         />
       }
     >
-      {preview && <MaterialPreview {...preview} onFrameGeometry={onFrameGeometry} />}
+      {preview && !onSurface && <MaterialPreview {...preview} onFrameGeometry={onFrameGeometry} />}
       {link ? (
         <DetailsCategory name="Instance parameters" badge={String(Object.keys(link.overrides).length) + ' overrides'}>
           <InstanceRows {...instance} link={link} doc={doc} textureNames={textureNames} />

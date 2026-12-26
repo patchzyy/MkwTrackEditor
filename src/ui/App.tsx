@@ -31,7 +31,7 @@ import { checkpointLinkWarnings } from '../lib/checkpoint3d';
 import { getKmpCameraHeader, type KmpDocument, type KmpEntity, type Vec3 } from '../lib/kmp';
 import { gravityRecordsFromEntities, sampleGravity } from '../lib/gravityField';
 import { getPathInfo, getReferenceCounts } from '../lib/kmpEdit';
-import { COURSE_MODEL_PATH, describeEntity, ensureTrackLocalArchive, hasRrConditionFile, remapDrawOpIndices, replaceArchiveFile, resolveArchiveBytes, setRrConditionFile, validateTrack } from '../lib/track';
+import { COURSE_MODEL_PATH, describeEntity, drawOpRemapper, ensureTrackLocalArchive, hasRrConditionFile, remapDrawOpIndices, replaceArchiveFile, resolveArchiveBytes, setRrConditionFile, validateTrack } from '../lib/track';
 import { findMeshEdit, meshTargetKey, upsertMeshEdit, type EditorMeshTarget } from '../lib/brresEditor';
 import type { SurfacePick, SurfacePickingOptions } from '../lib/surfacePick';
 import { copyTrackMaterial, type MaterialCopySource } from '../lib/materialCopy';
@@ -50,6 +50,8 @@ import { IssuesList } from './inspector/TrackProblems';
 import { KmpInspector } from './kmp/KmpInspector';
 import { KMP_VISIBILITY_KEYS, type KmpVisibilityKey, type KmpVisibilityState } from './kmp/kmpSections';
 import { MaterialQuickPanel } from './material/MaterialQuickPanel';
+import { MaterialInspector } from './material/MaterialInspector';
+import { DetailsEmpty } from './inspector/PropertySheet';
 import type { MaterialRendererScene } from './material/materialScene';
 import { ModelInspector } from './model/ModelInspector';
 import { collectPlaceableModels, PlaceObjectPanel } from './model/PlaceObjectPanel';
@@ -117,7 +119,7 @@ import { EnvironmentPanel } from './visual/EnvironmentPanel';
 import { VisualDetails } from './visual/VisualDetails';
 import { findArchiveBytes, readVisualArchive } from './visual/visualArchive';
 import { ContextMenu, type MenuItem, type MenuSection } from './components/Menu';
-import { IconButton } from './components/Button';
+import { Button, IconButton } from './components/Button';
 import { ShortcutOverlay } from './components/ShortcutOverlay';
 import { WelcomeOverlay } from './components/WelcomeOverlay';
 import { StatusBar, useFrameRate, type StatusBarStat } from './components/StatusBar';
@@ -125,7 +127,7 @@ import { shouldToastStatus, classifyStatusMessage, splitStatusMessage } from './
 import { ToastProvider, ToastViewport, useToastStore } from './components/Toast';
 import { RrFeaturesContext, useRrPreference } from './rrFeatures';
 import { lapPreview, previewRanges } from '../lib/rrConditions';
-import { PanelRightOpen } from 'lucide-react';
+import { ArrowLeft, PanelRightOpen } from 'lucide-react';
 
 /**
  * The checkpoints `entity` links to where the game can lose drivers, named as the inspector
@@ -935,10 +937,18 @@ export function App() {
     });
   }, []);
 
-  /** Opens the material of the selected surface in the full material workspace. */
   const editPick = look.activePick && look.readOnlyReason === null ? look.activePick : null;
+  const [materialFocus, setMaterialFocus] = useState<string | null>(null);
+  const surfaceKey = editPick && !mixedSelection && !look.texture
+    ? JSON.stringify([track?.fileName, editPick.archivePath, editPick.objectEntityId, editPick.modelName, editPick.shapeIndex])
+    : null;
+  const editingMaterial = materialFocus !== null && materialFocus === surfaceKey;
+  useEffect(() => {
+    if (!editingMaterial) setMaterialFocus(null);
+  }, [editingMaterial]);
   const duplicateMaterial = useCallback((source: MaterialCopySource) => {
-    material.flush();
+    if (source === editPick) source = material.flushSurface() ?? source;
+    else material.flush();
     const current = trackRef.current;
     if (!current) return null;
     try {
@@ -955,14 +965,19 @@ export function App() {
       toasts.showToast({ tone: 'error', title: 'Could not duplicate this material', detail: error instanceof Error ? error.message : String(error) });
       return null;
     }
-  }, [material, trackRef, commonArchive, history, refreshTrack, toasts]);
+  }, [editPick, material, trackRef, commonArchive, history, refreshTrack, toasts]);
   const openMaterialEditor = useCallback(() => {
-    if (!editPick) {
+    if (!surfaceKey) {
       setStatus('Click a surface of the track first, then open its material.');
       return;
     }
-    material.flush();
-    openModelStudio({ trackArchivePath: editPick.archivePath, material: { modelName: editPick.modelName, materialName: editPick.materialName } });
+    setSideTab('details');
+    setMaterialFocus(surfaceKey);
+  }, [surfaceKey, setSideTab]);
+  const openMaterialStudio = useCallback(() => {
+    if (!editPick) return;
+    const { archivePath, modelName, materialName, drawOpIndex } = material.flushSurface() ?? editPick;
+    openModelStudio({ trackArchivePath: archivePath, material: { modelName, materialName, drawOpIndex } });
   }, [editPick, material, openModelStudio]);
 
   const studioTrackBridge = useMemo<StudioTrackBridge | null>(() => {
@@ -976,14 +991,16 @@ export function App() {
         studioTouchedTrackRef.current = true;
         const local = ensureTrackLocalArchive(current, commonArchive, studio.archivePath);
         let updated = replaceArchiveFile(local.track, local.path, bytes);
+        let meshes = selection.stateRef.current.meshes;
         if (remap) for (const change of [remap, ...(remap.additional ?? [])]) {
           updated = remapDrawOpIndices(updated, local.path, change.modelName, change.indexMap, change.shapeChanges);
+          meshes = meshes.map(drawOpRemapper(local.path, change.modelName, change.indexMap, change.shapeChanges));
         }
-        history.applyArchiveChange(updated, refreshTrack);
+        history.applyArchiveChange(updated, refreshTrack, meshes);
         setStatus(message);
       },
     };
-  }, [commonArchive, history, refreshTrack, studio.archivePath, studio.initial, studio.open, track, trackRef]);
+  }, [commonArchive, history, refreshTrack, selection.stateRef, studio.archivePath, studio.initial, studio.open, track, trackRef]);
 
   const closeModelStudio = useCallback(() => {
     setStudio({ open: false, initial: null, archivePath: null });
@@ -1595,6 +1612,7 @@ export function App() {
       if (placePanelOpen) return setPlacePanelOpen(false);
       if (fillBetweenPanelOpen) return setFillBetweenPanelOpen(false);
       if (cam.intro.open) return cam.intro.close();
+      if (editingMaterial && sideTab === 'details') return setMaterialFocus(null);
       if (tool !== 'select') {
         setTool('select');
         return;
@@ -1730,16 +1748,17 @@ export function App() {
     />
   ) : null;
 
+  const replaceMaterialTexture = (name: string, file: File) => {
+    const info = look.archive?.textures.find((texture) => texture.name === name);
+    if (!info) return false;
+    material.flush();
+    return look.textureProps.onReplace(info, file, {}).then(() => true);
+  };
   const materialQuick = material.inspectorProps?.doc ? (
     <MaterialQuickPanel
       {...material.inspectorProps}
       textureRevision={look.textureRevision}
-      onReplaceTexture={(name, file) => {
-        const info = look.archive?.textures.find((texture) => texture.name === name);
-        if (!info) return false;
-        material.flush();
-        return look.textureProps.onReplace(info, file, {}).then(() => true);
-      }}
+      onReplaceTexture={replaceMaterialTexture}
     />
   ) : undefined;
 
@@ -1833,7 +1852,39 @@ export function App() {
 
   let details: ReactElement;
   let detailsTitle: string | undefined;
-  if (mixedSelection) {
+  if (editingMaterial && editPick) {
+    const inspector = material.inspectorProps;
+    details = (
+      <div className="surfaceMaterialEditor">
+        <div className="surfaceMaterialActions">
+          <Button size="sm" variant="ghost" icon={<ArrowLeft size={13} />} shortcut="Esc" onClick={() => setMaterialFocus(null)}>
+            {hasEntitySelection ? 'Back to object' : 'Back to mesh'}
+          </Button>
+          <Button size="sm" onClick={openMaterialStudio} tooltip="Open this material in the separate Model Studio workspace for the shader graph and animation tools">
+            Open in Model Studio
+          </Button>
+        </div>
+        {look.materialUses > 1 && <div className="surfaceMaterialActions">
+          <span>Shared by {look.materialUses} surfaces</span>
+          <Button size="sm" onClick={() => duplicateMaterial(editPick)} tooltip="Copy this material for this surface. Texture files stay shared.">Make unique</Button>
+        </div>}
+        <div className="surfaceMaterialBody" key={editPick.materialName}>
+          {inspector?.doc ? (
+            <MaterialInspector
+              {...inspector}
+              onSurface
+              textureRevision={look.textureRevision}
+              onReplaceTexture={replaceMaterialTexture}
+              onSaveTexture={(name) => {
+                const info = look.archive?.textures.find(texture => texture.name === name);
+                if (info) void look.textureProps.onExport(info);
+              }}
+            />
+          ) : <DetailsEmpty>{material.error ?? (material.loading || !inspector ? 'Loading material…' : 'This material could not be read.')}</DetailsEmpty>}
+        </div>
+      </div>
+    );
+  } else if (mixedSelection) {
     details = (
       <MixedSelectionDetails
         summary={selectionSummary}

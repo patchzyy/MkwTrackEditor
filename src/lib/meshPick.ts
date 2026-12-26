@@ -322,7 +322,7 @@ export interface OutlineMesh {
 }
 
 /** Builds an `OutlineMesh` from a triangle soup (3 floats per vertex, 3 indices per triangle). */
-export function buildOutlineMesh(positions: ArrayLike<number>, indices: ArrayLike<number>): OutlineMesh {
+export function buildOutlineMesh(positions: ArrayLike<number>, indices: ArrayLike<number>, sourceVertices?: number[], joints?: Int32Array | null): OutlineMesh {
   // Weld on a grid a hundred-thousandth of the shape's size: tight enough to keep distinct
   // vertices apart, loose enough to merge the float noise of split vertices.
   let extent = 0;
@@ -345,12 +345,13 @@ export function buildOutlineMesh(positions: ArrayLike<number>, indices: ArrayLik
     const x = positions[vertex * 3];
     const y = positions[vertex * 3 + 1];
     const z = positions[vertex * 3 + 2];
-    const key = `${Math.round(x * scale)},${Math.round(y * scale)},${Math.round(z * scale)}`;
+    const key = `${Math.round(x * scale)},${Math.round(y * scale)},${Math.round(z * scale)},${joints?.[vertex] ?? 0}`;
     let id = byKey.get(key);
     if (id === undefined) {
       id = welded.length / 3;
       byKey.set(key, id);
       welded.push(x, y, z);
+      sourceVertices?.push(vertex);
     }
     weldOf[vertex] = id;
     return id;
@@ -404,6 +405,21 @@ export function buildOutlineMesh(positions: ArrayLike<number>, indices: ArrayLik
     edgeTriangleStart,
     edgeTriangles,
     facing: new Uint8Array(triangles.length / 3),
+  };
+}
+
+// reuse the welded edges as the shape animates
+export function buildPosedOutline(positions: Float32Array, indices: Uint16Array, joints?: Int32Array | null) {
+  const sources: number[] = [];
+  const mesh = buildOutlineMesh(positions, indices, sources, joints);
+  return (pose: Float32Array) => {
+    for (let i = 0; i < sources.length; i++) {
+      const start = sources[i] * 3;
+      mesh.positions[i * 3] = pose[start];
+      mesh.positions[i * 3 + 1] = pose[start + 1];
+      mesh.positions[i * 3 + 2] = pose[start + 2];
+    }
+    return mesh;
   };
 }
 

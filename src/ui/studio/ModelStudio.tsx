@@ -37,10 +37,6 @@ export interface ModelStudioProps {
   onSaveToAssets?: (fileName: string, bytes: Uint8Array) => Promise<unknown>;
   /** Opened as soon as the studio mounts, when the caller already has bytes for it. */
   initialOpen?: { fileName: string; bytes: Uint8Array } | null;
-  /**
-   * The material to select when it opens. Set by "Edit material" in the level editor: the
-   * workspace is then titled Material Editor.
-   */
   initialMaterial?: StudioOpenFocus | null;
 }
 
@@ -204,6 +200,18 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     if (mesh && session.selectedTexture === null) viewportApiRef.current?.frameMesh(mesh);
     else viewportApiRef.current?.frameAll();
   }, [session.selectedMeshes, session.selectedTexture]);
+
+  const pendingSurface = useRef(initialMaterial?.drawOpIndex);
+  useEffect(() => {
+    if (pendingSurface.current === undefined || !session.selectedMeshes.length || !viewportApiRef.current) return;
+    const mesh = session.selectedMeshes.find(mesh => mesh.drawOpIndex === pendingSurface.current
+      && mesh.modelName === initialMaterial?.modelName && mesh.materialName === initialMaterial.materialName);
+    pendingSurface.current = undefined;
+    if (mesh) {
+      session.selectMesh(mesh);
+      viewportApiRef.current.frameMesh(mesh);
+    }
+  }, [initialMaterial, session.selectedMeshes, session.selectMesh]);
 
   // Double-clicking a material selects it and frames it once its meshes are known.
   const pendingFrameRef = useRef<string | null>(null);
@@ -608,7 +616,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     <div
       className={`studioRoot${dragKind ? ' is-dragTarget' : ''}${resizing ? ` is-resizing-${resizing}` : ''}`}
       role="dialog"
-      aria-label={materialEditor ? 'Material Editor' : 'Model Studio'}
+      aria-label="Model Studio"
       aria-modal="true"
       onDropCapture={(event) => {
         setDragKind(null);
@@ -636,7 +644,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         <span className="studioHeaderDivider" aria-hidden="true" />
         <span className="studioHeaderTitle">
           <Boxes size={14} aria-hidden="true" />
-          {materialEditor && <span className="studioHeaderKind">Material Editor</span>}
+          {materialEditor && <span className="studioHeaderKind">Model Studio</span>}
           <strong title={docName}>{materialEditor && selectedLabel ? selectedLabel : displayName}</strong>
           {session.hasUnsavedChanges && <span className="studioDirtyDot" title="Unsaved changes" aria-label="Unsaved changes" />}
           {linkedTrack && <span className="studioHeaderSubtitle">{materialEditor ? docName : linkedTrack.origin.trackName}</span>}
@@ -717,6 +725,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         <div className="studioCenter" ref={centerRef}>
           <div className={`studioViewportWrap${imageOverViewport ? ' is-imageDrop' : ''}`} onDragOver={handleViewportDragOver} onDrop={handleViewportDrop} onDragLeave={() => setImageOverViewport(false)}>
             <StudioViewport
+              cameraSpeed={layout.cameraSpeed}
               frameRequest={session.frameRequest}
               turntable={session.renderSettings.turntable}
               gridVisible={session.renderSettings.grid}
@@ -733,6 +742,8 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
               overlay={
                 <>
                   <StudioViewportChrome
+                    cameraSpeed={layout.cameraSpeed}
+                    onCameraSpeed={(cameraSpeed) => updateLayout({ cameraSpeed })}
                     settings={session.renderSettings}
                     onChange={session.setRenderSettings}
                     wireframeSupported={session.wireframeSupported}

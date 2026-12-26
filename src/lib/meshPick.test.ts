@@ -3,6 +3,7 @@ import {
   boundsCenter,
   buildComponentIndexLists,
   buildOutlineMesh,
+  buildPosedOutline,
   collectOutlineEdges,
   collectTriangleEdges,
   computeTriangleSoupBounds,
@@ -160,6 +161,23 @@ describe('outline meshes', () => {
     const mesh = buildOutlineMesh(quad, [0, 1, 2, 0, 2, 3]);
     expect(outline(mesh, { x: 0.5, y: 3, z: 0.5 })).toHaveLength(4);
     expect(outline(mesh, { x: 0.5, y: -3, z: 0.5 })).toHaveLength(4);
+  });
+
+  it('keeps the outline on a moving surface with split vertices', () => {
+    const vertices = new Float32Array([0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1]);
+    const pose = buildPosedOutline(vertices, new Uint16Array([0, 1, 2, 3, 2, 4]));
+    const edges = pose(vertices).edges;
+    const moved = pose(vertices.map((v, i) => i % 3 === 1 ? v + 5 : v));
+    expect(moved.edges).toBe(edges);
+    expect(Array.from(moved.positions)).toEqual([0, 5, 0, 1, 5, 0, 1, 5, 1, 0, 5, 1]);
+    expect(outline(moved, { x: 0, y: 7, z: 0 })).toHaveLength(4);
+  });
+
+  it('keeps initially touching edges separate when different joints pull them apart', () => {
+    const vertices = new Float32Array([0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1]);
+    const pose = buildPosedOutline(vertices, new Uint16Array([0, 1, 2, 3, 4, 5]), new Int32Array([0, 0, 0, 1, 1, 1]));
+    const moved = pose(vertices.map((v, i) => i >= 9 && i % 3 === 1 ? 2 : v));
+    expect(outline(moved, { x: 0, y: 7, z: 0 })).toHaveLength(6);
   });
 
   it('ignores a double-sided copy and degenerate triangles', () => {

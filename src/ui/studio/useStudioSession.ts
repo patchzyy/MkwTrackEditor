@@ -46,6 +46,7 @@ import {
   type StudioArchiveSummary,
 } from './studioOutlinerModel';
 import { findStudioMaterialMeshes, studioMeshKey, type StudioRendererScene } from './studioScene';
+import type { StudioLaunchRequest } from './studioLaunch';
 import { assignStudioMaterial, combineStudioRemaps, reverseRemap, type GeometryEdit, type StudioRemap } from './studioGeometry';
 import { loadStudioRecents, rememberStudioFile, type StudioRecentRecord } from './studioRecent';
 import { copyLookEdit, lookBadge } from './studioLooks';
@@ -86,10 +87,7 @@ export const defaultStudioRenderSettings: StudioRenderSettings = {
 };
 
 /** Which material to select when a file opens: a track material by name, or the first one shown. */
-export interface StudioOpenFocus {
-  modelName?: string;
-  materialName: string;
-}
+export type StudioOpenFocus = NonNullable<StudioLaunchRequest['material']>;
 
 export interface StudioTextureRef {
   archivePath: string;
@@ -636,10 +634,10 @@ export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trac
       return;
     }
     const highlights = [
-      ...selectedMeshes.map((mesh) => ({ target: mesh, selected: true })),
-      ...(hoveredMesh && !selectedMeshes.some((mesh) => mesh.drawOpIndex === hoveredMesh.drawOpIndex && mesh.modelName === hoveredMesh.modelName)
+      ...(hoveredMesh && !selectedMeshes.some((mesh) => studioMeshKey(mesh) === studioMeshKey(hoveredMesh))
         ? [{ target: hoveredMesh, selected: false }]
         : []),
+      ...selectedMeshes.map((mesh) => ({ target: mesh, selected: true })),
     ];
     scene.setEditorMeshHighlight?.(highlights);
   }, [hoveredMesh, renderSettings.bounds, selectedMeshes]);

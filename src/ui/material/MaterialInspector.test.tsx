@@ -60,13 +60,14 @@ function renderInspector(
   materialRef: GxMaterialRef | null = ref,
   hasTrack = true,
   issues: MaterialIssue[] = [],
-  selection: { graph?: ShaderGraph; selectedNodeIds?: string[]; displayName?: string; instance?: InstanceControls } = {},
+  selection: { graph?: ShaderGraph; selectedNodeIds?: string[]; displayName?: string; instance?: InstanceControls; onSurface?: boolean } = {},
 ): string {
   return renderToStaticMarkup(
     <MaterialInspector
       materialRef={materialRef}
       instance={selection.instance}
       displayName={selection.displayName}
+      onSurface={selection.onSurface}
       doc={doc}
       issues={issues}
       summary={null}
@@ -108,6 +109,13 @@ function renderSelected(...selectedNodeIds: string[]): string {
 }
 
 describe('MaterialInspector', () => {
+  it('uses the track for previews when editing a surface in place', () => {
+    const markup = renderInspector(docWithLayer(), ref, true, [], { onSurface: true, displayName: 'Main Road' });
+    expect(markup).toContain('Main Road');
+    expect(markup).toContain('Moving sign');
+    expect(markup).toContain('data-category="Textures"');
+    expect(markup).not.toContain('materialPreviewToolbar');
+  });
   it('shows visual presets and the Wii budget in the material overview', () => {
     const markup = renderInspector(docWithLayer(), ref, true, [], { instance: { create: noop } });
     for (const label of ['Make instance', 'Sphere', 'Plane', 'Wii hardware limits', 'Water', 'Lava', 'Grass', 'Glass', 'Metal', 'Moving sign', 'Glow']) {
