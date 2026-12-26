@@ -11,41 +11,32 @@ export function useArchiveTextures(
   archiveBytes: Uint8Array | null,
   textures: readonly GxTextureSummary[],
 ): VisualTextureInfo[] {
-  return useMemo(() => {
-    if (!archiveBytes) return [];
-    const locations = new Map(listBrresTextures(archiveBytes).map((location) => [location.name, location]));
-    // A texture the summary does not know about (one that was just imported) still shows, so the
-    // picker is never missing the thing the author has this second added.
-    const names = new Set(textures.map((texture) => texture.name));
-    const extra = [...locations.keys()].filter((name) => !names.has(name));
-    const summaries: GxTextureSummary[] = [
-      ...textures,
-      ...extra.map((name) => {
-        const location = locations.get(name)!;
-        return {
-          name,
-          width: location.width,
-          height: location.height,
-          format: location.format as GxTextureSummary['format'],
-          mipCount: location.mipCount,
-          usedBy: [],
-        };
-      }),
-    ];
-    return summaries.map((texture) => {
-      const location = locations.get(texture.name);
-      return {
-        name: texture.name,
-        width: texture.width,
-        height: texture.height,
-        format: texture.format,
-        formatLabel: textureFormatLabel(texture.format),
-        mipCount: Math.max(1, texture.mipCount),
-        byteLength: location?.dataSize ?? 0,
-        dataOffset: location?.dataOffset ?? -1,
-        dataCapacity: location?.dataSize ?? 0,
-        usedBy: texture.usedBy,
-      };
-    });
-  }, [archiveBytes, textures]);
+  return useMemo(() => describeArchiveTextures(archiveBytes, textures), [archiveBytes, textures]);
+}
+
+export function describeArchiveTextures(archiveBytes: Uint8Array | null, textures: readonly GxTextureSummary[]): VisualTextureInfo[] {
+  if (!archiveBytes) return [];
+  let locations: ReturnType<typeof listBrresTextures>;
+  try {
+    locations = listBrresTextures(archiveBytes);
+  } catch {
+    return [];
+  }
+  const byName = new Map(locations.map((location) => [location.name, location]));
+  const names = new Set(textures.map((texture) => texture.name));
+  const extra = locations.filter((location) => !names.has(location.name)).map((location) => ({ ...location, usedBy: [] }));
+  return [...textures, ...extra].map((texture) => {
+    const location = byName.get(texture.name);
+    const { width, height, format, mipCount } = location ?? texture;
+    return {
+      name: texture.name,
+      width, height, format,
+      formatLabel: textureFormatLabel(format),
+      mipCount: Math.max(1, mipCount),
+      byteLength: location?.dataSize ?? 0,
+      dataOffset: location?.dataOffset ?? -1,
+      dataCapacity: location?.dataSize ?? 0,
+      usedBy: texture.usedBy,
+    };
+  });
 }

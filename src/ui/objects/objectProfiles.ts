@@ -3,6 +3,7 @@
 import type { KmpEntity } from '../../lib/kmp';
 import type { CommonResourceArchive } from '../../lib/objflow';
 import { fallbackObjectName } from '../labels';
+import { getObjectInfo } from './objectInfo';
 import type { ObjectOption } from './objectCatalog';
 import { gobjPresenceModeOptions } from './objectOptionTables';
 
@@ -43,6 +44,21 @@ export function getObjectInspectorProfile(entity: KmpEntity, objFlow: CommonReso
   if (entity.section !== 'GOBJ' || entity.objectId === undefined) return null;
   const flow = objFlow?.byId.get(entity.objectId);
   const sourceText = [flow?.name ?? '', flow?.resources ?? '', fallbackObjectName(entity.objectId)].join(' ').toLowerCase();
+
+  if (entity.objectId === 0x1fa) {
+    return {
+      title: 'Green mushroom',
+      summary: 'A fixed platform racers can drive across.',
+      tips: ['Use a red mushroom to bounce racers into the air.'],
+    };
+  }
+  if (entity.objectId === 0x1f5 || entity.objectId === 0x1f6) {
+    return {
+      title: 'Bouncy mushroom',
+      summary: entity.objectId === 0x1f5 ? 'The cap moves up and down above a fixed stem.' : 'The platform tilts around its base.',
+      tips: ['Set the movement amount to zero to keep the platform in place.'],
+    };
+  }
 
   if (/(^|\s)(airblock)(\s|$)/.test(sourceText)) {
     return {
@@ -637,7 +653,7 @@ export function getObjectInspectorProfile(entity: KmpEntity, objFlow: CommonReso
       tips: ['Check the related moving-road or moving-terrain collision first; several of these objects do not use a POTI route at all.', 'Use the object position, rotation, and nearby KCL as the main setup controls before you touch advanced fields.'],
     };
   }
-  if (/(^|\s)(k_sticklift00|kinoko_lift1|kinoko_ud|kinoko_bend|kinoko_nm|kinoko_kuki|pendulum|dkship64|dkturibashigcc|dkmarutagcc|crane|venice_gondola|twistedway|dkfalls)(\s|$)/.test(sourceText)) {
+  if (/(^|\s)(k_sticklift00|kinoko_lift1|pendulum|dkship64|dkturibashigcc|dkmarutagcc|crane|venice_gondola|twistedway|dkfalls)(\s|$)/.test(sourceText)) {
     return {
       title: 'Moving Platform',
       summary: 'Route-driven moving object. Assign a path first, then verify the motion from the player line and from top or ortho view.',
@@ -675,8 +691,8 @@ export function getObjectInspectorProfile(entity: KmpEntity, objFlow: CommonReso
   }
 
   return {
-    title: flow?.name || flow?.resources || fallbackObjectName(entity.objectId),
-    summary: 'Base-game object. Use placement, rotation, scale, path binding, and collision snap from the main inspector tools first.',
+    title: fallbackObjectName(entity.objectId),
+    summary: getObjectInfo(entity.objectId).summary,
     tips: ['Only open Advanced object data when you need non-default behavior.', 'Use duplication and multi-select for repeated placements.'],
     routeLabel: entity.routeIndex !== undefined ? 'Path' : undefined,
   };

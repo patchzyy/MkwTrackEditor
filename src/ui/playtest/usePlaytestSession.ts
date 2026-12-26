@@ -10,9 +10,17 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { exportTrack, type TrackDocument } from '../../lib/track';
+import { exportTrack, replaceCourseKmp, type TrackDocument } from '../../lib/track';
 import { buildPublicAssetUrl } from '../../lib/assetPaths';
 import type { CommonResourceArchive } from '../../lib/objflow';
+import { fixPlaytestKmp } from '../../lib/playtest/courseSanitizer';
+import {
+  parsePlaytestKartDisplay,
+  playtestKartArchivePath,
+  readPlaytestKartDisplayFiles,
+  resolvePlaytestKartModel,
+  type PlaytestKartDisplay,
+} from '../../lib/playtest/kartAssets';
 import {
   PlaytestError,
   type PlaytestCourseOptions,
@@ -28,14 +36,15 @@ import {
   PLAYTEST_RESTART_CODE,
   isPlaytestKeyCode,
   mergePlaytestInputs,
-  playtestInputFromKeys,
+  PlaytestKeyboard,
   readConnectedGamepadInput,
 } from './playtestInput';
 import { readStoredPlaytestOptions, writeStoredPlaytestOptions } from './playtestOptions';
-import { playtestRuntimeFactory } from './runtimeFactory';
+import { PlaytestRun } from './playtestRun';
+import { playtestRuntimeFactory, warmPlaytestRuntime } from './runtimeFactory';
 
 /** Status-bar text while a session is running. */
-export const PLAYTEST_STATUS_MESSAGE = 'Playtesting — Esc to exit';
+export const PLAYTEST_STATUS_MESSAGE = 'Playing. Esc stops.';
 
 export type PlaytestPhase = 'idle' | 'loading' | 'running';
 
@@ -52,11 +61,22 @@ export interface PlaytestHudSample {
   infiniteMushrooms: boolean;
 }
 
+/** The retail driver + vehicle archive the kart is drawn with, and its display parameters. */
+export interface PlaytestKartModel {
+  archive: Uint8Array;
+  display: PlaytestKartDisplay;
+  /** Kinoko vehicle of the drawn archive (may differ from the simulated one; see `resolvePlaytestKartModel`). */
+  vehicle: number;
+}
+
 /** The imperative handle the viewport drives once per animation frame. */
 export interface PlaytestViewportSession {
   readonly runtime: PlaytestRuntime;
+  readonly vehicle: number;
+  /** The animated kart model, or null to show the static preview dummy. */
+  readonly kartModel: PlaytestKartModel | null;
   /** Bumped by `restart()`. The viewport re-snaps its camera and clock when it changes. */
-  resetKey: number;
+  readonly resetKey: number;
   /** Controller state for the frames about to be simulated. */
   getInput(): PlaytestInput;
   /** Called after stepping, with the runtime's own reused state objects. */
@@ -96,10 +116,15 @@ function emptyHudSample(): PlaytestHudSample {
   return { stage: 'intro', frame: 0, timeMs: 0, lap: 1, maxLap: 3, speed: 0, miniTurbo: { kind: 'none', level: 0, charge: 0 }, mushrooms: 0, infiniteMushrooms: false };
 }
 
-function describePlaytestError(error: unknown): string {
-  if (error instanceof PlaytestError) return error.message;
-  if (error instanceof Error) return error.message;
-  return String(error);
+/** One sentence for the toast; the engine's own log lines go to the console. */
+export function describePlaytestError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof PlaytestError && message.startsWith('Kinoko trapped')) {
+    return message.includes('load the course')
+      ? 'The game physics could not load this track: it uses route or object data the playtest does not support yet.'
+      : 'The game physics stopped on route or object data in this track that the playtest does not support yet.';
+  }
+  return message.split('\n')[0];
 }
 
 /** Why this track cannot be driven, or `null` when it can. */
@@ -130,9 +155,8 @@ export function usePlaytestSession({
   const hudRef = useRef<PlaytestHudSample>(emptyHudSample());
   /** Mirrors `phase` synchronously, so two Starts in the same tick cannot both go through. */
   const phaseRef = useRef<PlaytestPhase>('idle');
-  const pressedKeysRef = useRef<Set<string>>(new Set());
-  const runtimeRef = useRef<PlaytestRuntime | null>(null);
-  const startTokenRef = useRef(0);
+  const [keyboard] = useState(() => new PlaytestKeyboard());
+  const [run] = useState(() => new PlaytestRun());
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const trackRef = useRef(track);
@@ -158,27 +182,19 @@ export function usePlaytestSession({
   }, []);
 
   const stop = useCallback(() => {
-    startTokenRef.current++;
-    const runtime = runtimeRef.current;
-    runtimeRef.current = null;
+    run.stop();
     setViewportSession(null);
     phaseRef.current = 'idle';
     setPhase('idle');
-    pressedKeysRef.current.clear();
+    keyboard.clear();
     restoreLayout();
-    if (runtime && !runtime.disposed) {
-      try {
-        runtime.dispose();
-      } catch {
-        // A runtime that traps on teardown must not keep the editor in playtest mode.
-      }
-    }
-  }, [restoreLayout]);
+  }, [keyboard, restoreLayout, run]);
 
   /** Ends the session and tells the user why, for anything the runtime throws. */
   const failSession = useCallback(
     (error: unknown) => {
       stop();
+      console.warn('[playtest]', error);
       showToastRef.current({ tone: 'error', title: 'Playtest stopped', detail: describePlaytestError(error) });
     },
     [stop],
@@ -195,9 +211,9 @@ export function usePlaytestSession({
     }
     // A second Start while one is loading or running (F5 pressed twice, a double click) is ignored.
     if (phaseRef.current !== 'idle') return;
-    const token = ++startTokenRef.current;
+    const isCurrent = run.begin();
     layoutRef.current.setDocksHidden(true);
-    pressedKeysRef.current.clear();
+    keyboard.clear();
     Object.assign(hudRef.current, emptyHudSample());
     phaseRef.current = 'loading';
     setPhase('loading');
@@ -206,29 +222,45 @@ export function usePlaytestSession({
       try {
         // The course the user is driving is the one on screen, unsaved edits included.
         // Uncompressed: the runtime unpacks it straight away and Yaz0 would cost a second.
-        const courseBytes = exportTrack(currentTrack, { common: commonArchiveRef.current, compress: false });
         const commonUrl = commonArchiveUrlRef.current ?? buildPublicAssetUrl('data/MarioKartWii/Race/Common.szs');
-        const response = await fetch(commonUrl);
-        if (!response.ok) throw new PlaytestError(`Could not load the shared game data (HTTP ${response.status}).`);
-        const commonBytes = new Uint8Array(await response.arrayBuffer());
-        if (startTokenRef.current !== token) return;
+        const kartChoice = resolvePlaytestKartModel(options.character, options.vehicle);
+        const kartArchivePromise = fetchCachedBytes(buildPublicAssetUrl(playtestKartArchivePath(kartChoice.name)));
+        const commonPromise = fetchCachedBytes(commonUrl);
+        const courseBytes = exportTrack(playableTrack(currentTrack), { common: commonArchiveRef.current, compress: false });
+        const commonBytes = await commonPromise;
+        if (!commonBytes) throw new PlaytestError('Could not load the shared game data (Race/Common.szs).');
+        const kartArchive = await kartArchivePromise;
+        let kartModel: PlaytestKartModel | null = null;
+        if (kartArchive) {
+          try {
+            const display = parsePlaytestKartDisplay(readPlaytestKartDisplayFiles(commonBytes), kartChoice.character, kartChoice.vehicle);
+            kartModel = { archive: kartArchive, display, vehicle: kartChoice.vehicle };
+          } catch (error) {
+            console.warn('[playtest] kart display parameters could not be read; using the preview dummy.', error);
+          }
+        }
+        if (!isCurrent()) return;
 
         const runtime = await playtestRuntimeFactory({
           commonArchive: commonBytes,
           onLog: (line) => console.warn(`[playtest] ${line}`),
         });
-        if (startTokenRef.current !== token) {
+        if (!isCurrent()) {
           runtime.dispose();
           return;
         }
+        run.attach(runtime);
         runtime.loadCourse(courseBytes, options);
-        runtimeRef.current = runtime;
         setViewportSession({
           runtime,
-          resetKey: 0,
-          getInput: () => mergePlaytestInputs(playtestInputFromKeys(pressedKeysRef.current), readConnectedGamepadInput()),
+          vehicle: options.vehicle,
+          kartModel,
+          get resetKey() { return run.resetKey; },
+          getInput: () => mergePlaytestInputs(keyboard.read(), readConnectedGamepadInput()),
           onFrame: (kart, race) => {
+            if (!isCurrent()) return;
             const hud = hudRef.current;
+            if (race.frame !== hud.frame) keyboard.consume();
             hud.stage = race.stage;
             hud.frame = race.frame;
             hud.timeMs = race.timeMs;
@@ -241,41 +273,53 @@ export function usePlaytestSession({
             hud.mushrooms = kart.mushrooms;
             hud.infiniteMushrooms = options.infiniteMushrooms;
           },
-          onError: (error) => failSessionRef.current(error),
+          onError: (error) => {
+            if (isCurrent()) failSessionRef.current(error);
+          },
         });
         phaseRef.current = 'running';
         setPhase('running');
       } catch (error) {
-        if (startTokenRef.current !== token) return;
+        if (!isCurrent()) return;
         failSessionRef.current(error);
       }
     })();
-  }, [options]);
+  }, [keyboard, options, run]);
 
   const restart = useCallback(() => {
-    const runtime = runtimeRef.current;
-    if (!runtime || runtime.disposed) return;
     try {
-      runtime.restart();
+      if (!run.restart()) return;
     } catch (error) {
       failSessionRef.current(error);
       return;
     }
+    keyboard.consume();
     Object.assign(hudRef.current, emptyHudSample());
-    setViewportSession((current) => (current ? { ...current, resetKey: current.resetKey + 1 } : current));
-  }, []);
+  }, [keyboard, run]);
 
   const active = phase !== 'idle';
+
+  // Fetch the shared game data and the kart model while the user is still editing, so Play starts at once.
+  const { character, vehicle } = options;
+  useEffect(() => {
+    if (!canPlaytest) return;
+    const handle = window.setTimeout(() => {
+      void fetchCachedBytes(commonArchiveUrlRef.current ?? buildPublicAssetUrl('data/MarioKartWii/Race/Common.szs'));
+      void fetchCachedBytes(buildPublicAssetUrl(playtestKartArchivePath(resolvePlaytestKartModel(character, vehicle).name)));
+      warmPlaytestRuntime();
+    }, 1500);
+    return () => window.clearTimeout(handle);
+  }, [canPlaytest, character, vehicle]);
 
   // Controller listeners. They run from `loading` onwards so a key pressed while the runtime is
   // still starting cannot reach the editor's shortcuts.
   useEffect(() => {
     if (!active) return;
-    const pressed = pressedKeysRef.current;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (!isPlaytestKeyCode(event.code)) return;
       event.preventDefault();
+      event.stopPropagation();
       if (event.repeat) return;
       if (event.code === PLAYTEST_EXIT_CODE) {
         stop();
@@ -285,15 +329,16 @@ export function usePlaytestSession({
         restart();
         return;
       }
-      pressed.add(event.code);
+      keyboard.press(event.code);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (!isPlaytestKeyCode(event.code)) return;
       event.preventDefault();
-      pressed.delete(event.code);
+      event.stopPropagation();
+      keyboard.release(event.code);
     };
     // A blurred window never sends the matching keyup, which would leave the throttle stuck on.
-    const onBlur = () => pressed.clear();
+    const onBlur = () => keyboard.clear();
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
@@ -301,9 +346,8 @@ export function usePlaytestSession({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
-      pressed.clear();
     };
-  }, [active, restart, stop]);
+  }, [active, keyboard, restart, stop]);
 
   // The editor's own shortcut handlers and the viewport's pointer handlers check this flag, the
   // same way they check `viewportCameraLook`.
@@ -315,30 +359,14 @@ export function usePlaytestSession({
     };
   }, [active]);
 
-  // Loading a different track (or unmounting) must not leave a runtime running.
-  useEffect(() => {
-    if (!active) return;
-    return () => {
-      const runtime = runtimeRef.current;
-      runtimeRef.current = null;
-      startTokenRef.current++;
-      if (runtime && !runtime.disposed) {
-        try {
-          runtime.dispose();
-        } catch {
-          // Nothing useful to do while unmounting.
-        }
-      }
-    };
-  }, [active]);
+  useEffect(() => run.mount(), [run]);
 
   const trackKey = track?.sourceId ?? track?.fileName ?? null;
+  const previousTrackKey = useRef(trackKey);
   useEffect(() => {
-    if (phase === 'idle') return;
-    stop();
-    // Only when the loaded track itself changes underneath a running session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackKey]);
+    if (previousTrackKey.current !== trackKey && phaseRef.current !== 'idle') stop();
+    previousTrackKey.current = trackKey;
+  }, [trackKey, stop]);
 
   return useMemo(
     () => ({
@@ -357,4 +385,31 @@ export function usePlaytestSession({
     }),
     [active, canPlaytest, disabledReason, options, phase, restart, setOptions, start, stop, viewportSession],
   );
+}
+
+/** The track as the physics runtime gets it: KMP data the game tolerates but Kinoko does not is smoothed over. */
+function playableTrack(track: TrackDocument): TrackDocument {
+  if (!track.kmp) return track;
+  const fixes = fixPlaytestKmp(track.kmp);
+  if (!fixes.data) return track;
+  for (const change of fixes.changes) console.info(`[playtest] ${change}`);
+  return replaceCourseKmp(track, fixes.data);
+}
+
+const byteCache = new Map<string, Promise<Uint8Array | null>>();
+
+/** Fetches an asset once per page; a missing file or network error is `null` and is retried next time. */
+function fetchCachedBytes(url: string): Promise<Uint8Array | null> {
+  let pending = byteCache.get(url);
+  if (!pending) {
+    pending = fetch(url)
+      .then(async (response) => (response.ok ? new Uint8Array(await response.arrayBuffer()) : null))
+      .catch(() => null)
+      .then((bytes) => {
+        if (!bytes) byteCache.delete(url);
+        return bytes;
+      });
+    byteCache.set(url, pending);
+  }
+  return pending;
 }

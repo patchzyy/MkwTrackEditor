@@ -1132,7 +1132,7 @@ class GfxImplP_GL implements GfxSwapChain, GfxDevice {
             gl.enableVertexAttribArray(attr.location);
         }
 
-        gl.bindVertexArray(null);
+        gl.bindVertexArray(this._currentBoundVAO);
 
         const inputLayout: GfxInputLayoutP_GL = { _T: _T.InputLayout, ResourceUniqueId: this.getNextUniqueId(), vertexAttributeDescriptors, vertexBufferDescriptors, vao, vertexBufferFormats, indexBufferFormat, indexBufferType, indexBufferCompByteSize };
         if (this._resourceCreationTracker !== null)

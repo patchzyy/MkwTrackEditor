@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceTransport,
+  syncTransportFrame,
   clampFrame,
   defaultStudioTransport,
   describeActiveAnimations,
@@ -45,6 +46,13 @@ describe('studio animation transport', () => {
     const next = advanceTransport({ ...playing, loop: false, frame: 230 }, 1000, 240);
     expect(next.frame).toBe(240);
     expect(next.playing).toBe(false);
+  });
+
+  it('stops at the exact final scene frame and restarts on play', () => {
+    const ended = syncTransportFrame({ ...playing, loop: false }, 60, 60);
+    expect(ended).toMatchObject({ frame: 60, playing: false });
+    expect(toggleTransportPlaying(ended, 60)).toMatchObject({ frame: 0, playing: true });
+    expect(syncTransportFrame(ended, 0, 60)).toBe(ended);
   });
 
   it('sits at zero when nothing is playing', () => {

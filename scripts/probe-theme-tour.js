@@ -1,0 +1,23 @@
+// THEME stream: a selected object's Details, the Add menu and a tooltip in the live app.
+await sleep(1200);
+const rows = () => qa('.worldOutlinerRow');
+const expand = (row) => row?.querySelector('.worldOutlinerTwisty button')?.click();
+expand(rows().find((r) => /Objects/.test(r.textContent)));
+await sleep(400);
+const kind = rows().find((r) => /Goomba|Item box/i.test(r.textContent) && r.classList.contains('is-folder'));
+expand(kind);
+await sleep(400);
+const item = rows().find((r) => !r.classList.contains('is-folder'));
+item?.click();
+await sleep(1500);
+await shot('theme-11-details');
+const scroller = q('.uiPanelBody, [role="tabpanel"]');
+const advanced = qa('button').find((b) => /^Advanced/.test(b.textContent.trim()));
+advanced?.click();
+await sleep(600);
+await shot('theme-11b-advanced');
+const add = qa('button').find((b) => /^Add/.test(b.textContent.trim()));
+add?.click();
+await sleep(500);
+await shot('theme-12-add');
+return { rows: rows().length, item: item?.textContent, scroller: !!scroller };

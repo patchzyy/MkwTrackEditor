@@ -3,10 +3,14 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  CircleHelp,
+  Gauge,
+  ImageIcon,
   LayoutGrid,
+  ListOrdered,
   Maximize,
   Minimize,
+  Pause,
+  Play,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -14,20 +18,24 @@ import {
   Undo2,
   Wand2,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { CompiledShader, GxMaterialDoc, GxMaterialRef, GxTextureSummary, ShaderGraphPreset } from '../../lib/gxMaterial';
-import { Button, EmptyState, IconButton, MenuSurface, Tabs } from '../components';
-import { GraphEditor } from './GraphEditor';
-import { GraphHelpCard } from './GraphHelpCard';
+import { Button, EmptyState, IconButton, MenuSurface } from '../components';
+import { GraphEditor, type GraphEditOptions } from './GraphEditor';
 import { StagesTable } from './StagesTable';
 import type { EditorShaderGraph } from './graphModel';
-import type { MaterialDockTab } from './MaterialMode';
 import type { MaterialDocChange } from './MaterialInspector';
 import { describeShader } from './materialDoc';
+import { nodeTitle } from './graphModel';
+import { nodesOfStage, shaderStats, sortedDiagnostics, stagesOfNodes, type StatBudget } from './graphStats';
 import { useArchiveTextures } from './useArchiveTextures';
+import { useRemembered } from './useRemembered';
 
 /** Whether the viewport shows what the editor holds: waiting for a pause, rebuilding, or in step. */
 export type PreviewPhase = 'idle' | 'pending' | 'rebuilding';
+
+/** Whether the compiled steps are shown beside the graph (`stages`) or not (`graph`). */
+export type MaterialDockTab = 'graph' | 'stages';
 
 export interface ShaderGraphDockProps {
   open: boolean;
@@ -38,8 +46,12 @@ export interface ShaderGraphDockProps {
   onResetSize: () => void;
   onToggleOpen: () => void;
 
-  tab: MaterialDockTab;
-  onChangeTab: (tab: MaterialDockTab) => void;
+  /**
+   * Whether the Steps table is shown beside the graph. Optional: without it the dock remembers the
+   * toggle itself.
+   */
+  tab?: MaterialDockTab;
+  onChangeTab?: (tab: MaterialDockTab) => void;
   materialRef: GxMaterialRef | null;
   doc: GxMaterialDoc | null;
   graph: EditorShaderGraph | null;
@@ -51,13 +63,19 @@ export interface ShaderGraphDockProps {
    */
   graphDrivesMaterial: boolean;
   presets: ShaderGraphPreset[];
-  historyState: { undo: number; redo: number };
+  /** Drives the dock's own Undo and Redo buttons. Leave them out (or set `hideHistory`) when the host has its own. */
+  historyState?: { undo: number; redo: number };
   textures: readonly GxTextureSummary[];
   archivePath: string;
   archiveBytes: Uint8Array | null;
-  onChangeGraph: (graph: EditorShaderGraph, options?: { record?: boolean; undoFrom?: EditorShaderGraph }) => void;
+  onChangeGraph: (graph: EditorShaderGraph, options?: GraphEditOptions) => void;
+  /** Ctrl+Z / Ctrl+Y inside the graph, and the dock's buttons unless `hideHistory`. */
   onUndo: () => void;
   onRedo: () => void;
+  /** The host shows Undo and Redo itself (one stack for material and graph), so the dock does not. */
+  hideHistory?: boolean;
+  /** The host has its own play button, so the dock never shows `playback`'s. */
+  hidePlayback?: boolean;
   onResetFromStages: () => void;
   /** Re-reads the material's steps into a fresh graph; offered on every "Special step" card. */
   onConvertRawStages: () => void;
@@ -75,16 +93,23 @@ export interface ShaderGraphDockProps {
    * of their own (the Model Studio) leave it out.
    */
   preview?: { phase: PreviewPhase; onUpdateNow?: () => void };
+  /**
+   * Play / pause for the material animations in the viewport — scrolls, flipbooks, colour
+   * animations. They play while editing so a change is visible; pausing holds one frame.
+   */
+  playback?: { playing: boolean; onToggle: () => void };
+  /** Shows one node's output in the viewport (right-click a node); null goes back to the material. */
+  onPreviewNode?: (nodeId: string | null) => void;
+  previewNodeId?: string | null;
+  /** A sentence for the host's status line (what a paste had to do, a saved snippet). */
+  onStatus?: (message: string) => void;
 }
 
 /**
- * Bottom dock for Material mode and the Model Studio. Two views of the same thing: the node
- * graph an author works in, and the TEV stages it compiles to.
- *
- * The header is one tidy row, Unreal-style: the view tabs, then the graph's tools — a "Start
- * from…" menu of presets, reset, auto layout, frame, undo/redo, help and fullscreen — and on the
- * right the honest status line: how many stages and textures the material draws with, or the
- * first error when the graph does not compile (the material then keeps the last stages that did).
+ * The shader graph panel. The header is one row: the graph's tools (Looks, undo/redo unless the
+ * host owns them, auto layout, frame, reset, node previews, the compiled-steps toggle,
+ * fullscreen) and on the right the status: how many steps and textures the material draws with,
+ * or the first error when the graph does not compile (the material keeps the last steps that did).
  */
 export function ShaderGraphDock({
   open,
@@ -109,6 +134,8 @@ export function ShaderGraphDock({
   onChangeGraph,
   onUndo,
   onRedo,
+  hideHistory = false,
+  hidePlayback = false,
   onResetFromStages,
   onConvertRawStages,
   rawStagesConvertible,
@@ -118,11 +145,46 @@ export function ShaderGraphDock({
   onSelectionChange,
   selectionRequest,
   preview,
+  playback,
+  onPreviewNode,
+  previewNodeId,
+  onStatus,
 }: ShaderGraphDockProps) {
   const [fitRequest, setFitRequest] = useState(0);
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [ownStages, setOwnStages] = useRemembered('mkw.graph.stages', false);
+  const stagesShown = tab !== undefined ? tab === 'stages' : ownStages;
+  const setStagesShown = useCallback(
+    (shown: boolean) => {
+      if (onChangeTab) onChangeTab(shown ? 'stages' : 'graph');
+      else setOwnStages(shown);
+    },
+    [onChangeTab, setOwnStages],
+  );
   const [fullscreen, setFullscreen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [previews, setPreviews] = useRemembered('mkw.graph.previews', false);
   const textureInfos = useArchiveTextures(archiveBytes, textures);
+
+  // The graph's selection as last reported, for the Stages tab's highlight; and the dock's own
+  // selection requests (a diagnostic or a stage clicked), merged with the host's.
+  const [selection, setSelection] = useState<string[]>([]);
+  const [request, setRequest] = useState<{ nodeIds: string[]; key: number } | null>(null);
+  const requestKeyRef = useRef(0);
+  useEffect(() => {
+    if (!selectionRequest) return;
+    requestKeyRef.current += 1;
+    setRequest({ nodeIds: selectionRequest.nodeIds, key: requestKeyRef.current });
+  }, [selectionRequest]);
+  const reportSelection = useCallback((nodeIds: string[]) => {
+    setSelection(nodeIds);
+    onSelectionChange?.(nodeIds);
+  }, [onSelectionChange]);
+  const selectNodes = useCallback((nodeIds: string[]) => {
+    requestKeyRef.current += 1;
+    setRequest({ nodeIds, key: requestKeyRef.current });
+    setSelection(nodeIds);
+    onSelectionChange?.(nodeIds);
+  }, [onSelectionChange]);
 
   // Fullscreen is a view of the graph; Escape leaves it unless something inside wants the key.
   useEffect(() => {
@@ -145,7 +207,11 @@ export function ShaderGraphDock({
     : doc
       ? describeShader(stages.length, doc.samplers.length)
       : '';
-  const showGraphTools = open && materialRef && tab === 'graph';
+  const showGraphTools = open && materialRef;
+  const showHistory = !hideHistory && historyState !== undefined;
+  const stats = useMemo(() => (doc ? shaderStats(compiled, doc, graphDrivesMaterial) : []), [compiled, doc, graphDrivesMaterial]);
+  const highlightedStages = useMemo(() => stagesOfNodes(compiled, selection), [compiled, selection]);
+  const diagnostics = useMemo(() => sortedDiagnostics(compiled?.diagnostics ?? []), [compiled]);
   const contextKey = materialRef ? `${materialRef.archivePath}|${materialRef.modelName}|${materialRef.materialName}` : '';
   const expanded = open && fullscreen;
 
@@ -173,24 +239,19 @@ export function ShaderGraphDock({
       )}
       <header className="browserHeader materialDockHeader">
         <div className="materialDockTitle">
-          <h2>Shader</h2>
-          <Tabs
-            label="Shader views"
-            value={tab}
-            options={[
-              { value: 'graph', label: 'Graph' },
-              { value: 'stages', label: 'Stages', badge: stages.length },
-            ]}
-            onChange={(value) => onChangeTab(value as MaterialDockTab)}
-          />
+          <h2>Shader graph</h2>
         </div>
 
         {showGraphTools && (
           <div className="materialDockTools" role="toolbar" aria-label="Graph tools">
             {presets.length > 0 && <PresetMenu presets={presets} onApplyPreset={onApplyPreset} />}
-            <span className="materialDockDivider" aria-hidden="true" />
-            <IconButton size="sm" variant="ghost" icon={<Undo2 size={14} />} tooltip="Undo" shortcut="Ctrl+Z" disabled={historyState.undo === 0} disabledReason="Nothing to undo in this graph." onClick={onUndo} />
-            <IconButton size="sm" variant="ghost" icon={<Redo2 size={14} />} tooltip="Redo" shortcut="Ctrl+Y" disabled={historyState.redo === 0} disabledReason="Nothing to redo in this graph." onClick={onRedo} />
+            {showHistory && (
+              <>
+                <span className="materialDockDivider" aria-hidden="true" />
+                <IconButton size="sm" variant="ghost" icon={<Undo2 size={14} />} tooltip="Undo" shortcut="Ctrl+Z" disabled={historyState!.undo === 0} disabledReason="Nothing to undo." onClick={onUndo} />
+                <IconButton size="sm" variant="ghost" icon={<Redo2 size={14} />} tooltip="Redo" shortcut="Ctrl+Y" disabled={historyState!.redo === 0} disabledReason="Nothing to redo." onClick={onRedo} />
+              </>
+            )}
             <span className="materialDockDivider" aria-hidden="true" />
             <Button
               size="sm"
@@ -213,7 +274,22 @@ export function ShaderGraphDock({
               onClick={onResetFromStages}
             />
             <span className="materialDockDivider" aria-hidden="true" />
-            <IconButton size="sm" variant="ghost" icon={<CircleHelp size={14} />} tooltip="Controls and tips" active={helpOpen} onClick={() => setHelpOpen((value) => !value)} />
+            <IconButton
+              size="sm"
+              variant="ghost"
+              icon={<ImageIcon size={14} />}
+              tooltip={previews ? 'Hide the preview swatch on each node' : 'Show a preview swatch on each node'}
+              active={previews}
+              onClick={() => setPreviews(!previews)}
+            />
+            <IconButton
+              size="sm"
+              variant="ghost"
+              icon={<ListOrdered size={14} />}
+              tooltip={stagesShown ? 'Hide the compiled steps' : 'Show the steps the graph compiles to'}
+              active={stagesShown}
+              onClick={() => setStagesShown(!stagesShown)}
+            />
             <IconButton
               size="sm"
               variant="ghost"
@@ -230,10 +306,34 @@ export function ShaderGraphDock({
         )}
 
         <div className="materialDockStatus">
+          {playback && !hidePlayback && materialRef && (
+            <IconButton
+              size="sm"
+              variant="ghost"
+              icon={playback.playing ? <Pause size={14} /> : <Play size={14} />}
+              tooltip={playback.playing ? 'Pause the animations in the viewport' : 'Play the animations in the viewport'}
+              active={!playback.playing}
+              onClick={playback.onToggle}
+            />
+          )}
           {preview && materialRef && <PreviewIndicator phase={preview.phase} onUpdateNow={preview.onUpdateNow} />}
           {error && graphDrivesMaterial && <AlertTriangle size={13} className="materialDockStatusIcon" aria-hidden="true" />}
           <span className={error && graphDrivesMaterial ? 'materialDockStatusText error' : 'materialDockStatusText'} title={status}>{status}</span>
-          {warningCount > 0 && <span className="materialTag">{warningCount} note{warningCount === 1 ? '' : 's'}</span>}
+          {doc && materialRef && (
+            <button
+              type="button"
+              className={['materialStatsButton', statsOpen && 'active'].filter(Boolean).join(' ')}
+              aria-expanded={statsOpen}
+              title="What this shader costs, and every message about it"
+              onClick={() => setStatsOpen((value) => !value)}
+            >
+              <Gauge size={12} aria-hidden="true" />
+              {stats.filter((entry) => entry.id === 'steps' || entry.used > 0).slice(0, 3).map((entry) => (
+                <StatChip key={entry.id} entry={entry} />
+              ))}
+              {warningCount > 0 && <span className="materialTag">{warningCount} note{warningCount === 1 ? '' : 's'}</span>}
+            </button>
+          )}
           {!expanded && (
             <IconButton
               size="sm"
@@ -246,16 +346,26 @@ export function ShaderGraphDock({
         </div>
       </header>
 
+      {open && statsOpen && doc && materialRef && (
+        <StatsPopover
+          stats={stats}
+          diagnostics={diagnostics}
+          titleOf={(nodeId) => {
+            const node = graph?.nodes.find((entry) => entry.id === nodeId);
+            return node ? nodeTitle(node, graph, doc) : null;
+          }}
+          onPick={(nodeId) => {
+            selectNodes([nodeId]);
+            setStatsOpen(false);
+          }}
+          onClose={() => setStatsOpen(false)}
+        />
+      )}
+
       {open && (
-        <div className="materialDockBody" role="tabpanel" aria-label={tab === 'graph' ? 'Shader graph' : 'TEV stages'}>
+        <div className={stagesShown ? 'materialDockBody has-stages' : 'materialDockBody'}>
           {!materialRef || !doc ? (
-            <EmptyState
-              icon={<Wand2 size={22} />}
-              title="No material selected"
-              description="Click something in the viewport and its shader graph appears here."
-            />
-          ) : tab === 'stages' ? (
-            <StagesTable stages={stages} />
+            <EmptyState icon={<Wand2 size={22} />} title="No material selected" />
           ) : graph ? (
             <>
               <GraphEditor
@@ -273,18 +383,104 @@ export function ShaderGraphDock({
                 rawStagesConvertible={rawStagesConvertible}
                 fitRequest={fitRequest}
                 contextKey={contextKey}
-                onSelectionChange={onSelectionChange}
-                selectionRequest={selectionRequest}
+                onSelectionChange={reportSelection}
+                selectionRequest={request}
+                previews={previews}
+                onPreviewNode={onPreviewNode}
+                previewNodeId={previewNodeId}
+                onStatus={onStatus}
                 emptyAction={presets.length > 0 ? <PresetMenu presets={presets} onApplyPreset={onApplyPreset} variant="default" /> : undefined}
               />
-              {helpOpen && <GraphHelpCard onClose={() => setHelpOpen(false)} />}
+              {stagesShown && (
+                <aside className="materialDockStages" aria-label="Compiled steps">
+                  <StagesTable
+                    stages={stages}
+                    highlighted={highlightedStages}
+                    onPickStage={(stage) => selectNodes(nodesOfStage(compiled, stage))}
+                  />
+                </aside>
+              )}
             </>
           ) : (
-            <EmptyState icon={<Wand2 size={22} />} title="Building the graph" description="Reading this material's TEV stages…" />
+            <EmptyState icon={<Wand2 size={22} />} title="Reading the material" />
           )}
         </div>
       )}
     </section>
+  );
+}
+
+/** "Steps 5/16", coloured as the budget fills. */
+function StatChip({ entry }: { entry: StatBudget }) {
+  return (
+    <span className={`materialStatChip is-${entry.tone}`} title={entry.help}>
+      {entry.label} {entry.used}/{entry.limit}
+    </span>
+  );
+}
+
+/**
+ * Unreal's Stats panel: every budget as a bar, then every message the compiler has about the
+ * graph, errors first. Clicking a message selects the node it is about.
+ */
+function StatsPopover({
+  stats,
+  diagnostics,
+  titleOf,
+  onPick,
+  onClose,
+}: {
+  stats: StatBudget[];
+  diagnostics: ReturnType<typeof sortedDiagnostics>;
+  titleOf: (nodeId: string) => string | null;
+  onPick: (nodeId: string) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+  return (
+    <aside className="materialStats" role="dialog" aria-label="Shader stats" data-graph-overlay>
+      <header className="materialStatsHeader">
+        <strong>Stats</strong>
+        <IconButton size="sm" variant="ghost" icon={<ChevronUp size={13} />} tooltip="Close" onClick={onClose} />
+      </header>
+      <ul className="materialStatsBudgets">
+        {stats.map((entry) => (
+          <li key={entry.id} className={`is-${entry.tone}`} title={entry.help}>
+            <span>{entry.label}</span>
+            <span className="materialStatsBar" aria-hidden="true">
+              <i style={{ width: `${Math.min(100, (entry.used / entry.limit) * 100)}%` }} />
+            </span>
+            <span className="materialStatsCount">{entry.used} of {entry.limit}</span>
+          </li>
+        ))}
+      </ul>
+      <strong className="materialStatsTitle">{diagnostics.length === 0 ? 'No messages' : `Messages (${diagnostics.length})`}</strong>
+      {diagnostics.length > 0 && (
+        <ul className="materialStatsMessages">
+          {diagnostics.map((diagnostic, index) => {
+            const title = diagnostic.nodeId ? titleOf(diagnostic.nodeId) : null;
+            return (
+              <li key={index} className={diagnostic.severity === 'error' ? 'is-error' : 'is-warning'}>
+                <AlertTriangle size={12} aria-hidden="true" />
+                {diagnostic.nodeId && title ? (
+                  <button type="button" onClick={() => onPick(diagnostic.nodeId!)} title="Show this node">
+                    <strong>{title}</strong> {diagnostic.message}
+                  </button>
+                ) : (
+                  <span>{diagnostic.message}</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </aside>
   );
 }
 
@@ -342,7 +538,7 @@ function PresetMenu({
         variant={variant}
         icon={<Wand2 size={13} />}
         active={anchor !== null}
-        tooltip="Replace this graph with a ready-made shader"
+        tooltip="Replace this graph with one of the ready-made looks"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         onClick={() => {
@@ -351,12 +547,12 @@ function PresetMenu({
           if (rect) setAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom + 4, right: rect.right });
         }}
       >
-        Start from…
+        Looks
       </Button>
       {anchor && (
         <MenuSurface
           anchor={anchor}
-          label="Shader presets"
+          label="Looks"
           minWidth={280}
           onClose={() => {
             closedAtRef.current = performance.now();
@@ -365,7 +561,7 @@ function PresetMenu({
           sections={[
             {
               id: 'presets',
-              title: 'Start from a preset',
+              title: 'Start from a look',
               items: presets.map((preset) => ({
                 id: preset.id,
                 label: (

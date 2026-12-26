@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconButton } from './Button';
 import { KbdSequence } from './Tooltip';
 
@@ -29,59 +29,57 @@ export const EDITOR_SHORTCUTS: ShortcutGroup[] = [
   {
     title: 'Selection',
     entries: [
-      { keys: 'A', description: 'Select every point in the active KMP section' },
-      { keys: 'Click', description: 'Select what is under the cursor' },
+      { keys: 'Click', description: 'Select what is under the cursor: a marker, an object or a piece of the track' },
       { keys: 'Ctrl+Click', description: 'Add to or remove from the selection' },
       { keys: 'Drag', description: 'Marquee-select in the viewport' },
+      { keys: 'Right-click', description: 'Actions for what is under the cursor' },
+      { keys: 'Ctrl+A', description: 'Select everything' },
+      { keys: 'Esc', description: 'Deselect, or go back to the Select tool' },
       { keys: 'Ctrl+C', description: 'Copy the selection' },
       { keys: 'Ctrl+V', description: 'Paste' },
       { keys: 'Ctrl+D', description: 'Duplicate the selection' },
       { keys: 'Delete', description: 'Delete the selection' },
+      { keys: 'Ctrl+L', description: 'Fill the gap between two matching objects' },
     ],
   },
   {
-    title: 'Transform',
+    title: 'Tools',
     entries: [
-      { keys: 'W', description: 'Move tool' },
-      { keys: 'E', description: 'Rotate tool' },
-      { keys: 'R', description: 'Scale tool' },
-      { keys: 'F', description: 'Frame the selection' },
+      { keys: 'Q', description: 'Select tool' },
+      { keys: 'Shift+P', description: 'Draw path: click the track to add route points' },
+      { keys: 'Shift+C', description: 'Draw checkpoints: drag across the track' },
+      { keys: 'W', description: 'Move' },
+      { keys: 'E', description: 'Rotate' },
+      { keys: 'R', description: 'Scale' },
       { keys: 'Drag', description: 'Scrub any number field left or right' },
       { keys: 'Shift+Drag', description: 'Scrub in fine steps' },
       { keys: 'Ctrl+Drag', description: 'Scrub in coarse steps' },
     ],
   },
   {
-    title: 'Create mode',
+    title: 'View',
     entries: [
-      { keys: 'F5', description: 'Test drive your track from the start line (Ctrl+Enter too)' },
-      { keys: 'Ctrl+Z', description: 'Undo the last change to your design' },
-      { keys: 'Ctrl+Shift+Z', description: 'Redo it (Ctrl+Y too)' },
-      { keys: 'Delete', description: 'Remove what is selected' },
-      { keys: 'Esc', description: 'Leave a test drive and come back to building' },
-      { keys: 'V', description: 'Select tool: click and drag things; Shift-drag a road point to raise it' },
-      { keys: 'R', description: 'Road tool: click the ground to draw; click the first point to close the loop' },
-      { keys: 'S', description: 'Sections tool: click the road to split it, drag an edge to move it' },
-      { keys: 'P', description: 'Pieces tool: place boosts, ramps, item boxes and hazards (Q / E change lane)' },
-      { keys: 'B', description: 'Paint tool: paint ground surfaces (Shift erases)' },
-      { keys: 'H', description: 'Sculpt tool: raise ground (Shift lowers, Ctrl smooths)' },
-      { keys: 'D', description: 'Scenery tool: click to place, drag to scatter, Shift-drag to erase' },
-      { keys: 'G', description: 'Start tool: click the main road to move the start line' },
-      { keys: 'T', description: 'Top view for planning (toggle)' },
-      { keys: 'F', description: 'Frame the selection, or the whole track' },
-      { keys: '[ ]', description: 'Smaller / larger brush' },
-      { keys: 'Enter', description: 'Finish drawing the road' },
+      { keys: 'F', description: 'Focus the selection' },
+      { keys: 'Right-drag', description: 'Look around' },
+      { keys: 'RMB+WASD', description: 'Fly through the track' },
+      { keys: 'Middle-drag', description: 'Pan' },
+      { keys: 'Alt+Left-drag', description: 'Orbit' },
+      { keys: 'G', description: 'Toggle Game view to hide editor helpers' },
+      { keys: 'H', description: 'Hide the selection' },
+      { keys: 'Alt+H', description: 'Show everything hidden' },
+      { keys: '[ ]', description: 'Smaller / larger piece of the track per click' },
+      { keys: 'Ctrl+Space', description: 'Open or fold the bottom drawer' },
     ],
   },
   {
-    title: 'Model mode',
+    title: 'Play',
     entries: [
-      { keys: '[', description: 'Narrow the mesh selection' },
-      { keys: ']', description: 'Widen the mesh selection' },
+      { keys: 'Alt+P', description: 'Drive the track' },
+      { keys: 'Esc', description: 'Stop driving' },
     ],
   },
   {
-    title: 'Blender viewport presets (Controls menu)',
+    title: 'Blender navigation',
     entries: [
       { keys: 'Right-click', description: 'Select in Blender 2.7; modern Blender uses left-click' },
       { keys: 'MMB', description: 'Orbit around the view pivot' },
@@ -102,6 +100,7 @@ export const EDITOR_SHORTCUTS: ShortcutGroup[] = [
       { keys: 'Right-drag', description: 'Pan the graph (middle-drag and Space+Drag too)' },
       { keys: 'Right-click', description: 'Add a node, or a node/wire menu over one' },
       { keys: 'Double-click', description: 'Open the add-node menu on empty space' },
+      { keys: 'Double-click a wire', description: 'Add a reroute dot to bend the wire' },
       { keys: 'Wheel', description: 'Zoom about the cursor (trackpad scroll pans, pinch zooms)' },
       { keys: 'Drag', description: 'Marquee-select on empty space' },
       { keys: 'F', description: 'Frame the selection, or everything' },
@@ -131,15 +130,21 @@ export const EDITOR_SHORTCUTS: ShortcutGroup[] = [
 /** Modal sheet listing every keyboard shortcut. Focus is trapped until it is closed. */
 export function ShortcutOverlay({ open, onClose, groups = EDITOR_SHORTCUTS }: { open: boolean; onClose: () => void; groups?: ShortcutGroup[] }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    closeRef.current?.focus();
+    const previous = document.activeElement;
+    setQuery('');
+    searchRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' || event.key === '?') {
         event.preventDefault();
-        onClose();
+        event.stopPropagation();
+        closeRef.current();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -156,20 +161,30 @@ export function ShortcutOverlay({ open, onClose, groups = EDITOR_SHORTCUTS }: { 
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, open]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
 
   if (!open) return null;
+  const needle = query.trim().toLowerCase();
+  const matches = groups.map(group => ({
+    ...group,
+    entries: group.entries.filter(entry => `${group.title} ${entry.keys} ${entry.description}`.toLowerCase().includes(needle)),
+  })).filter(group => group.entries.length);
 
   return (
     <div className="uiShortcutScrim" onPointerDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={dialogRef} className="uiShortcutSheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+      <div ref={dialogRef} className="uiShortcutSheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onKeyDown={event => event.stopPropagation()}>
         <header className="uiShortcutHeader">
           <h2>Keyboard shortcuts</h2>
-          <IconButton ref={closeRef} icon={<X size={15} />} tooltip="Close" variant="ghost" onClick={onClose} />
+          <input ref={searchRef} type="search" aria-label="Search shortcuts" placeholder="Search keys or actions" value={query} onChange={event => setQuery(event.target.value)} />
+          <IconButton icon={<X size={15} />} tooltip="Close" variant="ghost" onClick={onClose} />
         </header>
         <div className="uiShortcutColumns">
-          {groups.map((group) => (
+          {matches.length === 0 && <span role="status">No matching shortcuts</span>}
+          {matches.map((group) => (
             <section className="uiShortcutGroup" key={group.title}>
               <h3>{group.title}</h3>
               <dl>

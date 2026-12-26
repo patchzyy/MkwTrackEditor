@@ -14,8 +14,11 @@ function classNames(...values: Array<string | false | null | undefined>): string
 }
 
 /**
- * Underlined tab strip with the standard arrow-key roving-tabindex behaviour. Render the
- * matching panel yourself and give it `role="tabpanel"`.
+ * Tab strip with the standard arrow-key roving-tabindex behaviour. Render the matching panel
+ * yourself and give it `role="tabpanel"`.
+ *
+ * `variant="dock"` is Unreal's dock tab well ("Details | World"): tabs on a dark strip, the
+ * selected one the colour of the panel under it. `actions` sit at the right end of that strip.
  */
 export function Tabs<T extends string>({
   label,
@@ -23,13 +26,16 @@ export function Tabs<T extends string>({
   options,
   onChange,
   variant = 'underline',
+  actions,
   className,
 }: {
   label: string;
   value: T;
   options: ReadonlyArray<TabOption<T>>;
   onChange: (value: T) => void;
-  variant?: 'underline' | 'pill';
+  variant?: 'underline' | 'pill' | 'dock';
+  /** Controls at the right end of the strip (dock variant). */
+  actions?: ReactNode;
   className?: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -45,10 +51,10 @@ export function Tabs<T extends string>({
     });
   }
 
-  return (
+  const list = (
     <div
       ref={listRef}
-      className={classNames('uiTabs', `uiTabs--${variant}`, className)}
+      className={classNames('uiTabs', `uiTabs--${variant}`, !actions && className)}
       role="tablist"
       aria-label={label}
       onKeyDown={(event) => {
@@ -80,6 +86,13 @@ export function Tabs<T extends string>({
           </button>
         );
       })}
+    </div>
+  );
+  if (!actions) return list;
+  return (
+    <div className={classNames('uiTabsStrip', `uiTabsStrip--${variant}`, className)}>
+      {list}
+      <div className="uiTabsActions">{actions}</div>
     </div>
   );
 }

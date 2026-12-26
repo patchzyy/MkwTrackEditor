@@ -5,48 +5,6 @@
  * Tokens: docs/UI.md.
  */
 
-/* ---------------------------------------------------------------- breadcrumbs */
-
-.detailsCrumbs {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-}
-
-.detailsCrumb {
-  min-width: 0;
-  max-width: 50%;
-  padding: 2px var(--space-2);
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--accent-text);
-  font: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.detailsCrumb:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.detailsCrumb.is-current {
-  flex: 1;
-  max-width: none;
-  color: var(--text-secondary);
-  cursor: default;
-}
-
-.detailsCrumb.is-current:hover {
-  background: transparent;
-}
-
 /* ---------------------------------------------------------------- headers and hints */
 
 .detailsNote {
@@ -67,62 +25,8 @@
   background: var(--warning-soft);
 }
 
-/* ---------------------------------------------------------------- texture list (overview) */
-
-.detailsTextureList {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-2);
-}
-
 .detailsTextureAdd {
   display: flex;
-}
-
-.detailsTextureRows {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.detailsTextureRow {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
-}
-
-.detailsTextureRow:hover {
-  border-color: var(--border-hover);
-  background: var(--surface-3);
-}
-
-.detailsTextureOpen {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-2);
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.detailsTextureOpen:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: -2px;
-  border-radius: var(--radius-md);
 }
 
 .detailsTextureThumb {
@@ -138,56 +42,6 @@
 .detailsTextureThumb > * {
   width: 100%;
   height: 100%;
-}
-
-.detailsTextureText {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.detailsTextureName {
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detailsTextureFacts {
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detailsTextureChevron {
-  flex: none;
-  color: var(--text-dim);
-}
-
-/* Reorder / remove are there, but only once the row is pointed at, so the list reads as a list. */
-.detailsTextureActions {
-  position: absolute;
-  top: 50%;
-  right: 22px;
-  display: flex;
-  gap: 1px;
-  padding: 1px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-3);
-  opacity: 0;
-  transform: translateY(-50%);
-  transition: opacity var(--dur-fast) var(--ease);
-}
-
-.detailsTextureRow:hover .detailsTextureActions,
-.detailsTextureRow:focus-within .detailsTextureActions {
-  opacity: 1;
 }
 
 /* ---------------------------------------------------------------- one texture */
@@ -336,4 +190,564 @@
 
 .materialInspector .propertyGrid label.uiField > .uiFieldControl {
   grid-column: 2;
+}
+
+/* ---------------------------------------------------------------- coordinates and animation */
+
+/* A texture's coordinate chain, one line per node; each line selects its node. */
+.detailsCoordList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--space-2) var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.detailsCoordLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 24px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+
+button.detailsCoordLine {
+  cursor: pointer;
+}
+
+button.detailsCoordLine:hover {
+  border-color: var(--border-hover);
+  color: var(--text);
+}
+
+.detailsCoordLine > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detailsCoordAdd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0 var(--space-3) var(--space-2);
+}
+
+/* The keyframe editor: the curve over the clip, its tools, the selected key's fields. */
+.animKeyEditor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+.animCurve {
+  position: relative;
+  margin: 0 var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  overflow: hidden;
+}
+
+.animCurve svg {
+  display: block;
+  touch-action: none;
+}
+
+.animCurveAxis {
+  stroke: var(--border-strong);
+  stroke-dasharray: 3 3;
+}
+
+.animCurveLine {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.animCurveKey {
+  fill: var(--surface-input);
+  stroke: var(--accent-text);
+  stroke-width: 2;
+  cursor: grab;
+}
+
+.animCurveKey.selected {
+  fill: var(--selection-viewport);
+  stroke: var(--selection-viewport);
+}
+
+.animCurveHint {
+  position: absolute;
+  right: var(--space-2);
+  bottom: 2px;
+  color: var(--text-dim);
+  font-size: var(--font-size-2xs);
+  pointer-events: none;
+}
+
+.animKeyTools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0 var(--space-3);
+}
+
+.animKeyToolsSpacer {
+  flex: 1;
+}
+
+/* The five things a UV animation can move, each with how it is driven. */
+.animTrackList {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.animTrack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 2px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.animTrack.selected {
+  background: var(--surface-hover);
+}
+
+.animTrackName {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.animTrack.selected .animTrackName {
+  color: var(--text);
+}
+
+.animTrackName span {
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The animated colour's gradient: the strip is the clip, a stop is a colour at a moment. */
+.animGradient {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+
+.animGradientStrip {
+  position: relative;
+  height: 22px;
+  margin: 0 calc(var(--space-3) + 6px);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: copy;
+  touch-action: none;
+}
+
+.animGradientStop {
+  position: absolute;
+  top: -3px;
+  width: 12px;
+  height: 28px;
+  margin-left: -6px;
+  border: 2px solid var(--text-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: grab;
+}
+
+.animGradientStop.selected {
+  border-color: var(--selection-viewport);
+}
+
+.animStopList,
+.animFrameList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.animStop {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.animFrame {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.animFrameFields {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.animFrameActions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* ---------------------------------------------------------------- simple material Details */
+
+.lookGallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.propRowControl > .lookGallery {
+  padding: 0;
+  width: 100%;
+}
+
+.lookGallery.is-compact {
+  grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+  gap: var(--space-1);
+}
+
+.lookTile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 46px;
+  padding: var(--space-2) var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.lookGallery.is-compact .lookTile {
+  min-height: 36px;
+  font-size: var(--font-size-2xs);
+}
+
+.lookTile:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.lookTile:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.lookTile.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text-strong);
+}
+
+.lookTile.is-custom {
+  cursor: default;
+}
+
+.lookTile:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lookTileName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lookActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.materialBlocked {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--space-3) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  font-size: var(--font-size-xs);
+}
+
+.materialBlocked > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.materialBlocked svg {
+  flex: none;
+}
+
+.materialNotes {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) + var(--space-4));
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.materialBackBar {
+  display: flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-2) 0;
+}
+
+/* Texture cards */
+
+.textureCards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.textureCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed);
+}
+
+.propRowControl > .textureCard {
+  flex: 1;
+  min-width: 0;
+}
+
+.textureCard.isDragTarget {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.textureCardMain {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  min-width: 0;
+}
+
+.textureCardThumb {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+}
+
+.textureCard.is-compact .textureCardThumb {
+  width: 36px;
+  height: 36px;
+}
+
+.textureCardThumb > * {
+  width: 100%;
+  height: 100%;
+}
+
+.textureCardText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.textureCardTitle {
+  color: var(--text-strong);
+  font-size: var(--font-size-xs);
+}
+
+.textureCardFacts {
+  color: var(--text-dim);
+  font-size: var(--font-size-2xs);
+}
+
+.textureCardActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.textureCardSpacer {
+  flex: 1;
+}
+
+.textureCardMapping {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-1);
+}
+
+.textureCardMappingToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.textureCardMappingToggle:hover {
+  color: var(--text);
+}
+
+.textureCardMappingBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) 0 var(--space-1);
+}
+
+.textureCardMappingBody .materialRow {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.materialRowLabel {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.textureCardMappingAdd {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* Value controls */
+
+.materialSlider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+
+.materialSliderRange {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  appearance: none;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(to right, var(--accent) var(--slider-fill, 0%), var(--surface-4) var(--slider-fill, 0%));
+  cursor: pointer;
+}
+
+.materialSliderRange::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.materialSliderRange::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.materialSliderValue {
+  flex: none;
+  width: 36px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.materialColourPair,
+.materialVector {
+  display: flex;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+
+.materialVector > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.materialQuick {
+  display: flex;
+  flex-direction: column;
+}
+
+.lookGallery > .uiTooltipAnchor {
+  display: flex;
+  min-width: 0;
+}
+
+.lookGallery > .uiTooltipAnchor > .lookTile {
+  flex: 1;
+  min-width: 0;
 }

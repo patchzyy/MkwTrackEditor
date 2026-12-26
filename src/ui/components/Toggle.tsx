@@ -6,8 +6,8 @@ function classNames(...values: Array<string | false | null | undefined>): string
 }
 
 /**
- * On/off control. `variant="switch"` is the pill used in property rows; `variant="checkbox"`
- * is the compact box used in lists and visibility popovers.
+ * On/off control, drawn as Unreal's checkbox. `variant="switch"` keeps `role="switch"` for
+ * property rows; `variant="checkbox"` is the plain checkbox for lists and popovers.
  */
 export function Toggle({
   checked,
@@ -49,7 +49,7 @@ export function Toggle({
         onChange={(event) => onChange(event.currentTarget.checked)}
       />
       <span className="uiToggleVisual" aria-hidden="true">
-        {variant === 'checkbox' && (indeterminate ? <Minus size={11} /> : checked ? <Check size={11} /> : null)}
+        {indeterminate ? <Minus size={11} strokeWidth={3} /> : checked ? <Check size={11} strokeWidth={3} /> : null}
       </span>
       {!hideLabel && (
         <span className="uiToggleCopy">

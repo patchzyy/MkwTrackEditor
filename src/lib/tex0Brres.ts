@@ -7,6 +7,9 @@
  * synchronous and dependency-free. Everything in BRRES is big-endian.
  */
 
+import { TexFormat, TexPalette } from '../../vendor/noclip.website/src/gx/gx_enum';
+import type { BrresSubFileRaw } from './brres/brresRaw';
+
 const BRES_MAGIC = 'bres';
 const ROOT_MAGIC = 'root';
 const TEX0_MAGIC = 'TEX0';
@@ -44,10 +47,6 @@ export interface Tex0Location {
   maxLOD: number;
 }
 
-export interface Tex0PatchResult {
-  data: Uint8Array;
-}
-
 interface ResDicEntry {
   name: string;
   offset: number;
@@ -55,6 +54,23 @@ interface ResDicEntry {
 
 function viewOf(buffer: Uint8Array): DataView {
   return new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+}
+
+export function isIndexedTexture(format: number): boolean {
+  return format === TexFormat.C4 || format === TexFormat.C8 || format === TexFormat.C14X2;
+}
+
+export function readPalette(entry: BrresSubFileRaw): { format: TexPalette; data: Uint8Array } | null {
+  if (entry.magic !== 'PLT0' || entry.data.length < 0x20) return null;
+  const view = viewOf(entry.data);
+  const version = view.getUint32(0x08);
+  if (version !== 1 && version !== 3) return null;
+  const offset = view.getUint32(0x10);
+  const format = view.getUint32(0x18);
+  const count = view.getUint16(0x1c);
+  const end = offset + 2 * count;
+  if (format > TexPalette.RGB5A3 || !count || offset < 0x20 || end > entry.data.length) return null;
+  return { format, data: entry.data.subarray(offset, end) };
 }
 
 function readMagic(buffer: Uint8Array, offset: number): string {

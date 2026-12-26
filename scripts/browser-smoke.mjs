@@ -1,4 +1,4 @@
-// Headless browser smoke test.
+// Browser smoke test.
 //
 // Boots the app in a real browser against a real .szs track, waits for the app to POST a
 // readiness report back, and asserts the renderer actually got a track on screen.
@@ -48,13 +48,17 @@ const browserPath = firstExisting('browser', process.env.BROWSER_PATH ?? process
   '/mnt/c/Program Files/Google/Chrome/Application/chrome.exe',
 ]);
 
-// The app's WebGL2 init rejects SwiftShader outright, so a real GPU backend is tried first.
-// The later attempts exist so the script still gets as far as it can on a GPU-less host.
+// Headless Edge can lose hardware WebGL2. Use the same off-screen window as the editor probes.
 const launchProfiles = [
-  { name: 'angle-default', flags: ['--use-angle=default'] },
-  { name: 'angle-d3d11', flags: ['--use-angle=d3d11'] },
-  { name: 'swiftshader', flags: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
+  { name: 'angle-default', flags: ['--headless=new', '--use-angle=default'] },
 ];
+if (process.platform === 'win32' || browserPath.startsWith('/mnt/')) {
+  launchProfiles.unshift({
+    name: 'offscreen',
+    flags: ['--window-position=-2400,-2400', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
+  });
+  launchProfiles.push({ name: 'angle-d3d11', flags: ['--headless=new', '--use-angle=d3d11'] });
+}
 
 const trackServer = createServer((request, response) => {
   if (request.url !== '/track.szs' && request.url !== '/Common.szs') {
@@ -104,9 +108,7 @@ const callbackServer = createServer((request, response) => {
   request.on('end', () => {
     try {
       latestSmokeReport = JSON.parse(body);
-      // We decide readiness here rather than trusting report.ready, so this script owns its
-      // own pass/fail criteria. See normalizeReport() for why report.rendered is unreliable.
-      if (checkFailure(normalizeReport(latestSmokeReport)) === null) resolveSmokeReady(latestSmokeReport);
+      if (checkFailure(latestSmokeReport) === null) resolveSmokeReady(latestSmokeReport);
     } catch (error) {
       console.error('Failed to handle smoke report:', error);
     }
@@ -139,7 +141,7 @@ try {
     resetSmokeReady();
     const userDataDir = makeUserDataDir();
     try {
-      console.log(`Launching headless browser (${profile.name})...`);
+      console.log(`Launching browser (${profile.name})...`);
       report = (await runBrowser(buildUrl(), smokeReady, profile, userDataDir)).report;
       console.log(`Readiness report received (${profile.name}).`);
       break;
@@ -174,20 +176,12 @@ function requiredChecks() {
   ['hasSmokeSelectedGobjRendered', 'did not confirm that a newly added object received a real renderer-backed GOBJ instance'],
   ['hasSmokeSelectedGobjSnapped', 'did not confirm that the smoke-placed object snapped onto collision'],
   ['hasSmokeMouseLook', 'did not confirm that right-drag mouse look rotates the noclip camera'],
+  ['hasSmokeUndoRedo', 'did not duplicate, undo and redo a placed object'],
   ['hasAvailableObjectResource', 'did not expose any available real object resource in the content browser'],
   ['hasObjectThumbnailImage', 'did not render an image-backed thumbnail for an available object resource'],
-  ['hasInspectorToggle', 'did not expose the collapsible inspector control'],
+  ['hasInspectorToggle', 'did not expose the side panel control'],
   ['hasContentBrowserToggle', 'did not expose the collapsible content browser control'],
   ];
-}
-
-// src/ui/App.tsx computes `rendered` as rendererStatus.includes('sigma'), but the status it
-// matches against reads e.g. "Z0.szs Sigma", so the case-sensitive test never fires and the
-// app's own `ready` flag can never go true. Recompute it case-insensitively here.
-// TODO: drop this once App.tsx does the comparison case-insensitively.
-function normalizeReport(report) {
-  const rendered = report.rendered || /\bsigma\b/i.test(String(report.rendererStatus ?? ''));
-  return { ...report, rendered };
 }
 
 function checkFailure(report) {
@@ -200,8 +194,7 @@ function checkFailure(report) {
   return null;
 }
 
-function assertReport(rawReport) {
-  const report = normalizeReport(rawReport);
+function assertReport(report) {
   const failure = checkFailure(report);
   if (failure !== null) throw new Error(`${failure}\n${summarizeReport(report)}`);
 }
@@ -238,7 +231,6 @@ function runBrowser(targetUrl, ready, profile, userDataDir) {
     const child = spawn(
       browserPath,
       [
-        '--headless=new',
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-extensions',
@@ -305,6 +297,7 @@ function summarizeReport(report, stderr = '') {
       hasSmokeSelectedGobjRendered: report.hasSmokeSelectedGobjRendered,
       hasSmokeSelectedGobjSnapped: report.hasSmokeSelectedGobjSnapped,
       hasSmokeMouseLook: report.hasSmokeMouseLook,
+      hasSmokeUndoRedo: report.hasSmokeUndoRedo,
       hasAvailableObjectResource: report.hasAvailableObjectResource,
       hasObjectThumbnailImage: report.hasObjectThumbnailImage,
       hasInspectorToggle: report.hasInspectorToggle,

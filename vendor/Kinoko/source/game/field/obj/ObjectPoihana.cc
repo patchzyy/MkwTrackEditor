@@ -2,6 +2,13 @@
 
 #include "game/field/CollisionDirector.hh"
 
+#include "game/kart/KartCollide.hh"
+#include "game/kart/KartMove.hh"
+#include "game/kart/KartObjectManager.hh"
+
+#include "game/system/RaceConfig.hh"
+#include "game/system/RaceManager.hh"
+
 namespace Kinoko::Field {
 
 /// @addr{0x80747198}
@@ -42,7 +49,119 @@ void ObjectPoihana::init() {
     m_accel = EGG::Vector3f(0.0f, -1.2f, 0.0f);
     m_radius = 100.0f;
     m_heightOffset = -160.0f;
-    m_nextStateId = 0;
+    s16 range = static_cast<s16>(m_mapObj->setting(1));
+    m_range = range > 0 ? static_cast<f32>(range) : 4000.0f;
+    const auto &player = System::RaceConfig::Instance()->raceScenario().players[0];
+    m_race = player.type == System::RaceConfig::Player::Type::Local;
+    m_animationFrame = 0.0f;
+    m_hit = false;
+    m_chased = false;
+    m_nextStateId = Walk;
+}
+
+/// @addr{0x80749378}
+Kart::Reaction ObjectPoihana::onCollision(Kart::KartObject *kartObj, Kart::Reaction reactionOnKart,
+        Kart::Reaction reactionOnObj, EGG::Vector3f & /*hitDepth*/) {
+    constexpr auto THROW = static_cast<Kart::Reaction>(6);
+    if (!m_hit && !isThrowing() &&
+            (reactionOnObj == Kart::Reaction::UNK_4 || reactionOnObj == THROW)) {
+        m_hit = true;
+        m_hitPos = kartObj->pos();
+    }
+
+    return reactionOnKart;
+}
+
+/// @addr{0x80747F60}
+bool ObjectPoihana::canChase(const Kart::KartObject &kart) const {
+    EGG::Vector3f delta = curPos() - kart.pos();
+    if (EGG::Mathf::abs(delta.x) > 7000.0f || EGG::Mathf::abs(delta.z) > 7000.0f) {
+        return false;
+    }
+
+    if (EGG::Mathf::abs(kart.speed()) <= 30.0f) {
+        return true;
+    }
+
+    EGG::Vector3f travel = kart.move()->vel1Dir() * (kart.speed() > 0.0f ? 1.0f : -1.0f);
+    travel.normalise2();
+    delta.normalise2();
+    return delta.dot(travel) >= -0.3f;
+}
+
+bool ObjectPoihana::inRange() const {
+    EGG::Vector3f delta = curPos() - m_initPos;
+    delta.y = 0.0f;
+    return delta.length() <= m_range;
+}
+
+/// @addr{0x80749924}
+void ObjectPoihana::calcWalk() {
+    bool nearby = m_race && canChase(*Kart::KartObjectManager::Instance()->object(0));
+    calcStep();
+    calcMovement();
+    m_animationFrame += 1.0f;
+
+    if (m_hit) {
+        m_nextStateId = m_race ? Throw : MovingThrow;
+    } else if (nearby && m_currentFrame + 1 >= (m_chased ? 240u : 30u) && inRange()) {
+        m_nextStateId = Chase;
+    }
+}
+
+/// @addr{0x80747CFC, 0x80749B00}
+void ObjectPoihana::calcChase() {
+    const auto &kart = *Kart::KartObjectManager::Instance()->object(0);
+    bool nearby = canChase(kart);
+    EGG::Vector3f front = kart.bodyFront() * (kart.speed() > 0.0f ? 1.0f : -1.0f);
+    front.y = 0.0f;
+    EGG::Vector3f delta = curPos() - kart.pos();
+    m_targetPos = kart.pos();
+    if (delta.dot(front) > 0.0f && front.squaredLength() > std::numeric_limits<f32>::epsilon()) {
+        m_targetPos += Project(delta, front) * 0.7f;
+    }
+
+    m_targetVel = calcDir() * (m_currentFrame >= 19 ? 18.9f : 0.0f);
+    if (m_currentFrame >= 18) {
+        m_animationFrame += 2.7f;
+    }
+
+    calcCurRot(0.1f);
+    calcUp(0.4f);
+    m_vel = Interpolate(1.0f, m_vel, m_targetVel);
+    calcMovement();
+    if (m_hit) {
+        m_nextStateId = Throw;
+    } else if (!nearby || !inRange()) {
+        m_nextStateId = Walk;
+    }
+}
+
+/// @addr{0x80749F70, 0x8074A18C}
+void ObjectPoihana::enterThrow() {
+    m_hit = false;
+    m_animationFrame = 0.0f;
+    if (m_currentStateId == Throw) {
+        m_vel.setZero();
+        m_targetVel.setZero();
+        m_targetPos = m_hitPos;
+        calcDir();
+        calcUp(1.0f);
+    }
+}
+
+/// @addr{0x8074A104, 0x8074A1DC}
+void ObjectPoihana::calcThrow() {
+    if (m_currentStateId == MovingThrow) {
+        calcStep();
+        if (m_currentFrame >= 50) {
+            m_nextStateId = ResumeWalk;
+        }
+    } else if (m_currentFrame >= 80) {
+        m_nextStateId = Walk;
+    }
+    calcMovement();
+    m_animationFrame = static_cast<f32>(m_currentFrame);
 }
 
 /// @addr{0x80747530}
@@ -110,19 +229,28 @@ void ObjectPoihana::calcStep() {
     constexpr f32 TARGET_DIST_THRESHOLD = 200.0f;
 
     if (m_walkState == WalkState::NeedTarget) {
-        // psuedo-random number generator based on current position of the Poihana
-        EGG::Vector3f pos = curPos();
-        f32 sum = EGG::Mathf::abs(pos.x + pos.z);
-        s32 tmp1 = static_cast<s32>(COARSE_SCALAR * sum);
-        s32 tmp2 = static_cast<s32>(FINE_SCALAR * sum);
-        s32 remSum = (tmp1 % MOD) + (tmp2 % MOD);
-        f32 x = INV_MOD * static_cast<f32>(remSum % MOD);
-        f32 z = INV_MOD * static_cast<f32>(remSum * 7 % MOD);
+        f32 x, z, distance;
+        if (m_race) {
+            auto &random = System::RaceManager::Instance()->random();
+            x = random.getF32();
+            z = random.getF32();
+            distance = random.getF32();
+        } else {
+            // Time trials derive the target from the current position.
+            EGG::Vector3f pos = curPos();
+            f32 sum = EGG::Mathf::abs(pos.x + pos.z);
+            s32 tmp1 = static_cast<s32>(COARSE_SCALAR * sum);
+            s32 tmp2 = static_cast<s32>(FINE_SCALAR * sum);
+            s32 remSum = (tmp1 % MOD) + (tmp2 % MOD);
+            x = INV_MOD * static_cast<f32>(remSum % MOD);
+            z = INV_MOD * static_cast<f32>(remSum * 7 % MOD);
+            distance = INV_MOD * static_cast<f32>(remSum * 3 % MOD);
+        }
 
         EGG::Vector3f dir = EGG::Vector3f(x - CLAMP, 0.0f, z - CLAMP);
         dir.normalise2();
 
-        f32 scalar = RAND_POS_RANGE * (INV_MOD * static_cast<f32>(remSum * 3 % MOD)) + RAND_POS_MIN;
+        f32 scalar = RAND_POS_RANGE * distance + RAND_POS_MIN;
         m_targetPos = m_initPos + dir * scalar;
 
         calcDir();
@@ -147,24 +275,25 @@ void ObjectPoihana::calcStep() {
     }
 
     calcCurRot(0.1f);
-    calcUp();
+    calcUp(0.1f);
 
     m_vel = Interpolate(0.05f, m_vel, m_targetVel);
 }
 
 /// @addr{0x80749610}
-void ObjectPoihana::calcDir() {
+EGG::Vector3f ObjectPoihana::calcDir() {
     EGG::Vector3f delta = m_targetPos - curPos();
     delta.y = 0.0f;
     if (delta.squaredLength() > std::numeric_limits<f32>::epsilon()) {
         delta.normalise2();
         m_dir = delta;
     }
+    return delta;
 }
 
 /// @addr{0x807496C4}
-void ObjectPoihana::calcUp() {
-    EGG::Vector3f up = Interpolate(0.1f, m_workMat.base(2), m_dir);
+void ObjectPoihana::calcUp(f32 t) {
+    EGG::Vector3f up = Interpolate(t, m_workMat.base(2), m_dir);
     if (up.squaredLength() > std::numeric_limits<f32>::epsilon()) {
         up.normalise2();
     } else {

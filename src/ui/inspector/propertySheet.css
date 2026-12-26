@@ -1,35 +1,46 @@
 /*
- * The Details panel look, shared by every mode: search box, collapsible categories, the empty
- * state, and the pill/label bits of a property row. The rows themselves are styled where the
- * markup lives (`.propertyGrid label` in src/styles.css, `.uiField` in components.css,
- * `.cameraField` in camera.css) so unconverted code gets the same look.
+ * The Details look, shared by every selection: header, search box, flat collapsible
+ * categories and dense label/value rows. Older row markup (`.propertyGrid label`, `.uiField`,
+ * `.cameraField`) is tightened here too so every panel reads the same.
  */
 
 .detailsSheet {
-  display: grid;
-  align-content: start;
-  gap: var(--space-3);
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  padding-bottom: var(--space-5);
+}
+
+/* The sheet owns its insets; a padded host would double them. */
+.paneBody:has(> .detailsSheet),
+.paneBody:has(> .detailsEmpty) {
+  padding: 0;
+}
+
+.detailsSheet > .inspectorHeader {
+  padding: var(--space-3) var(--space-3) var(--space-2);
 }
 
 /* --- search ----------------------------------------------------------------- */
 
 .detailsSearch {
   position: sticky;
-  top: calc(var(--space-4) * -1);
+  top: 0;
   z-index: 3;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 28px;
-  margin: calc(var(--space-4) * -1) calc(var(--space-4) * -1) 0;
-  padding: 0 var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
+  height: 26px;
+  margin: 0 var(--space-3) var(--space-2);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
-  background: var(--surface-1);
+  background: var(--surface-input);
 }
 
 .detailsSearch:focus-within {
+  border-color: var(--accent-border);
   color: var(--accent-text);
 }
 
@@ -82,15 +93,20 @@
 
 /* --- categories --------------------------------------------------------------- */
 
+.detailsCategories {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
 .detailsCategory {
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
   background: var(--surface-1);
 }
 
 .detailsCategory.is-filtered,
-.detailsCategory:not(.isDisclosure):has(> .detailsCategoryBody:empty) {
+.detailsCategory:has(> .detailsCategoryBody:empty) {
   display: none;
 }
 
@@ -99,10 +115,9 @@
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  height: 28px;
+  height: 24px;
   padding: 0 var(--space-3);
   border: 0;
-  border-radius: var(--radius-md);
   color: var(--text);
   background: var(--surface-3);
   font: inherit;
@@ -110,12 +125,6 @@
   font-weight: 600;
   text-align: left;
   cursor: pointer;
-}
-
-.detailsCategory.is-open > .detailsCategoryBar {
-  border-bottom: 1px solid var(--border);
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
 }
 
 .detailsCategoryBar:hover {
@@ -132,21 +141,12 @@
   color: var(--text-muted);
 }
 
-.detailsCategoryName {
+.detailsCategoryName,
+.detailsCategoryTip {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.detailsCategoryHelp {
-  flex: 0 0 auto;
-  color: var(--text-dim);
-  cursor: help;
-}
-
-.detailsCategoryHelp:hover {
-  color: var(--accent-text);
 }
 
 .detailsCategoryBadge {
@@ -160,9 +160,9 @@
   white-space: nowrap;
 }
 
-.detailsCategoryBadge.isQuiet {
-  color: var(--text-dim);
-  font-weight: 400;
+.detailsCategory.isAdvanced > .detailsCategoryBar {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .detailsCategory:not(.is-open) > .detailsCategoryBody {
@@ -170,41 +170,61 @@
 }
 
 /* While searching, a collapsed category still shows what matched. */
-.detailsSheet[data-searching='true'] .detailsCategory.isDisclosure.is-open > .detailsCategoryBody,
-.detailsSheet[data-searching='true'] .detailsCategory:not(.isDisclosure) > .detailsCategoryBody {
-  display: block;
+.detailsSheet[data-searching='true'] .detailsCategory > .detailsCategoryBody {
+  display: flex;
 }
 
 .detailsCategoryBody {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 
-.detailsCategoryBody:not(:empty) {
-  padding: var(--space-1) 0;
+/* A category inside a category (Advanced keeps its groups apart) reads as a sub-heading. */
+.detailsCategoryBody .detailsCategory > .detailsCategoryBar {
+  height: 22px;
+  padding-left: var(--space-5);
+  color: var(--text-muted);
+  background: var(--surface-2);
+  font-weight: 500;
 }
 
-/* Loose content inside a category (buttons, notes, lists) keeps the row inset. */
 .detailsCategoryBody > .propertyGrid,
-.detailsCategoryBody > .cameraFields,
-.detailsCategoryBody > .detailsCategoryBody {
+.detailsCategoryBody > .cameraFields {
   margin: 0;
 }
 
-.detailsCategoryBody > :not(.propertyGrid):not(.uiFieldGroup):not(.cameraFields):not(.cameraField):not(.uiField):not(.propRow):not(.detailsCategory) {
-  margin: 0 var(--space-3);
+/* Loose content inside a category (buttons, notes, previews) keeps the row inset. */
+.detailsCategoryBody > :not(.propertyGrid, .uiFieldGroup, .cameraFields, .cameraField, .uiField, .propRow, .detailsCategory, .detailsWarning) {
+  margin: var(--space-1) var(--space-3);
 }
 
-.detailsCategoryBody > .detailsNote,
-.detailsCategoryBody > .inspectorNote {
-  margin: var(--space-2) var(--space-3);
+/* --- rows ----------------------------------------------------------------------- */
+
+.detailsSheet .propRow,
+.detailsSheet .propertyGrid label:not(.uiField) {
+  grid-template-columns: minmax(72px, 38%) minmax(0, 1fr);
+  gap: 0 var(--space-2);
+  min-height: 24px;
+  padding: 1px var(--space-2) 1px var(--space-3);
+  border-bottom: 0;
 }
 
-.detailsCategoryBody .detailsCategory {
-  margin: var(--space-2) var(--space-3);
+.detailsSheet .propRow.isWide {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1) 0;
+  padding-top: 3px;
+  padding-bottom: 4px;
 }
 
-/* --- rows built by PropertyRow --------------------------------------------- */
+/* Location, Rotation, Scale: label and X/Y/Z on one line, like the engine editors. */
+.detailsSheet .propRow.isVector {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+.propRow.isVector .uiVectorInput {
+  gap: var(--space-1);
+}
 
 .propRowLabel {
   min-width: 0;
@@ -214,22 +234,22 @@
   white-space: nowrap;
 }
 
-.propRowLabelText {
+.propRowLabelText,
+.propRowTip {
   display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.propRowTip {
-  display: block;
-  min-width: 0;
+.propRow.hasHelp .propRowLabelText {
+  cursor: help;
 }
 
 .propRowControl {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
 }
 
@@ -245,37 +265,45 @@
   white-space: nowrap;
 }
 
-/* --- empty state ------------------------------------------------------------ */
-
-.detailsEmpty {
-  display: grid;
-  justify-items: center;
-  gap: var(--space-3);
-  padding: var(--space-6) var(--space-4) var(--space-5);
-  color: var(--text-dim);
-  text-align: center;
+.propRowReset,
+.propRowResetSpace {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
 }
 
-.detailsEmpty p {
-  max-width: 220px;
-  margin: 0;
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
-}
-
-.detailsEmptyIcon {
+.propRowResetTip {
+  flex: 0 0 auto;
   display: inline-flex;
-  color: var(--text-dim);
-  opacity: 0.8;
 }
 
-.detailsLine {
-  display: flex;
+.propRowReset {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  min-height: 28px;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--accent-text);
+  background: transparent;
+  cursor: pointer;
+}
+
+.propRowReset:hover {
+  color: var(--text);
+  background: var(--surface-raised);
+}
+
+/* The selected things disagree: the shown value is only the first one's. */
+.propRow.is-mixed .propRowLabelText::after {
+  content: ' · mixed';
+  color: var(--warning-text);
+  font-size: var(--font-size-xs);
+}
+
+.propRow.is-mixed .propRowControl input,
+.propRow.is-mixed .propRowControl select {
+  color: var(--text-dim);
 }
 
 /* `.propertyGrid span` colours every span as a value; labels and units are not values. */
@@ -291,7 +319,7 @@
   font-size: var(--font-size-xs);
 }
 
-/* A read-only value in a property row. */
+/* A read-only value in a row. */
 .propRowValue {
   min-width: 0;
   overflow: hidden;
@@ -299,4 +327,196 @@
   font-size: var(--font-size-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Segmented choices sized to the row. */
+.propSegment {
+  width: 100%;
+}
+
+/* Controls stacked in one wide row. */
+.propStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.objectPicker {
+  gap: var(--space-1);
+}
+
+.objectPickerFilter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--text-dim);
+}
+
+.objectPickerFilter > svg {
+  position: absolute;
+  left: 6px;
+  pointer-events: none;
+}
+
+.objectPickerFilter > .objectPickerSearch {
+  flex: 1 1 auto;
+  padding-left: 22px;
+}
+
+.objectPickerFilter > .browserSearchClear {
+  position: absolute;
+  right: 4px;
+}
+
+.objectPickerCount {
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+}
+
+/* A row of small buttons in the value column. */
+.propActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.propActions > .uiSelect,
+.propActions > .objectPicker {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.propActionsMenu {
+  display: inline-flex;
+  margin-left: auto;
+}
+
+/* A reference to another thing: its name, then a jump button. */
+.propLink {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.propLinkTarget {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.propLinkText {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--accent-text);
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.propLinkAction {
+  flex: 0 0 auto;
+  display: inline-flex;
+}
+
+/* Group connections as removable chips. */
+.propChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.propChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.propChip:hover {
+  border-color: var(--danger-border, var(--border-strong));
+  color: var(--danger-text);
+}
+
+.propChipAdd {
+  max-width: 110px;
+}
+
+.propChipsEmpty {
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+}
+
+/* One line of warning inside a category. */
+.detailsWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-1) var(--space-3);
+  color: var(--warning-text);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+}
+
+.detailsWarning > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+/* --- empty state ------------------------------------------------------------ */
+
+.detailsEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-5) var(--space-3);
+  color: var(--text-dim);
+}
+
+.detailsEmpty p {
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.detailsEmptyIcon {
+  display: inline-flex;
+  color: var(--text-dim);
+}
+
+.detailsLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 24px;
+  padding: 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.detailsWarningLink {
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.detailsWarningLink:hover {
+  text-decoration: underline;
 }

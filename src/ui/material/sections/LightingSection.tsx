@@ -1,136 +1,157 @@
-import type { GxChannelDoc, GxMaterialDoc } from '../../../lib/gxMaterial';
-import { ColorField, EmptyState, Field, FieldGroup, Select, Toggle } from '../../components';
-import { ATTENUATION_FUNCTION_OPTIONS, COLOR_SRC_OPTIONS, DIFFUSE_FUNCTION_OPTIONS } from '../gxOptions';
+import { AlertTriangle } from 'lucide-react';
+import type { GxMaterialDoc } from '../../../lib/gxMaterial';
+import { Button, ColorField, Field, FieldGroup, Select, type SelectOption } from '../../components';
+import { AdvancedBlock } from '../AdvancedBlock';
+import { colorToRgb255, patchChannel, rgb255ToColor } from '../materialDoc';
 import type { MaterialDocChange } from '../MaterialInspector';
-import { colorToRgb255, patchChannel, patchChannelControl, rgb255ToColor, toggleLitMaskBit } from '../materialDoc';
+import {
+  LIGHT_FROM_CHOICES,
+  TRACK_LIGHT_COUNT,
+  ambientOverridden,
+  getLightFrom,
+  getTrackLight,
+  litWithoutTrackLight,
+  setLightFrom,
+  setTrackLight,
+  type LightFrom,
+} from '../materialSimple';
+import { LightingChannelsSection } from './LightingChannelsSection';
 
-const CHANNEL_NAMES = ['Channel 1', 'Channel 2'];
+const LIGHT_FROM_LABELS: Record<LightFrom, string> = {
+  baked: 'Baked (vertex colours)',
+  sceneBaked: 'Track lights × baked',
+  scene: 'Track lights',
+  flat: 'Flat colour',
+};
+
+const LIGHT_FROM_HELP: Record<LightFrom, string> = {
+  baked: "The mesh's painted vertex colours. This is where a Mario Kart Wii course keeps its lighting.",
+  sceneBaked: "The track's light, shading the mesh's vertex colours as the surface turns towards or away from it.",
+  scene: "The track's light, shading one flat colour (the tint).",
+  flat: 'One flat colour from the material, with no shading at all.',
+};
+
+const LIGHT_FROM_STATUS: Record<LightFrom, string> = {
+  baked: 'lit by its vertex colours',
+  sceneBaked: "lit by the track's lights over its vertex colours",
+  scene: "lit by the track's lights",
+  flat: 'a flat colour',
+};
+
+/** "Light 1".."Light 8", "None", or "Custom (20)" for a light set past the eighth. */
+function trackLightOptions(current: number | null): Array<SelectOption<string>> {
+  const options: Array<SelectOption<string>> = [{ value: 'none', label: 'None' }];
+  for (let index = 0; index < TRACK_LIGHT_COUNT; index++) options.push({ value: String(index), label: `Light ${index + 1}` });
+  if (current !== null && current >= TRACK_LIGHT_COUNT) options.push({ value: String(current), label: `Custom (${current})` });
+  return options;
+}
 
 /**
- * The two lighting channels. Each has a colour half and an alpha half; the halves choose whether
- * the material's own colour or the vertex colour feeds them, and which scene lights they see.
+ * The **Lighting** category: where the light reaching the surface comes from, in an author's
+ * words, plus the two colours that mean something once that is chosen.
+ *
+ * On a track a surface is only lit by a light the track gives it (its *track light*); the track
+ * then also supplies the ambient colour. So the panel picks Light 1 when the track's lights are
+ * switched on, warns about a lit material with no track light (it draws exactly like vertex
+ * colours), and shows the ambient colour as coming from the track whenever it does. Both lighting
+ * channels in full, and the light switches, stay under Advanced.
  */
 export function LightingSection({ doc, onChange }: { doc: GxMaterialDoc; onChange: MaterialDocChange }) {
-  if (doc.channels.length === 0) {
+  const lightFrom = getLightFrom(doc);
+  const channel = doc.channels[0];
+
+  if (lightFrom === null || !channel) {
     return (
-      <EmptyState
-        size="sm"
-        title="No lighting channels"
-        description="This material takes its colour entirely from its textures and registers."
-      />
+      <FieldGroup>
+        <p className="detailsNote" title="Its colour comes entirely from its textures and colours.">
+          This material has no lighting.
+        </p>
+        <Button size="sm" variant="ghost" onClick={() => onChange(setLightFrom(doc, 'baked'), { status: `${doc.name} now has lighting.` })}>
+          Add lighting
+        </Button>
+      </FieldGroup>
     );
   }
 
-  return (
-    <div className="materialChannels">
-      {doc.channels.map((channel, index) => (
-        <section className="materialChannelCard" key={index}>
-          <header className="materialLayerHeader">
-            <span className="materialLayerIndex">{CHANNEL_NAMES[index] ?? `Channel ${index + 1}`}</span>
-          </header>
-
-          <FieldGroup>
-            <Field label="Material colour" asGroup help="Used when the source below is set to this material.">
-              <ColorField
-                label={`${CHANNEL_NAMES[index]} material colour`}
-                value={colorToRgb255(channel.materialColor)}
-                alpha={Math.round(channel.materialColor.a * 255)}
-                onChange={(rgb) => onChange(patchChannel(doc, index, { materialColor: rgb255ToColor(rgb, channel.materialColor.a) }), { status: 'Material colour changed.' })}
-                onChangeAlpha={(alpha) => onChange(patchChannel(doc, index, { materialColor: { ...channel.materialColor, a: alpha / 255 } }), { status: 'Material colour changed.' })}
-              />
-            </Field>
-            <Field label="Ambient colour" asGroup>
-              <ColorField
-                label={`${CHANNEL_NAMES[index]} ambient colour`}
-                value={colorToRgb255(channel.ambientColor)}
-                alpha={Math.round(channel.ambientColor.a * 255)}
-                onChange={(rgb) => onChange(patchChannel(doc, index, { ambientColor: rgb255ToColor(rgb, channel.ambientColor.a) }), { status: 'Ambient colour changed.' })}
-                onChangeAlpha={(alpha) => onChange(patchChannel(doc, index, { ambientColor: { ...channel.ambientColor, a: alpha / 255 } }), { status: 'Ambient colour changed.' })}
-              />
-            </Field>
-          </FieldGroup>
-
-          <ChannelHalf doc={doc} index={index} half="color" title="Colour" onChange={onChange} control={channel.color} />
-          <ChannelHalf doc={doc} index={index} half="alpha" title="Alpha" onChange={onChange} control={channel.alpha} />
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function ChannelHalf({
-  doc,
-  index,
-  half,
-  title,
-  control,
-  onChange,
-}: {
-  doc: GxMaterialDoc;
-  index: number;
-  half: 'color' | 'alpha';
-  title: string;
-  control: GxChannelDoc['color'];
-  onChange: MaterialDocChange;
-}) {
-  const patch = (value: Partial<GxChannelDoc['color']>, status: string) =>
-    onChange(patchChannelControl(doc, index, half, value), { status });
+  const lit = lightFrom === 'scene' || lightFrom === 'sceneBaked';
+  const tinted = lightFrom === 'scene' || lightFrom === 'flat';
+  const trackLight = getTrackLight(doc);
 
   return (
-    <FieldGroup title={title}>
-      <Field label="Lit by scene lights">
-        <Toggle
-          label={control.lightingEnabled ? 'On' : 'Off'}
-          checked={control.lightingEnabled}
-          onChange={(checked) => patch({ lightingEnabled: checked }, `${title} lighting ${checked ? 'on' : 'off'}.`)}
-        />
-      </Field>
-      <Field label="Base colour from">
-        <Select
-          label={`${title} material source`}
-          value={String(control.materialSource)}
-          options={COLOR_SRC_OPTIONS}
-          onChange={(value) => patch({ materialSource: Number(value) as never }, `${title} base colour source changed.`)}
-        />
-      </Field>
-      <Field label="Ambient from">
-        <Select
-          label={`${title} ambient source`}
-          value={String(control.ambientSource)}
-          options={COLOR_SRC_OPTIONS}
-          onChange={(value) => patch({ ambientSource: Number(value) as never }, `${title} ambient source changed.`)}
-        />
-      </Field>
-      <Field label="Falloff">
-        <Select
-          label={`${title} diffuse function`}
-          value={String(control.diffuseFunction)}
-          options={DIFFUSE_FUNCTION_OPTIONS}
-          onChange={(value) => patch({ diffuseFunction: Number(value) as never }, `${title} falloff changed.`)}
-        />
-      </Field>
-      <Field label="Attenuation">
-        <Select
-          label={`${title} attenuation function`}
-          value={String(control.attenuationFunction)}
-          options={ATTENUATION_FUNCTION_OPTIONS}
-          onChange={(value) => patch({ attenuationFunction: Number(value) as never }, `${title} attenuation changed.`)}
-        />
-      </Field>
-      <Field label="Lights used" asGroup help="Which of the eight scene lights this half of the channel sees.">
-        <span className="materialLightMask">
-          {[0, 1, 2, 3, 4, 5, 6, 7].map((bit) => (
-            <Toggle
-              key={bit}
-              variant="checkbox"
-              hideLabel
-              label={`${title} light ${bit + 1}`}
-              checked={(control.litMask & (1 << bit)) !== 0}
-              onChange={(checked) => patch({ litMask: toggleLitMaskBit(control.litMask, bit, checked) }, `${title} light ${bit + 1} ${checked ? 'on' : 'off'}.`)}
+    <>
+      <FieldGroup>
+        <Field label="Light from" help={LIGHT_FROM_HELP[lightFrom]}>
+          <Select
+            label="Light from"
+            size="sm"
+            value={lightFrom}
+            options={LIGHT_FROM_CHOICES.map((value) => ({ value, label: LIGHT_FROM_LABELS[value] }))}
+            onChange={(value) => {
+              const next = value as LightFrom;
+              onChange(setLightFrom(doc, next), { status: `${doc.name} is ${LIGHT_FROM_STATUS[next]}.` });
+            }}
+          />
+        </Field>
+
+        {lit && (
+          <Field label="Track light" help="Which of the track's lights shines on this surface. Most lit objects use Light 1.">
+            <Select
+              label="Track light"
+              size="sm"
+              value={trackLight === null ? 'none' : String(trackLight)}
+              options={trackLightOptions(trackLight)}
+              onChange={(value) => {
+                const next = value === 'none' ? null : Number(value);
+                onChange(setTrackLight(doc, next), { status: next === null ? `${doc.name} has no track light.` : `${doc.name} uses track light ${next + 1}.` });
+              }}
             />
-          ))}
-        </span>
-      </Field>
-    </FieldGroup>
+          </Field>
+        )}
+
+        {litWithoutTrackLight(doc) && (
+          <div className="materialLightWarning" role="status">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span title="On a track, a surface is only lit by a light the track gives it. Without one it draws exactly like vertex colours.">
+              No track light reaches this surface.
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => onChange(setTrackLight(doc, 0), { status: `${doc.name} uses track light 1.` })}>
+              Use Light 1
+            </Button>
+          </div>
+        )}
+
+        {tinted && (
+          <Field label="Tint" asGroup help={lit ? 'The colour of the surface the light falls on.' : 'The colour the whole surface is drawn in, before its textures.'}>
+            <ColorField
+              label="Tint"
+              value={colorToRgb255(channel.materialColor)}
+              alpha={Math.round(channel.materialColor.a * 255)}
+              onChange={(rgb) => onChange(patchChannel(doc, 0, { materialColor: rgb255ToColor(rgb, channel.materialColor.a) }), { status: 'Tint changed.' })}
+              onChangeAlpha={(alpha) => onChange(patchChannel(doc, 0, { materialColor: { ...channel.materialColor, a: alpha / 255 } }), { status: 'Tint changed.' })}
+            />
+          </Field>
+        )}
+
+        {lit && (ambientOverridden(doc) ? (
+          <Field label="Ambient" help="What the surface shows where the light does not reach. The track sets it along with the light.">
+            <span className="detailsNote">From the track's lighting</span>
+          </Field>
+        ) : (
+          <Field label="Ambient" asGroup help="What the surface shows where no light reaches.">
+            <ColorField
+              label="Ambient"
+              value={colorToRgb255(channel.ambientColor)}
+              alpha={Math.round(channel.ambientColor.a * 255)}
+              onChange={(rgb) => onChange(patchChannel(doc, 0, { ambientColor: rgb255ToColor(rgb, channel.ambientColor.a) }), { status: 'Ambient colour changed.' })}
+              onChangeAlpha={(alpha) => onChange(patchChannel(doc, 0, { ambientColor: { ...channel.ambientColor, a: alpha / 255 } }), { status: 'Ambient colour changed.' })}
+            />
+          </Field>
+        ))}
+      </FieldGroup>
+
+      <AdvancedBlock storageKey="lighting" title="Lighting channels" hint="Both channels, their alpha halves, falloff, attenuation and the eight light switches">
+        <LightingChannelsSection doc={doc} onChange={onChange} />
+      </AdvancedBlock>
+    </>
   );
 }

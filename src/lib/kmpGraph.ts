@@ -13,7 +13,6 @@
 
 import {
   KMP_NULL_INDEX_8,
-  createPathGroup,
   type KmpCheckpoint,
   type KmpEnemyPoint,
   type KmpFile,
@@ -146,25 +145,86 @@ export function setItemPathGraph(file: KmpFile, graph: ItemPathGraph): KmpFile {
 
 /**
  * Writes a checkpoint graph back, regenerating the per-checkpoint `prev`/`next` byte fields
- * as global point indices (0xFF at group boundaries), which is what the game reads.
+ * as global point indices (0xFF at group boundaries), which is what the game reads. Checkpoints
+ * carried over from `file` (the same objects) keep explicit links (see relinkCheckpoint). A
+ * track left without checkpoints is no longer a 3D checkpoint track.
  */
 export function setCheckpointGraph(file: KmpFile, graph: CheckpointGraph): KmpFile {
   const { points, groups } = writePathGraph(graph);
+  const oldIndex = new Map(file.checkpoints.map((checkpoint, index) => [checkpoint, index]));
+  const newIndex = new Map(points.map((checkpoint, index) => [checkpoint, index]));
+  const remap = (index: number) => {
+    const target = file.checkpoints[index];
+    return target ? (newIndex.get(target) ?? null) : null;
+  };
   const linked = points.map((checkpoint, index) => {
-    const group = groups.find((candidate) => index >= candidate.start && index < candidate.start + candidate.length);
-    if (!group) return { ...checkpoint, prev: KMP_NULL_INDEX_8, next: KMP_NULL_INDEX_8 };
-    return {
-      ...checkpoint,
-      prev: index > group.start ? index - 1 : KMP_NULL_INDEX_8,
-      next: index < group.start + group.length - 1 ? index + 1 : KMP_NULL_INDEX_8,
-    };
+    const before = oldIndex.get(checkpoint) ?? null;
+    const links = relinkCheckpoint(checkpoint, before, index, file.checkpointGroups, groups, remap);
+    // A group end whose CKPH links gained a new checkpoint (a branch was added from it) follows
+    // CKPH again: an old explicit next would skip the new branch, leaving it unreachable.
+    // Insertions inside a group are routed by spliceInsertedCheckpoint instead.
+    const standard = checkpointLinkBytes(index, groups);
+    if (before !== null && standard.next === KMP_NULL_INDEX_8 && links.next !== KMP_NULL_INDEX_8) {
+      const was = layoutNeighbours(file.checkpoints, file.checkpointGroups, before, 'next');
+      if (layoutNeighbours(points, groups, index, 'next').some((neighbour) => !oldIndex.has(neighbour) && !was.includes(neighbour))) links.next = KMP_NULL_INDEX_8;
+    }
+    return { ...checkpoint, ...links };
   });
-  return { ...file, checkpoints: linked, checkpointGroups: groups };
+  const out: KmpFile = { ...file, checkpoints: linked, checkpointGroups: groups };
+  if (linked.length === 0) delete out.checkpoints3D;
+  return out;
+}
+
+/**
+ * The raw CKPT `prev`/`next` bytes for checkpoint `index`: its neighbours inside its group,
+ * 0xFF at a group start/end and for checkpoints outside every group. The game uses these
+ * directly when they aren't 0xFF, so every structural CKPT edit rewrites them with this rule.
+ */
+export function checkpointLinkBytes(index: number, groups: readonly { start: number; length: number }[]): { prev: number; next: number } {
+  const group = groups.find((candidate) => index >= candidate.start && index < candidate.start + candidate.length);
+  if (!group) return { prev: KMP_NULL_INDEX_8, next: KMP_NULL_INDEX_8 };
+  return {
+    prev: index > group.start ? index - 1 : KMP_NULL_INDEX_8,
+    next: index < group.start + group.length - 1 ? index + 1 : KMP_NULL_INDEX_8,
+  };
+}
+
+/**
+ * A checkpoint's raw `prev`/`next` bytes after an edit that adds, removes, reorders or regroups
+ * checkpoints. A byte equal to checkpointLinkBytes for its old place (`oldIndex` in
+ * `oldGroups`) is a standard link and is recomputed for the new place. Any other byte is an
+ * explicit link the author set, which the game follows: it keeps pointing at the same
+ * checkpoint (`remap` gives that checkpoint's new index), falls back to the standard value when
+ * that checkpoint is gone, and stays 0xFF if it was 0xFF. New checkpoints (`oldIndex` null)
+ * get standard links.
+ */
+export function relinkCheckpoint(
+  raw: { prev: number; next: number },
+  oldIndex: number | null,
+  newIndex: number,
+  oldGroups: readonly { start: number; length: number }[],
+  newGroups: readonly { start: number; length: number }[],
+  remap: (oldIndex: number) => number | null,
+): { prev: number; next: number } {
+  const standard = checkpointLinkBytes(newIndex, newGroups);
+  if (oldIndex === null) return standard;
+  const old = checkpointLinkBytes(oldIndex, oldGroups);
+  const keep = (value: number, oldStandard: number, newStandard: number) =>
+    value === oldStandard ? newStandard : value === KMP_NULL_INDEX_8 ? value : (remap(value) ?? newStandard);
+  return { prev: keep(raw.prev, old.prev, standard.prev), next: keep(raw.next, old.next, standard.next) };
 }
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/** The checkpoints the group layout leads to after `index`, ignoring the raw bytes. */
+function layoutNeighbours<TPoint>(points: readonly TPoint[], groups: readonly KmpPathGroup[], index: number, side: 'next'): TPoint[] {
+  const group = groups.find((candidate) => index >= candidate.start && index < candidate.start + candidate.length);
+  if (!group) return [];
+  if (index < group.start + group.length - 1) return [points[index + 1]];
+  return group[side].filter((link) => link !== KMP_NULL_INDEX_8 && groups[link]).map((link) => points[groups[link].start]);
+}
 
 function cloneGroup<TPoint>(group: PathGroup<TPoint>): PathGroup<TPoint> {
   return { points: [...group.points], prev: [...group.prev], next: [...group.next], linkFlags: group.linkFlags };
@@ -872,6 +932,71 @@ export function editPathGraph(file: KmpFile, section: PathPointSection, edit: Pa
   if (section === 'ENPT') return setEnemyPathGraph(file, edit(getEnemyPathGraph(file)));
   if (section === 'ITPT') return setItemPathGraph(file, edit(getItemPathGraph(file)));
   return setCheckpointGraph(file, edit(getCheckpointGraph(file)));
+}
+
+/**
+ * Reverses checkpoint group `groupIndex`, or the whole path when null. The reversed checkpoints
+ * and the links pointing into them get standard links: an explicit link would keep pointing the
+ * old way (a group's old last checkpoint, now its first, would still jump to the next group).
+ * Every group boundary that gained a CKPH connection also goes back to standard on the side
+ * that gained it (the source's last `next`, the target's first `prev`), like
+ * {@link editPathGroupLink}: in A -> B -> C -> D, reversing B adds C -> B, and an explicit
+ * `next` from C's last checkpoint to D would otherwise make the game skip it.
+ */
+export function reverseCheckpointPath(file: KmpFile, groupIndex: number | null): KmpFile {
+  const out = editPathGraph(file, 'CKPT', (graph) => (groupIndex === null ? reverseGraph(graph) : reverseGroup(graph, groupIndex)));
+  const group = groupIndex === null ? null : out.checkpointGroups[groupIndex];
+  const reversed = (index: number) => group === null || (index >= group.start && index < group.start + group.length);
+  const gainedNext = new Set<number>();
+  const gainedPrev = new Set<number>();
+  out.checkpointGroups.forEach((source, from) => {
+    for (const to of source.next) {
+      if (to === KMP_NULL_INDEX_8 || file.checkpointGroups[from]?.next.includes(to)) continue;
+      const target = out.checkpointGroups[to];
+      if (source.length > 0) gainedNext.add(source.start + source.length - 1);
+      if (target && target.length > 0) gainedPrev.add(target.start);
+    }
+  });
+  return {
+    ...out,
+    checkpoints: out.checkpoints.map((checkpoint, index) => {
+      const standard = checkpointLinkBytes(index, out.checkpointGroups);
+      const relink = (value: number, fallback: number) => (reversed(index) || (value !== KMP_NULL_INDEX_8 && reversed(value)) ? fallback : value);
+      const prev = gainedPrev.has(index) ? standard.prev : relink(checkpoint.prev, standard.prev);
+      const next = gainedNext.has(index) ? standard.next : relink(checkpoint.next, standard.next);
+      return prev === checkpoint.prev && next === checkpoint.next ? checkpoint : { ...checkpoint, prev, next };
+    }),
+  };
+}
+
+/**
+ * Connects (`connect`) or disconnects group `from` -> `to`. For checkpoints, when the
+ * connection really changed, the raw `next` of `from`'s last checkpoint and the raw `prev` of
+ * `to`'s first checkpoint go back to their standard values (0xFF at a group boundary), so the
+ * game follows CKPH again instead of an explicit link that skips the new connection or keeps
+ * the removed one. Other explicit links are left alone.
+ */
+export function editPathGroupLink(file: KmpFile, section: PathPointSection, from: number, to: number, connect: boolean): KmpFile {
+  const out = editPathGraph(file, section, (graph) => (connect ? linkGroups(graph, from, to) : unlinkGroups(graph, from, to)));
+  if (section !== 'CKPT') return out;
+  const linked = (groups: readonly KmpPathGroup[]) => groups[from]?.next.includes(to) ?? false;
+  if (linked(file.checkpointGroups) === linked(out.checkpointGroups)) return out;
+  const source = out.checkpointGroups[from];
+  const target = out.checkpointGroups[to];
+  const last = source && source.length > 0 ? source.start + source.length - 1 : null;
+  const first = target && target.length > 0 ? target.start : null;
+  return {
+    ...out,
+    checkpoints: out.checkpoints.map((checkpoint, index) => {
+      if (index !== last && index !== first) return checkpoint;
+      const standard = checkpointLinkBytes(index, out.checkpointGroups);
+      return {
+        ...checkpoint,
+        next: index === last ? standard.next : checkpoint.next,
+        prev: index === first ? standard.prev : checkpoint.prev,
+      };
+    }),
+  };
 }
 
 /** How many points a grouped path section holds. */

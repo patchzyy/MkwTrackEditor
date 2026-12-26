@@ -1,6 +1,6 @@
 // Dev-only page that mounts `Noclip3DViewport` on its own (no app shell), served by the dev server at
-// /scripts/viewport-harness.html?track=/dev-tracks/Z0.szs. The Create mode probes drive it through
-// `window.__mkwViewport.create.inject(...)`, so they do not depend on the Create UI being finished.
+// /scripts/viewport-harness.html?track=/dev-tracks/Z0.szs, so probes can drive the viewport through
+// `window.__mkwViewport` without the editor around it.
 // `window.__track` is the loaded TrackDocument; `window.__bumpScene()` rebuilds the scene (sceneRevision).
 import { createElement, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';

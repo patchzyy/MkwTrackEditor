@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Tooltip } from '../components/Tooltip';
 import { colorToHex, cssColor, hexToColor } from './colorMath';
 import type { RgbColor } from '../../lib/posteffects';
 
@@ -133,7 +134,6 @@ export function LiveSwatch({
     <span
       className={`visualSwatch${size === 'sm' ? ' isSmall' : ''}${disabled ? ' isDisabled' : ''}`}
       style={{ '--swatch': cssColor(shown) } as CSSProperties}
-      title={`${label} (${colorToHex(shown).toUpperCase()})`}
     >
       <input
         ref={ref}
@@ -150,7 +150,7 @@ export function LiveSwatch({
       />
     </span>
   );
-  if (!showHex) return swatch;
+  if (!showHex) return <Tooltip label={label} description={colorToHex(shown).toUpperCase()} className="visualSwatchTip">{swatch}</Tooltip>;
   return (
     <span className="visualSwatchWithHex">
       {swatch}
@@ -159,7 +159,7 @@ export function LiveSwatch({
   );
 }
 
-/** A tiny sun / shadow / fog colour strip, used on the look chips and in the Details summary. */
+/** A tiny sun / shadow / fog colour strip, used on the look chips. */
 export function LookStrip({ colors }: { colors: ReadonlyArray<RgbColor | null> }) {
   const shown = colors.filter((color): color is RgbColor => color !== null);
   const gradient =
@@ -169,9 +169,4 @@ export function LookStrip({ colors }: { colors: ReadonlyArray<RgbColor | null> }
         ? cssColor(shown[0])
         : 'var(--surface-4)';
   return <span className="visualLookStrip" style={{ background: gradient }} aria-hidden="true" />;
-}
-
-/** A switch that reads as a sentence: "Fog  [on]". Wrapper so rows stay consistent. */
-export function RowNote({ children }: { children: ReactNode }) {
-  return <p className="visualRowNote">{children}</p>;
 }

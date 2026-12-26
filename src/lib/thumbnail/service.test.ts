@@ -21,6 +21,15 @@ describe('buildBrresThumbnailKey', () => {
     const withExtras = buildBrresThumbnailKey(bytes, { extraTextureArchives: [otherBytes] });
     expect(withoutExtras).not.toBe(withExtras);
   });
+
+  it('distinguishes framing and model selections but shares work across priorities', () => {
+    const base = buildBrresThumbnailKey(bytes);
+    for (const options of [{ yaw: 0 }, { pitch: 0 }, { fovY: 1 }, { fill: 1 }, { modelNames: [] }, { preferModelName: 'main' }]) {
+      expect(buildBrresThumbnailKey(bytes, options)).not.toBe(base);
+    }
+    expect(buildBrresThumbnailKey(bytes, { modelNames: ['a,b'] })).not.toBe(buildBrresThumbnailKey(bytes, { modelNames: ['a', 'b'] }));
+    expect(buildBrresThumbnailKey(bytes, { urgent: true })).toBe(base);
+  });
 });
 
 describe('getBrresThumbnail without a DOM', () => {

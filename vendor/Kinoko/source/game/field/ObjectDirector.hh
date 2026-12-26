@@ -89,6 +89,10 @@ public:
         return s_instance;
     }
 
+    [[nodiscard]] const ObjectBase *courseObject(size_t index) const {
+        return index < m_courseObjects.size() ? m_courseObjects[index] : nullptr;
+    }
+
 private:
     EGG_NEW_DELETE_FRIEND
 
@@ -103,6 +107,7 @@ private:
     ObjectHitTable m_hitTableKartObject;
 
     fixed_vector<ObjectBase *> m_objects;          ///< All objects live here
+    owning_span<ObjectBase *> m_courseObjects;     ///< Non-owning lookup by original GOBJ index.
     fixed_vector<ObjectBase *> m_calcObjects;      ///< Objects needing calc() live here too.
     fixed_vector<ObjectBase *> m_collisionObjects; ///< Objects having collision live here too
 

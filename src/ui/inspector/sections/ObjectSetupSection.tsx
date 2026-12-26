@@ -1,18 +1,24 @@
+import { TriangleAlert } from 'lucide-react';
 import type { KmpEntity } from '../../../lib/kmp';
 import { setMaskedBits } from '../../../lib/kmpEdit';
-import { Toggle } from '../../components/Toggle';
 import type { ObjectOption } from '../../objects/objectCatalog';
-import { gobjPresenceModeOptions } from '../../objects/objectOptionTables';
-import { describePresenceModes, guidanceOnlyObjectProfileNotes, type ObjectInspectorProfile } from '../../objects/objectProfiles';
+import type { ObjectInspectorProfile } from '../../objects/objectProfiles';
+import { ChoiceRow, ToggleRow } from '../fields/rows';
+import { objectFamilyOptions } from '../objectIdentity';
 import { ObjectSettingsFields } from '../objectSettings/ObjectSettingsFields';
+import { useMixed } from '../selectionContext';
+
+/** The game modes an object can be switched on for, in plain words. */
+export const PRESENCE_MODES = [
+  { mask: 0x01, label: 'Single player', help: 'Grand Prix, VS and time trials with one player on screen.' },
+  { mask: 0x02, label: 'Two players', help: 'Two-player split screen.' },
+  { mask: 0x04, label: 'Three or four players', help: 'Three and four-player split screen.' },
+] as const;
 
 /**
- * What an object actually needs on screen: which variant it is, its own friendly settings, and
- * the three game modes it appears in.
- *
- * The raw object id, the eight raw setting slots and the presence bit mask live in the
- * inspector's single Advanced disclosure; the preset and route buttons live in the header's
- * actions menu. Nothing here is a number the game happens to store.
+ * What an object needs up front: which variant it is and its own settings by meaning
+ * (`part="settings"`), or the game modes it appears in (`part="presence"`). The raw object id,
+ * the eight raw slots and the presence bit mask are under Advanced.
  */
 export function ObjectSetupSection({
   entity,
@@ -27,66 +33,66 @@ export function ObjectSetupSection({
   objectProfile: ObjectInspectorProfile | null;
   objectVariantOptions: ObjectOption[];
   onChangeObjectId: (objectId: number) => void;
-  onChangePresenceFlags: (value: number) => void;
+  onChangePresenceFlags: (value: number, mask?: number) => void;
   onChangeObjectSetting: (settingIndex: number, value: number) => void;
-  /** `settings` is the variant and the object's own controls; `presence` is the game-mode list. */
   part?: 'settings' | 'presence';
 }) {
+  const mixed = useMixed(entity);
   if (entity.objectId === undefined || !objectProfile) return null;
   const presenceFlags = entity.presenceFlags;
-  const guidance = guidanceOnlyObjectProfileNotes[objectProfile.title];
-  const behaviourNote = objectBehaviourNote(objectProfile, entity);
   if (part === 'presence') {
     if (presenceFlags === undefined) return null;
     return (
       <>
-        <div className="inspectorCheckList">
-          {gobjPresenceModeOptions.map((option) => (
-            <Toggle
-              key={option.mask}
-              variant="checkbox"
-              label={option.friendlyLabel}
-              checked={(presenceFlags & option.mask) !== 0}
-              onChange={(checked) => onChangePresenceFlags(setMaskedBits(presenceFlags, option.mask, checked))}
-            />
-          ))}
-        </div>
-        <p className={`inspectorNote${(presenceFlags & 0x0007) === 0 ? ' is-warning' : ''}`}>{describePresenceModes(presenceFlags)}</p>
+        {PRESENCE_MODES.map((mode) => (
+          <ToggleRow
+            key={mode.mask}
+            label={mode.label}
+            help={mode.help}
+            checked={(presenceFlags & mode.mask) !== 0}
+            mixed={mixed((candidate) => ((candidate.presenceFlags ?? 0) & mode.mask) !== 0)}
+            onChange={(checked) => onChangePresenceFlags(setMaskedBits(presenceFlags, mode.mask, checked), mode.mask)}
+          />
+        ))}
       </>
     );
   }
+  const warning = objectBehaviourWarning(objectProfile, entity);
+  const family = objectFamilyOptions(entity.objectId);
+  const variants = family.length > 1 ? family : objectVariantOptions.map((option) => ({ value: option.id, label: option.label }));
   return (
     <>
-      {objectVariantOptions.length > 1 && (
-        <div className="propertyGrid">
-          <label>
-            {objectProfile.variantLabel ?? 'Variant'}
-            <select aria-label={objectProfile.variantLabel ?? 'Variant'} value={String(entity.objectId)} onChange={(event) => onChangeObjectId(Number(event.currentTarget.value))}>
-              {objectVariantOptions.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+      {variants.length > 1 && (
+        <ChoiceRow
+          label={family.length > 1 ? 'Variant' : sentenceCase(objectProfile.variantLabel ?? 'Variant')}
+          value={entity.objectId}
+          options={variants}
+          mixed={mixed((candidate) => candidate.objectId)}
+          onChange={onChangeObjectId}
+        />
       )}
-      <div className="propertyGrid">
-        <ObjectSettingsFields entity={entity} objectProfile={objectProfile} onChangeObjectSetting={onChangeObjectSetting} />
-      </div>
-      {behaviourNote && <p className="inspectorNote is-warning">{behaviourNote}</p>}
-      {guidance && <p className="inspectorNote">{guidance}</p>}
+      <ObjectSettingsFields entity={entity} objectProfile={objectProfile} onChangeObjectSetting={onChangeObjectSetting} />
+      {warning && (
+        <p className="detailsWarning">
+          <TriangleAlert size={12} aria-hidden="true" />
+          <span>{warning}</span>
+        </p>
+      )}
     </>
   );
 }
 
-/** The one-line warning a few objects need next to their settings, in plain words. */
-function objectBehaviourNote(profile: ObjectInspectorProfile, entity: KmpEntity): string | null {
+function sentenceCase(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();
+}
+
+/** The one-line warning a few objects need, when their setup will misbehave in the game. */
+export function objectBehaviourWarning(profile: ObjectInspectorProfile, entity: Pick<KmpEntity, 'objectSettings'>): string | null {
   if (profile.title === 'Falling Rock' && entity.objectSettings && entity.objectSettings[2] === 0) {
-    return 'This rock is set up in a way vanilla Mario Kart Wii does not handle. Use "Apply safe defaults" in the actions menu.';
+    return 'This setup crashes the original game. Use "Apply safe defaults" in the ⋯ menu.';
   }
   if (profile.title === 'Roulette Platform') {
-    return 'Mario Kart Wii expects this platform at the world centre, unrotated and at scale 1. "Apply required defaults" in the actions menu does that.';
+    return 'Must sit at the world centre, unrotated, at scale 1. "Apply required defaults" in the ⋯ menu does that.';
   }
   return null;
 }

@@ -1,6 +1,6 @@
 // Body for scripts/ui-shell-probe.mjs. Drives the whole playtest feature against whichever
-// runtime src/ui/playtest/runtimeFactory.ts selects (Kinoko in the app): opens the top-bar
-// popover, starts a session, holds accelerate through the countdown and into the race, restarts,
+// runtime src/ui/playtest/runtimeFactory.ts selects (Kinoko in the app): opens the Play
+// settings dropdown, starts a session from the toolbar Play button, holds accelerate through the countdown and into the race, restarts,
 // and leaves. Reports enough for Node to assert on.
 //
 //   node scripts/ui-shell-probe.mjs "http://127.0.0.1:5186/?smokeTrack=/dev-tracks/Z0.szs" scripts/probe-playtest.js
@@ -30,49 +30,46 @@ const waitFor = async (predicate, timeoutMs = 20000) => {
 // ---------------------------------------------------------------- before
 
 report.before = {
-  toolbar: !!q('.viewportToolbar'),
-  routeHud: !!q('.routeVisibilityHud'),
+  toolbar: !!q('.viewportBar'),
+  outliner: !!q('.worldOutliner'),
   status: q('.uiStatusMessage')?.textContent ?? null,
   kmpOverlayPoints: mkw?.getKmpOverlay?.().points ?? null,
-  docksCollapsed: qa('.uiPanelRail').length,
+  drawerOpen: !!q('.shellDrawer.isOpen'),
 };
 
-// ---------------------------------------------------------------- popover
+// ---------------------------------------------------------------- settings
 
-const playtestButton = qa('.topBarCenter button').find((n) => n.textContent.trim() === 'Playtest');
-report.buttonFound = !!playtestButton;
-report.buttonDisabled = playtestButton ? playtestButton.disabled : null;
-if (!playtestButton) return report;
-playtestButton.click();
-await sleep(250);
-
+const settingsButton = q('button[aria-label="Play settings"]');
+const playButton = qa('button').find((n) => n.textContent.trim() === 'Play');
+report.buttonFound = !!playButton;
+report.buttonDisabled = playButton ? playButton.disabled : null;
+if (!playButton || !settingsButton) return report;
+settingsButton.click();
+await sleep(300);
 report.menu = {
-  open: !!q('.playtestMenu .uiPopover'),
-  fields: qa('.playtestMenu .uiFieldLabel').map((n) => n.textContent.trim()),
-  vehicleGroups: qa('.playtestMenu optgroup').map((n) => n.label),
-  characters: qa('.playtestMenu select')[0]?.options.length ?? 0,
-  vehicles: qa('.playtestMenu select')[1]?.options.length ?? 0,
-  driftModes: qa('.playtestMenu .uiSegment').map((n) => n.textContent.trim()),
-  controls: qa('.playtestMenu .playtestControlsRow').map((n) => n.textContent.trim()),
+  open: !!q('.shellPlayMenuBody'),
+  fields: qa('.shellPlayMenuBody .uiFieldLabel').map((n) => n.textContent.trim()),
+  characters: q('.shellPlayMenuBody select[aria-label="Driver"]')?.options.length ?? 0,
+  vehicles: q('.shellPlayMenuBody select[aria-label="Vehicle"]')?.options.length ?? 0,
+  driftModes: qa('.shellPlayMenuBody [aria-label="Drift"] .uiSegment').map((n) => n.textContent.trim()),
 };
 await shot(`${prefix}-01-menu`);
 await sleep(500);
+settingsButton.click();
+await sleep(200);
 
 // ---------------------------------------------------------------- start
 
-const startButton = qa('.playtestMenu button').find((n) => n.textContent.trim() === 'Start');
-report.startFound = !!startButton;
-if (!startButton) return report;
-startButton.click();
+playButton.click();
 
 report.hudAppeared = await waitFor(() => !!q('.playtestHud'), 15000);
 report.running = await waitFor(() => hudState() !== null && hudState().stage !== 'loading', 20000);
 report.duringSession = {
   status: q('.uiStatusMessage')?.textContent ?? null,
-  toolbarHidden: !q('.viewportToolbar'),
-  routeHudHidden: !q('.routeVisibilityHud'),
+  toolbarHidden: !q('.viewportBar'),
+  outlinerHidden: !q('.worldOutliner'),
   viewportPlaytesting: !!q('.viewport.isPlaytesting'),
-  docksCollapsed: qa('.uiPanelRail').length,
+  drawerOpen: !!q('.shellDrawer.isOpen'),
 };
 
 // Hold accelerate through the countdown and into the race.
@@ -123,8 +120,8 @@ window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: tru
 report.exited = await waitFor(() => !q('.playtestHud'), 8000);
 await sleep(900);
 report.after = {
-  toolbar: !!q('.viewportToolbar'),
-  routeHud: !!q('.routeVisibilityHud'),
+  toolbar: !!q('.viewportBar'),
+  outliner: !!q('.worldOutliner'),
   status: q('.uiStatusMessage')?.textContent ?? null,
   kmpOverlayPoints: mkw?.getKmpOverlay?.().points ?? null,
   playtestFlag: document.documentElement.dataset.playtest ?? null,
@@ -134,7 +131,7 @@ await shot(`${prefix}-04-back-in-editor`);
 await sleep(400);
 
 report.ok =
-  report.menu.open &&
+  report.menu.open && report.menu.characters > 0 && report.menu.vehicles > 0 &&
   report.running &&
   report.reachedRace &&
   report.race.accelerated &&

@@ -13,10 +13,21 @@
 #include <egg/core/SceneManager.hh>
 
 #include <game/item/ItemDirector.hh>
+#include <game/field/CollisionDirector.hh>
+#include <game/field/ObjectDirector.hh>
+#include <game/field/obj/ObjectCarTGE.hh>
+#include <game/field/obj/ObjectKinoko.hh>
+#include <game/field/obj/ObjectKuribo.hh>
+#include <game/field/obj/ObjectPoihana.hh>
+#include <game/field/obj/ObjectPylon.hh>
+#include <game/kart/KartBody.hh>
 #include <game/kart/KartMove.hh>
 #include <game/kart/KartObjectManager.hh>
 #include <game/kart/KartParam.hh>
+#include <game/kart/KartState.hh>
+#include <game/kart/KartSuspensionPhysics.hh>
 #include <game/render/KartCamera.hh>
+#include <game/render/KartModel.hh>
 #include <game/system/CourseMap.hh>
 #include <game/system/KPadDirector.hh>
 #include <game/system/RaceConfig.hh>
@@ -396,6 +407,87 @@ extern "C" void kinoko_read_race_state(int32_t *outInts, float *outFloats) {
     outInts[6] = splitCount;
 }
 
+extern "C" uint32_t kinoko_probe_floor(float x, float y, float z, float radius, uint32_t mask,
+        int cached, float *out) {
+    if (!s_loaded || !out || !mask || !(radius > 0.0f)) {
+        return 0;
+    }
+    auto *director = Field::CollisionDirector::Instance();
+    const EGG::Vector3f pos(x, y, z);
+    Field::KCLTypeMask flags = KCL_NONE;
+    if (cached) {
+        Field::CollisionInfoPartial info;
+        director->checkCourseColNarrScLocal(radius + 0.1f, pos, mask, 0);
+        if (!director->checkSphereCachedPartial(radius, pos, EGG::Vector3f::inf, mask, &info, &flags, 0)) {
+            return 0;
+        }
+        WriteVec(out, info.tangentOff);
+        WriteVec(out + 3, EGG::Vector3f::ey);
+    } else {
+        Field::CollisionInfo info;
+        if (!director->checkSphereFull(radius, pos, EGG::Vector3f::inf, mask, &info, &flags, 0)) {
+            return 0;
+        }
+        WriteVec(out, info.tangentOff);
+        WriteVec(out + 3, info.floorDist > 0.0f ? info.floorNrm : EGG::Vector3f::ey);
+    }
+    return flags;
+}
+
+extern "C" int kinoko_read_object_pose(uint32_t index, uint32_t id, float *out) {
+    using namespace Kinoko::Field;
+    auto *director = ObjectDirector::Instance();
+    if (!s_loaded || !director || !out) {
+        return 0;
+    }
+    const auto *obj = director->courseObject(index);
+    if (!obj || static_cast<u32>(obj->id()) != id) {
+        return 0;
+    }
+    out[15] = out[16] = 0.0f;
+    switch (obj->id()) {
+    case ObjectId::Poihana: {
+        const auto *bird = static_cast<const ObjectPoihana *>(obj);
+        out[15] = bird->isThrowing() ? 1.0f : 0.0f;
+        out[16] = bird->animationFrame();
+        break;
+    }
+    case ObjectId::KBombCar:
+    case ObjectId::KBombCar1:
+        out[16] = static_cast<float>(static_cast<const ObjectCarTGE *>(obj)->bombFrame());
+        break;
+    case ObjectId::KartTruck:
+    case ObjectId::CarBody:
+        break;
+    case ObjectId::Kuribo: {
+        const auto *goomba = static_cast<const ObjectKuribo *>(obj);
+        out[15] = goomba->walkingRight() ? 1.0f : 0.0f;
+        out[16] = goomba->animationFrame();
+        break;
+    }
+    case ObjectId::KinokoUd:
+    case ObjectId::KinokoBend:
+        if (!static_cast<const ObjectKinoko *>(obj)->hasCollision()) {
+            return 0;
+        }
+        break;
+    case ObjectId::Pylon:
+        out[15] = static_cast<float>(static_cast<const ObjectPylon *>(obj)->animationState());
+        break;
+    default:
+        return 0;
+    }
+    WriteVec(out, obj->pos());
+    const auto &mat = obj->transform();
+    for (size_t c = 0; c < 3; ++c) {
+        for (size_t r = 0; r < 3; ++r) {
+            out[3 + c * 3 + r] = mat[r, c];
+        }
+    }
+    WriteVec(out + 12, obj->scale());
+    return 1;
+}
+
 extern "C" int kinoko_read_camera_state(float *out) {
     if (!out) {
         return 0;
@@ -414,6 +506,135 @@ extern "C" int kinoko_read_camera_state(float *out) {
     out[6] = camera->fov();
 
     return 1;
+}
+
+extern "C" void kinoko_read_kart_visual_state(float *out) {
+    if (!out) {
+        return;
+    }
+
+    memset(out, 0, KINOKO_KART_VISUAL_FLOATS * sizeof(float));
+    for (size_t i = 96; i < 100; ++i) {
+        out[i] = -1.0f;
+    }
+
+    auto *manager = Kart::KartObjectManager::Instance();
+    if (!s_loaded || !manager) {
+        return;
+    }
+
+    auto *kart = manager->object(0);
+    const auto &status = kart->status();
+    const auto *move = kart->move();
+    const auto &stats = kart->param()->stats();
+    const bool bike = kart->isBike();
+
+    if (const auto *model = kart->model()) {
+        out[0] = model->steering();
+    }
+    if (move) {
+        out[1] = static_cast<float>(move->hopStickX());
+        out[2] = static_cast<float>(static_cast<int>(move->driftState()));
+        out[5] = move->scale().y;
+        out[7] = move->scale().x;
+        out[8] = move->scale().z;
+    }
+
+    uint32_t flags = 0;
+    auto set = [&flags](bool on, uint32_t bit) {
+        if (on) {
+            flags |= bit;
+        }
+    };
+    using S = Kart::eStatus;
+    set(status.onBit(S::Accelerate), KINOKO_VIS_ACCELERATE);
+    set(status.onBit(S::Brake), KINOKO_VIS_BRAKE);
+    set(status.onBit(S::TouchingGround), KINOKO_VIS_GROUND);
+    set(status.onBit(S::DriftManual, S::DriftAuto), KINOKO_VIS_DRIFT);
+    set(status.onBit(S::Hop), KINOKO_VIS_HOP);
+    set(status.onBit(S::Boost), KINOKO_VIS_BOOST);
+    set(status.onBit(S::MushroomBoost), KINOKO_VIS_MUSHROOM);
+    set(status.onBit(S::InATrick, S::ZipperTrick), KINOKO_VIS_TRICK);
+    set(status.onBit(S::OverZipper), KINOKO_VIS_OVER_ZIPPER);
+    set(status.onBit(S::Wheelie), KINOKO_VIS_WHEELIE);
+    set(status.onBit(S::InAction), KINOKO_VIS_ACTION);
+    set(status.onBit(S::Burnout), KINOKO_VIS_BURNOUT);
+    set(status.onBit(S::ChargingSSMT), KINOKO_VIS_SSMT);
+    set(status.onBit(S::ChargeStartBoost), KINOKO_VIS_START_CHARGE);
+    set(status.onBit(S::WallCollision, S::Wall3Collision), KINOKO_VIS_WALL);
+    set(status.onBit(S::InCannon), KINOKO_VIS_CANNON);
+    set(status.onBit(S::InRespawn, S::AfterRespawn), KINOKO_VIS_RESPAWN);
+    set(bike, KINOKO_VIS_BIKE);
+    set(stats.driftType == Kart::KartParam::Stats::DriftType::Inside_Drift_Bike,
+            KINOKO_VIS_INSIDE_DRIFT);
+    set(stats.body == Kart::KartParam::Stats::Body::Handle_Relative_Bike,
+            KINOKO_VIS_HANDLE_RELATIVE);
+    set(status.onBit(S::RampBoost, S::ZipperBoost), KINOKO_VIS_ZIPPER_BOOST);
+    out[3] = static_cast<float>(flags);
+
+    uint32_t flags2 = 0;
+    auto set2 = [&flags2](bool on, uint32_t bit) {
+        if (on) {
+            flags2 |= bit;
+        }
+    };
+    set2(status.onBit(S::StickLeft), KINOKO_VIS2_STICK_LEFT);
+    set2(status.onBit(S::StickRight), KINOKO_VIS2_STICK_RIGHT);
+    set2(status.onBit(S::GroundStart), KINOKO_VIS2_GROUND_START);
+    set2(status.onBit(S::AirtimeOver20), KINOKO_VIS2_AIRTIME_20);
+    set2(status.onBit(S::CollidingOffroad), KINOKO_VIS2_OFFROAD);
+    set2(status.onBit(S::JumpPad), KINOKO_VIS2_JUMP_PAD);
+    set2(status.onBit(S::BeforeRespawn), KINOKO_VIS2_BEFORE_RESPAWN);
+    set2(status.onBit(S::AllWheelsCollision), KINOKO_VIS2_ALL_WHEELS);
+    out[9] = static_cast<float>(flags2);
+
+    if (move) {
+        out[10] = move->speedRatioCapped();
+        out[12] = static_cast<float>(move->mtCharge());
+        out[13] = static_cast<float>(move->smtCharge());
+    }
+
+    if (const auto *state = kart->state()) {
+        out[6] = state->startBoostCharge();
+        out[11] = static_cast<float>(state->airtime());
+    }
+
+    u16 tireCount = kart->tireCount();
+    if (tireCount > 4) {
+        tireCount = 4;
+    }
+    out[4] = static_cast<float>(tireCount);
+
+    const auto &bsp = kart->bsp();
+    const bool threeWheel = stats.body == Kart::KartParam::Stats::Body::Three_Wheel_Kart;
+    for (u16 i = 0; i < tireCount; ++i) {
+        float *t = &out[16 + i * 20];
+        const EGG::Matrix34f mat = kart->body()->wheelMatrix(i);
+        for (size_t r = 0; r < 3; ++r) {
+            for (size_t c = 0; c < 4; ++c) {
+                t[r * 4 + c] = mat[r, c];
+            }
+        }
+
+        auto *wheel = kart->tirePhysics(i);
+        if (!wheel) {
+            continue;
+        }
+        WriteVec(&t[12], wheel->pos());
+        t[15] = wheel->effectiveRadius();
+        const u16 bspIdx = wheel->bspWheelIdx();
+        t[16] = bspIdx < bsp.wheels.size() ? bsp.wheels[bspIdx].wheelRadius : 0.0f;
+        t[17] = static_cast<float>(bspIdx);
+        // KartObject::createTires skips slot 0 on the three-wheel chassis.
+        t[18] = static_cast<float>(bike ? i : (threeWheel ? i + 1 : i));
+        t[19] = wheel->suspTravel();
+
+        const auto &col = kart->collisionData(i);
+        if (col.bFloor && col.closestFloorFlags != 0) {
+            const uint32_t type = static_cast<uint32_t>(__builtin_ctz(col.closestFloorFlags));
+            out[96 + i] = static_cast<float>(type | ((col.closestFloorSettings & 0x7) << 5));
+        }
+    }
 }
 
 extern "C" int kinoko_restart(void) {

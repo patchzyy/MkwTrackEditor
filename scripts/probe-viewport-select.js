@@ -5,9 +5,9 @@
 // selecting a model. Other people were unable to select models since it kept capturing their
 // cursor."
 //
-//   a) Model mode: ten clicks at ten places each change the selection, never lock the pointer
+//   a) Ten clicks on ten track meshes each change the selection, never lock the pointer
 //      and never move the camera.
-//   b) KMP mode: clicking an object selects it, clicking the sky deselects, left-drag on empty
+//   b) Clicking a marker selects it, clicking the sky deselects, left-drag on empty
 //      space turns the camera without pointer lock, right-drag turns the camera and gives the
 //      lock back.
 
@@ -19,9 +19,8 @@ const lock = () => evaluate('document.pointerLockElement ? (document.pointerLock
 const cam = () => evaluate('window.__mkwViewport.getCameraMatrix().map((v) => v.toFixed(4)).join(",")');
 const cursor = () => evaluate('JSON.stringify({ canvas: document.querySelector(".viewport canvas").dataset.cursor ?? null, body: document.body.style.cursor })');
 
-// ---------------------------------------------------------------- a) Model mode clicks
-await evaluate(`window.__clickText('Model')`);
-await sleep(2000);
+// ---------------------------------------------------------------- a) mesh clicks
+// There are no editor modes: markers win over meshes, so the scan skips points under a handle.
 
 // Find ten screen points that each hit a *different* mesh, so "the selection changed" means
 // something. `pickMeshAt` is read-only, so scanning cannot disturb the camera or the selection.
@@ -33,6 +32,7 @@ const scanHits = () => evaluate(`(() => {
   for (let sy = 0.08; sy <= 0.95; sy += 0.02) {
     for (let sx = 0.03; sx <= 0.97; sx += 0.02) {
       const x = Math.round(r.left + r.width * sx), y = Math.round(r.top + r.height * sy);
+      if (window.__mkwViewport.pickHandleAt(x, y)) continue;
       const pick = window.__mkwViewport.pickMeshAt(x, y);
       if (pick) hits.push([x, y, pick.drawOpIndex + ':' + pick.componentIndex]);
     }
@@ -103,13 +103,15 @@ results.modelEveryClickSelectedWhatWasUnderIt = clicks.every((c) => c.selectionK
 results.cursorAfterClicks = JSON.parse(await cursor());
 await shot('viewport-select-01-model-clicks');
 
-// ---------------------------------------------------------------- b) KMP mode
+// ---------------------------------------------------------------- b) markers and camera gestures
 // Back to the perspective free camera, so the right-drag below is a first-person look.
-await evaluate('document.querySelector(".viewport canvas").focus()');
-await key('1', { code: 'Numpad1', keyCode: 97, location: 3 });
+await evaluate(`(() => {
+  [...document.querySelectorAll('.viewportBar button')].find((n) => /^(Perspective|Top|Front|Side|Angled)/.test(n.textContent.trim()))?.click();
+  return true;
+})()`);
+await sleep(250);
+await evaluate(`[...document.querySelectorAll('.viewportBar [role="menuitemradio"]')].find((n) => n.querySelector('.uiMenuItemLabel')?.textContent === 'Perspective')?.click()`);
 await sleep(1500);
-await evaluate(`window.__clickText('KMP')`);
-await sleep(1800);
 
 // Find an object marker to click by scanning the overlay picker.
 const marker = await evaluate(`(() => {
@@ -179,20 +181,20 @@ results.cursorAfterRightDrag = JSON.parse(await cursor());
 await shot('viewport-select-03-right-drag-look');
 
 // The viewport must still be usable: one more click has to select something again.
-await evaluate(`window.__clickText('Model')`);
-await sleep(1500);
 const again = await evaluate(`(() => {
   const r = window.__canvasRect();
   for (let sy = 0.2; sy <= 0.9; sy += 0.03)
     for (let sx = 0.1; sx <= 0.9; sx += 0.03) {
       const x = r.left + r.width * sx, y = r.top + r.height * sy;
-      if (window.__mkwViewport.pickMeshAt(x, y)) return [x, y];
+      if (!window.__mkwViewport.pickHandleAt(x, y) && window.__mkwViewport.pickMeshAt(x, y)) return [x, y];
     }
   return null;
 })()`);
 if (again) await mouse.click(again[0], again[1]);
 await sleep(500);
-results.selectionStillWorksAfterCameraGestures = (await evaluate('window.__mkwViewport.getSelectedMesh().length')) > 0;
+// A mesh, or an object whose model was under the cursor: either way the click selected something.
+results.selectionStillWorksAfterCameraGestures =
+  (await evaluate('window.__mkwViewport.getSelectedMesh().length')) > 0 || (await evaluate('window.__mkwViewport.getKmpOverlay().selectedId')) !== null;
 results.finalLock = await lock();
 results.finalPointerState = JSON.parse(await evaluate('JSON.stringify(window.__mkwViewport.getPointerState())'));
 

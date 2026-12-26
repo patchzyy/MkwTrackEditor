@@ -25,6 +25,9 @@ export function Panel({
 /**
  * Panel header: optional icon, title, optional subtitle/count, and a right-aligned actions
  * slot. Pass `collapsed`/`onToggleCollapsed` to get the disclosure triangle.
+ *
+ * `variant="tab"` (default) draws Unreal's dock tab: the title sits in a tab on a darker strip.
+ * `variant="bar"` is a plain header row for a sub-panel inside a dock.
  */
 export function PanelHeader({
   icon,
@@ -33,6 +36,7 @@ export function PanelHeader({
   actions,
   collapsed,
   onToggleCollapsed,
+  variant = 'tab',
   className,
   id,
 }: {
@@ -42,42 +46,50 @@ export function PanelHeader({
   actions?: ReactNode;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
+  variant?: 'tab' | 'bar';
   className?: string;
   id?: string;
 }) {
   const collapsible = onToggleCollapsed !== undefined;
   const titleText = typeof title === 'string' ? title : undefined;
   return (
-    <header className={classNames('uiPanelHeader', collapsed && 'is-collapsed', className)} id={id}>
-      {collapsible && (
-        <button
-          type="button"
-          className="uiPanelDisclosure"
-          onClick={onToggleCollapsed}
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? `Expand ${titleText ?? 'panel'}` : `Collapse ${titleText ?? 'panel'}`}
-        >
-          {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-        </button>
-      )}
-      {icon && <span className="uiPanelHeaderIcon">{icon}</span>}
-      <h2 className="uiPanelTitle" title={titleText}>
-        {title}
-      </h2>
-      {subtitle !== undefined && subtitle !== null && subtitle !== '' && (
-        <span className="uiPanelSubtitle" title={typeof subtitle === 'string' ? subtitle : undefined}>
-          {subtitle}
-        </span>
-      )}
+    <header className={classNames('uiPanelHeader', `uiPanelHeader--${variant}`, collapsed && 'is-collapsed', className)} id={id}>
+      <div className="uiPanelTab">
+        {collapsible && (
+          <button
+            type="button"
+            className="uiPanelDisclosure"
+            onClick={onToggleCollapsed}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? `Expand ${titleText ?? 'panel'}` : `Collapse ${titleText ?? 'panel'}`}
+          >
+            {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          </button>
+        )}
+        {icon && <span className="uiPanelHeaderIcon">{icon}</span>}
+        <h2 className="uiPanelTitle" title={titleText}>
+          {title}
+        </h2>
+        {subtitle !== undefined && subtitle !== null && subtitle !== '' && (
+          <span className="uiPanelSubtitle" title={typeof subtitle === 'string' ? subtitle : undefined}>
+            {subtitle}
+          </span>
+        )}
+      </div>
       {actions && <div className="uiPanelActions">{actions}</div>}
     </header>
   );
 }
 
-/** Scrolling body of a `Panel`. */
-export function PanelBody({ className, children, ...rest }: { className?: string; children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
+/** Scrolling body of a `Panel`. `flush` drops the padding so Details rows run edge to edge. */
+export function PanelBody({
+  className,
+  children,
+  flush = false,
+  ...rest
+}: { className?: string; children: ReactNode; flush?: boolean } & React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={classNames('uiPanelBody', className)} {...rest}>
+    <div className={classNames('uiPanelBody', flush && 'uiPanelBody--flush', className)} {...rest}>
       {children}
     </div>
   );

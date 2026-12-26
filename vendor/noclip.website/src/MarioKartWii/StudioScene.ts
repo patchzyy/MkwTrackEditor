@@ -27,21 +27,21 @@
 // it, so whichever index a material names it is lit. See `createStudioLightSetting`.
 
 import * as Viewer from '../viewer.js';
+import { placePreviewBikePart } from '../../../../src/lib/playtest/previewBike.js';
 import * as BRRES from '../rres/brres.js';
 import * as GX from '../gx/gx_enum.js';
 import * as GX_Texture from '../gx/gx_texture.js';
 import ArrayBufferSlice from '../ArrayBufferSlice.js';
 import AnimationController from '../AnimationController.js';
 import { mat4, vec3, vec4 } from 'gl-matrix';
-import { MDL0Model, MDL0ModelInstance, RRESTextureHolder } from '../rres/render.js';
-import { fillSceneParamsDataOnTemplate, GXRenderHelperGfx } from '../gx/gx_render.js';
+import { MDL0Model, MDL0ModelInstance, RRESTextureHolder, type EditorMaterialAnimationBinding } from '../rres/render.js';
+import { fillSceneParamsDataOnTemplate, GXRenderHelperGfx, type GXTextureMapping, loadTextureFromMipChain } from '../gx/gx_render.js';
 import { GfxDevice } from '../gfx/platform/GfxPlatform.js';
 import { GfxRendererLayer, GfxRenderInstList } from '../gfx/render/GfxRenderInstManager.js';
 import { makeAttachmentClearDescriptor, makeBackbufferDescSimple } from '../gfx/helpers/RenderGraphHelpers.js';
 import { GfxrAttachmentSlot } from '../gfx/render/GfxRenderGraph.js';
 import { colorNewFromRGBA, type Color } from '../Color.js';
 import { DebugDrawFlags } from '../gfx/helpers/DebugDraw.js';
-import { AABB } from '../Geometry.js';
 import {
     createEmptyBounds,
     expandBounds,
@@ -117,10 +117,10 @@ export interface StudioTransportState {
 
 const studioClearDescriptor = makeAttachmentClearDescriptor(colorNewFromRGBA(0.078, 0.086, 0.102, 1.0));
 const gridLineOptions = { flags: DebugDrawFlags.DepthTint };
-const gridMinorColor = colorNewFromRGBA(1, 1, 1, 0.07);
-const gridMajorColor = colorNewFromRGBA(1, 1, 1, 0.15);
-const gridAxisXColor = colorNewFromRGBA(0.85, 0.32, 0.35, 0.5);
-const gridAxisZColor = colorNewFromRGBA(0.35, 0.55, 0.95, 0.5);
+const gridMinorColor = colorNewFromRGBA(0.38, 0.42, 0.48, 0.065);
+const gridMajorColor = colorNewFromRGBA(0.48, 0.52, 0.58, 0.12);
+const gridAxisXColor = colorNewFromRGBA(0.85, 0.32, 0.35, 0.3);
+const gridAxisZColor = colorNewFromRGBA(0.35, 0.55, 0.95, 0.3);
 const meshHoverColor = colorNewFromRGBA(1.0, 0.78, 0.25, 0.85);
 const meshSelectedColor = colorNewFromRGBA(1.0, 0.55, 0.1, 1.0);
 
@@ -173,8 +173,26 @@ interface StudioModel {
     visible: boolean;
 }
 
+/** A BRRES owns its texture names. Only unresolved samplers may borrow another file's image. */
+class StudioTextures extends RRESTextureHolder {
+    public readonly externalNames = new Set<string>();
+
+    constructor(private archives: StudioArchive[]) {
+        super();
+    }
+
+    public override fillTextureMapping(dst: GXTextureMapping, name: string): boolean {
+        if (super.fillTextureMapping(dst, name))
+            return true;
+        this.externalNames.add(name);
+        const owner = this.archives.find((archive) => archive.textures.hasTexture(name));
+        return owner?.textures.fillTextureMapping(dst, name) ?? false;
+    }
+}
+
 interface StudioArchive {
     archivePath: string;
+    textures: StudioTextures;
     rres: BRRES.RRES;
     models: StudioModel[];
 }
@@ -205,11 +223,9 @@ const scratchVec3a = vec3.create();
 const scratchVec3b = vec3.create();
 const scratchVec4 = vec4.create();
 const scratchMat4 = mat4.create();
-const scratchAABB = new AABB();
 
 export class StudioScene implements Viewer.SceneGfx {
     public renderHelper: GXRenderHelperGfx;
-    public textureHolder = new RRESTextureHolder();
     public animationController = new AnimationController(60);
     public clearRenderPassDescriptor = studioClearDescriptor;
 
@@ -259,19 +275,23 @@ export class StudioScene implements Viewer.SceneGfx {
      * present replaces it, so "open this archive again after an edit" is one call.
      */
     public loadStudioArchive(archivePath: string, brres: Uint8Array | ArrayBufferSlice): StudioArchiveInfo {
-        this.unloadStudioArchive(archivePath);
+        // A reload (after an edit or an undo) keeps which animations are on; a fresh open starts
+        // from the defaults.
+        const previous = this.findArchive(archivePath);
+        const previousIndex = previous ? this.archives.indexOf(previous) : this.archives.length;
+        const previousVisibility = new Map(previous?.models.map((model) => [model.modelName, model.visible]) ?? []);
         const device = this.renderHelper.device;
         const cache = this.renderHelper.renderCache;
         const buffer = toArrayBufferSlice(brres);
 
         const rres = BRRES.parse(buffer);
-        this.textureHolder.addRRESTextures(device, rres);
-
-        const archive: StudioArchive = { archivePath, rres, models: [] };
+        const textures = new StudioTextures(this.archives);
+        textures.addRRESTextures(device, rres);
+        const archive: StudioArchive = { archivePath, rres, textures, models: [] };
         for (let i = 0; i < rres.mdl0.length; i++) {
             const mdl0 = rres.mdl0[i];
             const model = new MDL0Model(device, cache, mdl0);
-            const instance = new MDL0ModelInstance(this.textureHolder, model, archivePath);
+            const instance = new MDL0ModelInstance(textures, model, archivePath);
             instance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
             instance.bindLightSetting(this.lightSetting);
             // Two kinds of MDL0 are in the archive but are never drawn *with* the model on the
@@ -280,18 +300,28 @@ export class StudioScene implements Viewer.SceneGfx {
             // and a `*_lod` mesh is the distant stand-in, which sits inside the real one and
             // z-fights it. Both start hidden; one click in the outliner brings either back.
             const lower = mdl0.name.toLowerCase();
-            const visible = lower !== 'shadow' && !lower.endsWith('_lod');
+            const visible = previousVisibility.get(mdl0.name) ?? (lower !== 'shadow' && !lower.endsWith('_lod'));
             instance.setVisible(visible);
             archive.models.push({ archivePath, modelName: mdl0.name, model, instance, visible });
         }
-        this.archives.push(archive);
+        this.archives.splice(previousIndex, previous ? 1 : 0, archive);
+        if (previous)
+            this.releaseArchive(previous);
 
-        for (const animation of defaultEnabledAnimations(rres))
-            this.disabledAnimations.delete(this.animationKey(archivePath, animation.kind, animation.name));
-        for (const info of this.listEditorAnimations(archivePath))
-            if (!defaultEnabledAnimations(rres).some((entry) => entry.kind === info.kind && entry.name === info.name))
-                this.disabledAnimations.add(this.animationKey(archivePath, info.kind, info.name));
+        if (previous === null) {
+            const defaults = defaultEnabledAnimations(rres);
+            const hasClip = this.archives.some((other) => other !== archive &&
+                this.listEditorAnimations(other.archivePath).some((entry) => entry.kind === 'chr0' && entry.enabled));
+            for (const info of this.listEditorAnimations(archivePath)) {
+                const key = this.animationKey(archivePath, info.kind, info.name);
+                if (!(hasClip && info.kind === 'chr0') && defaults.some((entry) => entry.kind === info.kind && entry.name === info.name))
+                    this.disabledAnimations.delete(key);
+                else
+                    this.disabledAnimations.add(key);
+            }
+        }
 
+        this.rebindSharedTextures([...(previous?.rres.tex0 ?? []), ...rres.tex0].map((texture) => texture.name), archive);
         this.applyArchiveAnimations(archive);
         this.recomputeLayout();
         return this.describeArchive(archive);
@@ -303,10 +333,24 @@ export class StudioScene implements Viewer.SceneGfx {
         if (index < 0)
             return false;
         const [archive] = this.archives.splice(index, 1);
-        for (const model of archive.models)
-            model.model.destroy(this.renderHelper.device);
+        this.releaseArchive(archive);
+        this.rebindSharedTextures(archive.rres.tex0.map((texture) => texture.name));
+        if (!this.archives.length)
+            this.disabledAnimations.clear();
         this.recomputeLayout();
         return true;
+    }
+
+    private releaseArchive(archive: StudioArchive): void {
+        for (const model of archive.models)
+            model.model.destroy(this.renderHelper.device);
+        archive.textures.destroy(this.renderHelper.device);
+    }
+
+    private rebindSharedTextures(names: string[], owner?: StudioArchive): void {
+        for (const archive of this.archives)
+            if (archive !== owner && names.some((name) => archive.textures.externalNames.has(name)))
+                this.applyArchiveAnimations(archive);
     }
 
     public listStudioArchives(): StudioArchiveInfo[] {
@@ -409,9 +453,17 @@ export class StudioScene implements Viewer.SceneGfx {
             ? 1
             : 400 / Math.max(1e-4, Math.hypot(raw.max.x - raw.min.x, raw.max.y - raw.min.y, raw.max.z - raw.min.z) / 2);
 
-        for (const archive of this.archives)
-            for (const model of archive.models)
-                mat4.fromScaling(model.instance.modelMatrix, [this.displayScale, this.displayScale, this.displayScale]);
+        for (const archive of this.archives) {
+            const path = archive.archivePath.replace(/^\.\//, '');
+            for (const model of archive.models) {
+                const matrix = model.instance.modelMatrix;
+                mat4.fromScaling(matrix, [this.displayScale, this.displayScale, this.displayScale]);
+                if (path === 'Preview/fk_lb_kart_model.brres')
+                    placePreviewBikePart(matrix, matrix, model.modelName);
+                else if (path === 'Preview/fk_lb_driver_model.brres')
+                    placePreviewBikePart(matrix, matrix, 'driver');
+            }
+        }
         this.invalidateDrawCaches();
 
         const geometry = createEmptyBounds();
@@ -504,11 +556,28 @@ export class StudioScene implements Viewer.SceneGfx {
         const archive = this.findArchive(archivePath);
         if (archive === null)
             return false;
+        if (!this.listEditorAnimations(archivePath).some((entry) => entry.supported && entry.kind === kind && entry.name === name))
+            return false;
         const key = this.animationKey(archivePath, kind, name);
         if (enabled)
             this.disabledAnimations.delete(key);
         else
             this.disabledAnimations.add(key);
+        // Both the clip picker and the radio list control one skeletal clip across the document.
+        if (enabled && kind === 'chr0') {
+            for (const other of this.archives) {
+                let changed = false;
+                for (const clip of other.rres.chr0) {
+                    const otherKey = this.animationKey(other.archivePath, 'chr0', clip.name);
+                    if (otherKey === key || this.disabledAnimations.has(otherKey))
+                        continue;
+                    this.disabledAnimations.add(otherKey);
+                    changed = true;
+                }
+                if (changed && other !== archive)
+                    this.applyArchiveAnimations(other);
+            }
+        }
         this.applyArchiveAnimations(archive);
         return true;
     }
@@ -521,7 +590,7 @@ export class StudioScene implements Viewer.SceneGfx {
     private applyArchiveAnimations(archive: StudioArchive): void {
         for (const model of archive.models) {
             const previous = model.instance;
-            const next = new MDL0ModelInstance(this.textureHolder, model.model, archive.archivePath);
+            const next = new MDL0ModelInstance(archive.textures, model.model, archive.archivePath);
             next.setSortKeyLayer(GfxRendererLayer.OPAQUE);
             next.bindLightSetting(this.lightSetting);
             next.setVisible(previous.visible);
@@ -560,6 +629,47 @@ export class StudioScene implements Viewer.SceneGfx {
         for (const vis0 of archive.rres.vis0)
             if (applies(vis0.name) && isEnabled('vis0', vis0.name))
                 instance.bindVIS0(this.animationController, vis0);
+    }
+
+    /**
+     * Re-parses only the SRT0 / PAT0 / CLR0 groups of edited BRRES bytes, puts them in the
+     * archive's RRES (so `reloadEditorMaterial`, `listEditorAnimations` and the toggles see them),
+     * and rebinds them on every model of the archive by the same rules `bindAnimations` uses,
+     * without rebuilding anything else. A PAT0 frame that names a texture added since the archive
+     * was opened resolves as long as `addEditorTexture` ran first. False when the archive is not
+     * loaded or the bytes do not parse.
+     */
+    public reloadEditorAnimations(archivePath: string, brres: ArrayBufferSlice | Uint8Array): boolean {
+        const archive = this.findArchive(archivePath);
+        if (archive === null)
+            return false;
+        let parsed: { srt0: BRRES.SRT0[]; pat0: BRRES.PAT0[]; clr0: BRRES.CLR0[] };
+        try {
+            parsed = BRRES.parseMaterialAnimations(toArrayBufferSlice(brres));
+        } catch {
+            return false;
+        }
+        archive.rres.srt0 = parsed.srt0;
+        archive.rres.pat0 = parsed.pat0;
+        archive.rres.clr0 = parsed.clr0;
+
+        const modelNames = new Set(archive.models.map((model) => model.modelName));
+        const isEnabled = (kind: string, name: string) => !this.disabledAnimations.has(this.animationKey(archive.archivePath, kind, name));
+        for (const model of archive.models) {
+            const applies = (name: string) => (modelNames.has(name) ? name === model.modelName : true);
+            const bindings: EditorMaterialAnimationBinding[] = [];
+            const add = (kind: EditorMaterialAnimationBinding['kind'], animations: ReadonlyArray<BRRES.SRT0 | BRRES.PAT0 | BRRES.CLR0>) => {
+                for (const animation of animations)
+                    if (applies(animation.name) && isEnabled(kind, animation.name))
+                        bindings.push({ kind, animation, animationController: this.animationController });
+            };
+            // The order `bindAnimations` binds in.
+            add('srt0', parsed.srt0);
+            add('pat0', parsed.pat0);
+            add('clr0', parsed.clr0);
+            model.instance.rebindEditorMaterialAnimations(bindings);
+        }
+        return true;
     }
 
     /** The longest enabled animation, which is what the transport's scrubber spans. */
@@ -698,16 +808,21 @@ export class StudioScene implements Viewer.SceneGfx {
         return true;
     }
 
-    public reloadEditorTexture(name: string, texture: { format: number; width: number; height: number; mipCount: number; data: Uint8Array }): boolean {
+    /**
+     * Swaps one texture's pixels. The same size, format and mip count upload into the existing GPU
+     * texture; anything else makes a new one and rebuilds every model instance, because material
+     * instances resolve their texture mappings once, when they are built.
+     */
+    public reloadEditorTexture(name: string, texture: { format: number; width: number; height: number; mipCount: number; data: Uint8Array }, archivePath?: string): boolean {
+        const archive = archivePath ? this.findArchive(archivePath) : this.archives.find((entry) => entry.textures.hasTexture(name));
+        if (!archive)
+            return false;
+        const holder = archive.textures;
         const device = this.renderHelper.device;
-        const holder = this.textureHolder;
         const index = holder.findTextureEntryIndex(name);
         if (index < 0)
             return false;
         const existing = holder.textureEntries[index];
-        if (existing.width !== texture.width || existing.height !== texture.height || existing.format !== texture.format)
-            return false;
-        const gfxTexture = holder.gfxTextures[index];
         const copy = texture.data.slice();
         const input: GX_Texture.TextureInputGX = {
             name,
@@ -719,21 +834,38 @@ export class StudioScene implements Viewer.SceneGfx {
             paletteFormat: existing.paletteFormat ?? null,
             paletteData: existing.paletteData ?? null,
         };
-        const mipChain = GX_Texture.calcMipChain(input, texture.mipCount);
-        for (let level = 0; level < mipChain.mipLevels.length; level++) {
-            void GX_Texture.decodeTexture(mipChain.mipLevels[level]).then((decoded) => {
-                device.uploadTextureData(gfxTexture, level, [decoded.pixels]);
-            });
-        }
+        const sameShape = existing.width === input.width && existing.height === input.height
+            && existing.format === input.format && existing.mipCount === input.mipCount;
+        const mipChain = GX_Texture.calcMipChain(input, input.mipCount);
         holder.textureEntries[index] = input;
+        if (sameShape) {
+            const gfxTexture = holder.gfxTextures[index];
+            for (let level = 0; level < mipChain.mipLevels.length; level++) {
+                void GX_Texture.decodeTexture(mipChain.mipLevels[level]).then((decoded) => {
+                    if (holder.textureEntries[index] === input && holder.gfxTextures[index] === gfxTexture)
+                        device.uploadTextureData(gfxTexture, level, [decoded.pixels]);
+                });
+            }
+            return true;
+        }
+        const loaded = loadTextureFromMipChain(device, mipChain);
+        device.destroyTexture(holder.gfxTextures[index]);
+        holder.gfxTextures[index] = loaded.gfxTexture;
+        holder.viewerTextures[index] = loaded.viewerTexture;
+        this.applyArchiveAnimations(archive);
+        this.rebindSharedTextures([name], archive);
         return true;
     }
 
     public addEditorTexture(name: string, texture: { format: number; width: number; height: number; mipCount: number; data: Uint8Array; paletteFormat?: number | null; paletteData?: ArrayBufferSlice | null }): boolean {
-        if (this.textureHolder.hasTexture(name))
-            return this.reloadEditorTexture(name, texture);
+        const owner = this.archives.find((entry) => entry.textures.hasTexture(name));
+        if (owner)
+            return this.reloadEditorTexture(name, texture, owner.archivePath);
+        const archive = this.archives[0];
+        if (!archive)
+            return false;
         const copy = texture.data.slice();
-        this.textureHolder.addTexture(this.renderHelper.device, {
+        archive.textures.addTexture(this.renderHelper.device, {
             name,
             format: texture.format,
             width: texture.width,
@@ -743,11 +875,12 @@ export class StudioScene implements Viewer.SceneGfx {
             paletteFormat: texture.paletteFormat ?? null,
             paletteData: texture.paletteData ?? null,
         });
-        return this.textureHolder.hasTexture(name);
+        this.rebindSharedTextures([name]);
+        return archive.textures.hasTexture(name);
     }
 
     public listEditorTextureNames(): string[] {
-        return this.textureHolder.textureNames;
+        return [...new Set(this.archives.flatMap((archive) => archive.textures.textureNames))];
     }
 
     //#endregion
@@ -1025,7 +1158,6 @@ export class StudioScene implements Viewer.SceneGfx {
             instance.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
         this.drawGrid();
         this.drawHighlights();
-        this.renderHelper.prepareToRender();
         this.renderHelper.renderInstManager.popTemplate();
     }
 
@@ -1042,7 +1174,7 @@ export class StudioScene implements Viewer.SceneGfx {
         const rawStep = (radius * 2) / 20;
         const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(rawStep, 1e-6))));
         const normalized = rawStep / magnitude;
-        const step = magnitude * (normalized >= 5 ? 5 : normalized >= 2 ? 2 : 1);
+        const step = magnitude * (normalized >= 7.5 ? 10 : normalized >= 3.5 ? 5 : normalized >= 1.5 ? 2 : 1);
         const half = Math.min(60, Math.ceil((radius * 1.6) / step));
 
         const debugDraw = this.renderHelper.debugDraw;
@@ -1062,12 +1194,7 @@ export class StudioScene implements Viewer.SceneGfx {
         }
     }
 
-    /**
-     * The hover / selection marker: the draw call's world-space bounding box, in the animated
-     * pose. It is a box rather than the mesh's wireframe on purpose — a Mario Kart Wii character
-     * is one draw call for the whole body, and drawing every edge of it hides the thing the user
-     * just selected behind a mesh of orange lines.
-     */
+    /** Mark the corners so the material stays visible through the selection. */
     private drawHighlights(): void {
         if (this.highlights.length === 0)
             return;
@@ -1077,9 +1204,18 @@ export class StudioScene implements Viewer.SceneGfx {
             const cache = this.drawCachesByKey.get(meshKey(highlight.ref.archivePath, highlight.ref.modelName, highlight.ref.drawOpIndex));
             if (cache === undefined || isBoundsEmpty(cache.bounds))
                 continue;
-            scratchAABB.set(cache.bounds.min.x, cache.bounds.min.y, cache.bounds.min.z, cache.bounds.max.x, cache.bounds.max.y, cache.bounds.max.z);
-            mat4.identity(scratchMat4);
-            debugDraw.drawBoxLine(scratchAABB, scratchMat4, highlight.selected ? meshSelectedColor : meshHoverColor, gridLineOptions);
+            const { min, max } = cache.bounds;
+            const color = highlight.selected ? meshSelectedColor : meshHoverColor;
+            for (let corner = 0; corner < 8; corner++) {
+                vec3.set(scratchVec3a, corner & 1 ? max.x : min.x, corner & 2 ? max.y : min.y, corner & 4 ? max.z : min.z);
+                for (let axis = 0; axis < 3; axis++) {
+                    const span = axis === 0 ? max.x - min.x : axis === 1 ? max.y - min.y : max.z - min.z;
+                    if (span <= 0) continue;
+                    vec3.copy(scratchVec3b, scratchVec3a);
+                    scratchVec3b[axis] += (corner & (1 << axis) ? -0.085 : 0.085) * span;
+                    debugDraw.drawLine(scratchVec3a, scratchVec3b, color, undefined, gridLineOptions);
+                }
+            }
         }
     }
 
@@ -1102,23 +1238,22 @@ export class StudioScene implements Viewer.SceneGfx {
             });
         });
 
+        this.prepareToRender(device, viewerInput);
         this.renderHelper.debugDraw.pushPasses(builder, mainColorTargetID, mainDepthTargetID);
         this.renderHelper.antialiasingSupport.pushPasses(builder, viewerInput, mainColorTargetID);
         builder.resolveRenderTargetToExternalTexture(mainColorTargetID, viewerInput.onscreenTexture);
 
         renderInstManager.popTemplate();
 
-        this.prepareToRender(device, viewerInput);
+        this.renderHelper.prepareToRender();
         builder.execute();
         this.renderInstListMain.reset();
     }
 
     public destroy(device: GfxDevice): void {
         for (const archive of this.archives)
-            for (const model of archive.models)
-                model.model.destroy(device);
-        this.archives = [];
-        this.textureHolder.destroy(device);
+            this.releaseArchive(archive);
+        this.archives.length = 0;
         this.renderHelper.destroy();
     }
 
@@ -1149,12 +1284,10 @@ function defaultEnabledAnimations(rres: BRRES.RRES): Array<{ kind: StudioAnimati
     consider('pat0', rres.pat0);
     consider('clr0', rres.clr0);
     consider('vis0', rres.vis0);
-    consider('chr0', rres.chr0);
-    if (!out.some((entry) => entry.kind === 'chr0')) {
-        const idle = rres.chr0.find((chr0) => chr0.name === 'wait') ?? rres.chr0.find((chr0) => chr0.name === 'body') ?? rres.chr0[0];
-        if (idle !== undefined)
-            out.push({ kind: 'chr0', name: idle.name });
-    }
+    const idle = rres.chr0.find((clip) => modelNames.has(clip.name)) ?? rres.chr0.find((clip) => clip.name === 'wait')
+        ?? rres.chr0.find((clip) => clip.name === 'body') ?? rres.chr0[0];
+    if (idle)
+        out.push({ kind: 'chr0', name: idle.name });
     return out;
 }
 

@@ -8,7 +8,7 @@ class ObjectCarTGE;
 
 class ObjectHighwayManager : public ObjectCollidable {
 public:
-    ObjectHighwayManager();
+    explicit ObjectHighwayManager(std::span<ObjectCarTGE *const> cars);
     ~ObjectHighwayManager() override;
 
     void init() override;

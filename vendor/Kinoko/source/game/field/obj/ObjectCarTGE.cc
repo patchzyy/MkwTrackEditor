@@ -7,8 +7,6 @@
 
 #include "game/kart/KartObject.hh"
 
-#include "game/system/RaceConfig.hh"
-
 namespace Kinoko::Field {
 
 /// @addr{0x806D5EE4}
@@ -45,8 +43,12 @@ ObjectCarTGE::ObjectCarTGE(const System::MapdataGeoObj &params)
     } else if (strcmp(name, "kart_truck") == 0) {
         snprintf(m_carName, sizeof(m_carName), "%s", "K_truck");
         m_carType = CarType::Truck;
-    } else if (strcmp(name, "K_bomb_car") == 0) {
-        PANIC("Bomb cars are not implemented!");
+    } else if (strcmp(name, "K_bomb_car") == 0 || strcmp(name, "K_bomb_car1") == 0) {
+        snprintf(m_carName, sizeof(m_carName), "%s", name);
+        snprintf(m_mdlName, sizeof(m_mdlName), "%s", name);
+        m_carType = CarType::BombCar;
+        m_dummyId = ObjectDirector::Instance()->flowTable().getIdFromName("K_bomb_car_dummy");
+        return;
     }
 
     const auto *resourceName = getResources();
@@ -74,26 +76,12 @@ ObjectCarTGE::ObjectCarTGE(const System::MapdataGeoObj &params)
         }
     } break;
     default: {
-        PANIC("Bomb cars are not implemented!");
         break;
     }
     }
 
-    switch (m_carType) {
-    case CarType::Normal:
-        m_dummyId = ObjectDirector::Instance()->flowTable().getIdFromName("car_body_dummy");
-        break;
-    case CarType::Truck:
-        m_dummyId = ObjectDirector::Instance()->flowTable().getIdFromName("kart_truck_dummy");
-        break;
-    default:
-        PANIC("Bomb cars are not implemented!");
-        break;
-    }
-
-    if (System::RaceConfig::Instance()->raceScenario().course == Course::Moonview_Highway) {
-        registerManagedObject();
-    }
+    const char *dummy = m_carType == CarType::Truck ? "kart_truck_dummy" : "car_body_dummy";
+    m_dummyId = ObjectDirector::Instance()->flowTable().getIdFromName(dummy);
 }
 
 /// @addr{0x806D691C}
@@ -111,10 +99,16 @@ void ObjectCarTGE::init() {
         return;
     }
 
+    auto *rail = RailManager::Instance()->rail(m_mapObj->pathId());
+
+    // KINOKO-PATCH(mkw-track-editor): custom tracks set a start point past the end of the route.
+    // Retail reads whatever follows the point array; wrap it onto the route instead of asserting.
     u16 idx = m_mapObj->setting(0);
+    if (idx >= rail->pointCount() && rail->pointCount() > 0) {
+        idx %= rail->pointCount();
+    }
     m_railInterpolator->init(0.0f, idx);
 
-    auto *rail = RailManager::Instance()->rail(m_mapObj->pathId());
     u16 speedSetting = rail->points()[idx].setting[1];
     if (speedSetting == 1) {
         m_railInterpolator->setCurrVel(m_highwayVel);
@@ -140,6 +134,9 @@ void ObjectCarTGE::init() {
 
 /// @addr{0x806D6ECC}
 void ObjectCarTGE::calc() {
+    if (!m_railInterpolator) {
+        return;
+    }
     StateManager::calc();
 
     if (m_railInterpolator->calc() == RailInterpolator::Status::SegmentEnd) {
@@ -153,7 +150,11 @@ void ObjectCarTGE::calc() {
         }
     }
 
-    calcPos();
+    if (m_bombFrame >= 0) {
+        calcBomb();
+    } else {
+        calcPos();
+    }
 
     m_hasAuxCollision = false;
 }
@@ -165,11 +166,17 @@ void ObjectCarTGE::createCollision() {
     constexpr f32 NORMAL_RADIUS = 150.0f;
     constexpr f32 NORMAL_HEIGHT = 200.0f;
 
-    ASSERT(m_carType == CarType::Truck || m_carType == CarType::Normal);
+    if (m_mapObj->pathId() == -1) {
+        return;
+    }
 
     bool isTruck = (m_carType == CarType::Truck);
 
     ObjectCollidable::createCollision();
+    if (m_carType == CarType::BombCar) {
+        m_bombRadius = m_collision->getBoundingRadius();
+        return;
+    }
 
     f32 radius = isTruck ? TRUCK_RADIUS : NORMAL_RADIUS;
     f32 height = isTruck ? TRUCK_HEIGHT : NORMAL_HEIGHT;
@@ -187,6 +194,9 @@ void ObjectCarTGE::calcCollisionTransform() {
 
     calcTransform();
     col->transform(transform(), scale(), m_scaledTangentDir);
+    if (!m_auxCollision) {
+        return;
+    }
     calcTransform();
     EGG::Matrix34f mat;
     SetRotTangentHorizontal(mat, transform().base(2), EGG::Vector3f::ey);
@@ -200,16 +210,23 @@ f32 ObjectCarTGE::getCollisionRadius() const {
     constexpr f32 NORMAL_RADIUS = 600.0f;
     constexpr f32 TRUCK_RADIUS = 1100.0f;
 
-    ASSERT(m_carType == CarType::Truck || m_carType == CarType::Normal);
+    if (m_carType == CarType::BombCar) {
+        return 400.0f;
+    }
     return (m_carType == CarType::Truck) ? TRUCK_RADIUS : NORMAL_RADIUS;
 }
 
 /// @addr{0x806D7328}
 Kart::Reaction ObjectCarTGE::onCollision(Kart::KartObject *kartObj, Kart::Reaction reactionOnKart,
-        Kart::Reaction /*reactionOnObj*/, EGG::Vector3f &hitDepth) {
+        Kart::Reaction reactionOnObj, EGG::Vector3f &hitDepth) {
     constexpr u32 SQUASH_INVULNERABILITY = 200;
 
-    if (!m_hasAuxCollision) {
+    if (m_carType == CarType::BombCar) {
+        hitDepth.setZero();
+        if (m_bombFrame > 32 && reactionOnKart == Kart::Reaction::ExplosionLoseItem) {
+            reactionOnKart = Kart::Reaction::SpinSomeSpeed;
+        }
+    } else if (!m_hasAuxCollision) {
         EGG::Vector3f hitDepthNorm = hitDepth;
         hitDepthNorm.normalise2();
 
@@ -223,7 +240,18 @@ Kart::Reaction ObjectCarTGE::onCollision(Kart::KartObject *kartObj, Kart::Reacti
         reactionOnKart = hitTable.reaction(hitTable.slot(static_cast<ObjectId>(m_dummyId)));
     }
 
-    // In the base game, behavior branches on reactionOnObj, but for time trials it's always 0.
+    if (m_carType == CarType::BombCar) {
+        if (reactionOnObj == Kart::Reaction::UNK_3 || reactionOnObj == Kart::Reaction::UNK_5) {
+            if (reactionOnKart != Kart::Reaction::None) {
+                m_squashed = true;
+            }
+            if (m_bombFrame < 0) {
+                explode();
+            }
+        }
+        return reactionOnKart;
+    }
+
     if (reactionOnKart != Kart::Reaction::None && reactionOnKart != Kart::Reaction::WallAllSpeed) {
         m_squashed = true;
         calcTransform();
@@ -249,7 +277,7 @@ bool ObjectCarTGE::checkCollision(ObjectCollisionBase *lhs, EGG::Vector3f &dist)
     dist = EGG::Vector3f::zero;
     bool hasCol = lhs->check(*m_collision, dist);
 
-    if (!hasCol) {
+    if (!hasCol && m_auxCollision) {
         hasCol = lhs->check(*m_auxCollision, dist);
         m_hasAuxCollision = hasCol;
     }
@@ -309,10 +337,71 @@ void ObjectCarTGE::calcState2() {
     m_scaledTangentDir = m_railInterpolator->curTangentDir() * m_currSpeed;
 }
 
+/// @addr{0x806D7F58}
+void ObjectCarTGE::explode() {
+    constexpr f32 BLAST_RADIUS = 1250.0f;
+    m_bombFrame = 0;
+    m_recoveredFrame = 0;
+    setScale(BLAST_RADIUS / m_bombRadius);
+    resize(BLAST_RADIUS, 0.0f);
+}
+
+/// @addr{0x806D8B5C}
+void ObjectCarTGE::calcBomb() {
+    constexpr s32 BLAST_FRAMES = 46;
+    constexpr s32 REVIVE_FRAME = 300;
+    const s32 frame = m_bombFrame++;
+    if (frame < BLAST_FRAMES) {
+        return;
+    }
+
+    const f32 initialScale = m_mapObj->scale().x;
+    if (frame == BLAST_FRAMES) {
+        disableCollision();
+        setScale(initialScale);
+        resize(m_bombRadius, 0.0f);
+    }
+
+    // CalcScale (0x806D8DE8) stretches vertically before settling at the placed size.
+    if (frame >= REVIVE_FRAME && !m_recoveredFrame) {
+        const s32 t = frame - REVIVE_FRAME;
+        const f32 height = 2.5f * EGG::Mathf::SinFIdx(t * 256.0f / 40.0f);
+        if (t <= 10 || height > initialScale) {
+            const f32 width = std::min(initialScale, (t + 1) * 0.1f);
+            setScale(EGG::Vector3f(width, height, width));
+        } else {
+            setScale(initialScale);
+            m_recoveredFrame = frame;
+        }
+    }
+    if (m_recoveredFrame && frame > m_recoveredFrame + 5) {
+        enableCollision();
+        m_bombFrame = -1;
+    }
+    calcPos();
+}
+
 /// @addr{0x806D9000}
 void ObjectCarTGE::calcPos() {
     constexpr f32 NORMAL_SPEED = 1500.0f;
     constexpr f32 TRUCK_SPEED = 1600.0f;
+
+    if (m_carType == CarType::BombCar) {
+        const auto *rail = m_railInterpolator;
+        auto floor = Interpolate(rail->segmentT(), rail->floorNrm(rail->curPointIdx()),
+                rail->floorNrm(rail->nextPointIdx()));
+        if (floor.squaredLength() <= std::numeric_limits<f32>::epsilon()) {
+            floor = EGG::Vector3f::ey;
+        }
+        floor.normalise2();
+        m_up = Interpolate(0.1f, m_up, floor);
+        m_up.normalise2();
+        m_tangent = Interpolate(0.1f, m_tangent, rail->curTangentDir());
+        m_tangent.normalise2();
+        setPos(rail->curPos());
+        setMatrixTangentTo(m_up, m_tangent);
+        return;
+    }
 
     f32 speed = (m_carType == CarType::Truck) ? TRUCK_SPEED : NORMAL_SPEED;
     f32 t = speed * scale().z * 0.5f;

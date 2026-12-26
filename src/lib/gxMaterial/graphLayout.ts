@@ -16,11 +16,13 @@
 //     column's fit is an isotonic regression, so it is exact rather than iterative.
 //
 // Pure and deterministic: the same graph and the same sizes give the same positions. Comment nodes
-// are annotations on a layout, not part of it, and keep theirs.
+// are annotations on a layout, not part of it, and keep theirs. Texture-coordinate chains need no
+// rule of their own: they feed a texture, so "as late as possible" puts each one in the columns
+// just left of its texture, in the texture's band.
 //
 // Only imports the contract, so the editor can use it without pulling in the compiler.
 
-import { GRAPH_NODE_SOCKETS } from './types';
+import { graphNodeSpec, nodeCore } from './nodes';
 import type { GraphEdge, GraphNode, ShaderGraph } from './types';
 
 /** Default card width: a compact Unreal-sized node. */
@@ -52,9 +54,15 @@ export type MeasureGraphNode = (node: GraphNode) => GraphNodeSize;
 /** Extra height a default card gives its own controls, beyond the pin rows. */
 function defaultBodyHeight(node: GraphNode): number {
   switch (node.type) {
-    case 'texture': return 64; // thumbnail
+    case 'texture':
+    case 'flipbook': return 64; // thumbnail
     case 'constant':
-    case 'register': return GRAPH_LAYOUT_PIN_ROW_HEIGHT; // swatch
+    case 'register':
+    case 'animatedColor': return GRAPH_LAYOUT_PIN_ROW_HEIGHT; // swatch
+    case 'texCoord': return 2 * GRAPH_LAYOUT_PIN_ROW_HEIGHT; // where it comes from, tiling
+    case 'panner':
+    case 'rotator':
+    case 'uvAnimation': return GRAPH_LAYOUT_PIN_ROW_HEIGHT; // speed / length
     case 'rawStage': return 88; // the sentence saying why it is read-only
     default: return 0;
   }
@@ -63,8 +71,8 @@ function defaultBodyHeight(node: GraphNode): number {
 /** The size the layout assumes when the editor does not measure its cards. */
 export function defaultGraphNodeSize(node: GraphNode): GraphNodeSize {
   if (node.type === 'comment') return { width: node.width, height: node.height };
-  const spec = GRAPH_NODE_SOCKETS[node.type];
-  const rows = Math.max(spec?.inputs.length ?? 0, spec?.outputs.length ?? 0);
+  const spec = graphNodeSpec(node.type);
+  const rows = Math.max(spec.inputs.length, spec.outputs.length);
   return {
     width: GRAPH_LAYOUT_NODE_WIDTH,
     height: GRAPH_LAYOUT_HEADER_HEIGHT + rows * GRAPH_LAYOUT_PIN_ROW_HEIGHT + defaultBodyHeight(node) + (node.label ? 18 : 0) + 6,
@@ -270,9 +278,14 @@ function socketType(node: GraphNode, socket: string, side: 'inputs' | 'outputs')
   // Maths sockets are polymorphic: their spec says `rgb`, but they carry whichever pipeline they
   // are wired into, so only a source's typed output says anything.
   if (node.type === 'rawStage') return side === 'outputs' ? (socket === 'alpha' ? 'alpha' : 'rgb') : (socket === 'prevAlpha' ? 'alpha' : 'rgb');
-  const spec = GRAPH_NODE_SOCKETS[node.type];
-  if (!spec || spec.inputs.some((input) => input.default !== undefined)) return null;
-  return spec[side].find((entry) => entry.name === socket)?.type ?? null;
+  // A reroute (or any registered polymorphic node) carries whatever is wired into it, likewise.
+  if (nodeCore(node.type)?.polymorphic) return null;
+  const spec = graphNodeSpec(node.type);
+  if (spec.inputs.some((input) => input.default !== undefined)) return null;
+  const type = spec[side].find((entry) => entry.name === socket)?.type ?? null;
+  // A texture coordinate is neither pipeline: a coordinate chain sits in whatever band the
+  // texture it feeds is in, which the walk from the output gives it anyway. A curve likewise.
+  return type === 'uv' || type === 'curve' ? null : type;
 }
 
 function assignBands(list: Item[], items: Map<string, Item>, output: Item | undefined): void {
@@ -393,7 +406,7 @@ function link(from: Item, fromSocket: string, to: Item, toSocket: string): void 
 
 function socketRank(item: Item, socket: string, side: 'inputs' | 'outputs'): { rank: number; count: number } {
   if (item.dummy) return { rank: 0, count: 1 };
-  const sockets = GRAPH_NODE_SOCKETS[item.node.type]?.[side] ?? [];
+  const sockets = graphNodeSpec(item.node.type)[side];
   return { rank: Math.max(0, sockets.findIndex((entry) => entry.name === socket)), count: Math.max(1, sockets.length) };
 }
 

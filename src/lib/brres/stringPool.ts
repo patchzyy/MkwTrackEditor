@@ -36,6 +36,13 @@ function alignUp(value: number, alignment: number): number {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
+/** Some older exporters put length-prefixed strings inside the resource itself. */
+export function isStringRecord(data: Uint8Array, offset: number): boolean {
+  if (offset < 4 || offset >= data.length || offset % 4) return false;
+  const length = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(offset - 4);
+  return length > 0 && offset + length < data.length && data.indexOf(0, offset) === offset + length;
+}
+
 /**
  * Indexes the pool region `[start, end)` of `file`. Entries that do not look like NW4R strings
  * (padding, junk) are skipped; they stay in `bytes` and keep their offsets either way.

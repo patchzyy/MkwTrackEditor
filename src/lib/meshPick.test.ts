@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   boundsCenter,
   buildComponentIndexLists,
+  buildOutlineMesh,
+  collectOutlineEdges,
   collectTriangleEdges,
   computeTriangleSoupBounds,
   rayAabbIntersection,
@@ -114,5 +116,56 @@ describe('bounds and edges', () => {
   it('caps the edge count', () => {
     const edges = collectTriangleEdges([0, 1, 2, 3, 4, 5], 2);
     expect(edges.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('outline meshes', () => {
+  // A unit cube with split vertices (4 per face, as MDL0 stores them when UVs differ per face),
+  // two triangles per face, wound counter-clockwise seen from outside.
+  const corners = (x: number, y: number, z: number) => [x, y, z];
+  const faces = [
+    [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], // +Z
+    [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], // -Z
+    [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], // +X
+    [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], // -X
+    [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], // +Y
+    [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], // -Y
+  ];
+  const cubePositions = faces.flatMap((face) => face.flatMap(([x, y, z]) => corners(x, y, z)));
+  const cubeIndices = faces.flatMap((_, f) => [f * 4, f * 4 + 1, f * 4 + 2, f * 4, f * 4 + 2, f * 4 + 3]);
+
+  const outline = (mesh: ReturnType<typeof buildOutlineMesh>, eye: { x: number; y: number; z: number }, orthographic = false) => {
+    const edges: Array<[number, number]> = [];
+    collectOutlineEdges(mesh, eye, orthographic, (a, b) => edges.push([a, b]));
+    return edges;
+  };
+
+  it('welds split vertices, so a closed cube has no open edges', () => {
+    const mesh = buildOutlineMesh(cubePositions, cubeIndices);
+    expect(mesh.positions.length / 3).toBe(8);
+    expect(mesh.triangles.length / 3).toBe(12);
+    expect(mesh.edges.length / 2).toBe(18);
+  });
+
+  it('draws only the silhouette of a closed mesh, not its triangle edges', () => {
+    const mesh = buildOutlineMesh(cubePositions, cubeIndices);
+    // Looking at a corner: three faces visible, the outline is a hexagon.
+    expect(outline(mesh, { x: 5, y: 6, z: 7 })).toHaveLength(6);
+    // Straight on, orthographic: just the square of the front face.
+    expect(outline(mesh, { x: 0, y: 0, z: 1 }, true)).toHaveLength(4);
+  });
+
+  it('draws the border of an open surface, not its diagonals, from either side', () => {
+    const quad = [0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1];
+    const mesh = buildOutlineMesh(quad, [0, 1, 2, 0, 2, 3]);
+    expect(outline(mesh, { x: 0.5, y: 3, z: 0.5 })).toHaveLength(4);
+    expect(outline(mesh, { x: 0.5, y: -3, z: 0.5 })).toHaveLength(4);
+  });
+
+  it('ignores a double-sided copy and degenerate triangles', () => {
+    const quad = [0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1];
+    const mesh = buildOutlineMesh(quad, [0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0, 0, 0, 1]);
+    expect(mesh.triangles.length / 3).toBe(2);
+    expect(outline(mesh, { x: 0.5, y: 3, z: 0.5 })).toHaveLength(4);
   });
 });

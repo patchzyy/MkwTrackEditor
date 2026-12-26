@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { InspectorHeader } from './InspectorHeader';
-import { DetailsCategory, DetailsEmpty, PropertyRow } from './PropertySheet';
+import { AdvancedCategory, DetailsCategory, DetailsEmpty, PropertyRow } from './PropertySheet';
 
 describe('PropertyRow', () => {
   it('puts the explanation in a tooltip, not in the row', () => {
@@ -16,8 +16,15 @@ describe('PropertyRow', () => {
     expect(markup).not.toContain('How long the shot lasts.');
   });
 
-  it('stacks the control under the label for three-axis rows', () => {
-    expect(renderToStaticMarkup(<PropertyRow label="Position" wide><input /></PropertyRow>)).toContain('propRow isWide');
+  it('stacks the control under the label for wide rows', () => {
+    expect(renderToStaticMarkup(<PropertyRow label="Modes" wide><input /></PropertyRow>)).toContain('propRow isWide');
+  });
+
+  it('offers a reset arrow only when given one, and marks mixed values', () => {
+    expect(renderToStaticMarkup(<PropertyRow label="Laps"><input /></PropertyRow>)).not.toContain('propRowReset"');
+    const markup = renderToStaticMarkup(<PropertyRow label="Laps" mixed onReset={() => {}}><input /></PropertyRow>);
+    expect(markup).toContain('aria-label="Reset to default"');
+    expect(markup).toContain('is-mixed');
   });
 });
 
@@ -32,10 +39,16 @@ describe('DetailsCategory', () => {
     expect(renderToStaticMarkup(<DetailsCategory name="A">x</DetailsCategory>)).toContain('is-open');
     expect(renderToStaticMarkup(<DetailsCategory name="B" defaultOpen={false}>x</DetailsCategory>)).not.toContain('is-open');
   });
+
+  it('keeps Advanced closed but rendered, so search still finds its rows', () => {
+    const markup = renderToStaticMarkup(<AdvancedCategory><PropertyRow label="Raw slot 1"><input /></PropertyRow></AdvancedCategory>);
+    expect(markup).not.toContain('is-open');
+    expect(markup).toContain('Raw slot 1');
+  });
 });
 
 describe('InspectorHeader', () => {
-  it('shows the name, the kind and icon actions, with the description left for a tooltip', () => {
+  it('shows the name, the kind, one line on what it does and the actions', () => {
     const markup = renderToStaticMarkup(
       <InspectorHeader
         title="Camera 2"
@@ -50,14 +63,14 @@ describe('InspectorHeader', () => {
     expect(markup).toContain('Opening pan');
     expect(markup).toContain('Opening shot 1');
     expect(markup).toContain('aria-label="Preview this shot"');
-    expect(markup).not.toContain('Plays before the race.');
+    expect(markup).toContain('Plays before the race.');
     // No overflow menu when there is nothing in it.
     expect(markup).not.toContain('inspectorActionsButton');
   });
 });
 
 describe('DetailsEmpty', () => {
-  it('is one short centred hint', () => {
-    expect(renderToStaticMarkup(<DetailsEmpty>Click something</DetailsEmpty>)).toContain('<p>Click something</p>');
+  it('is one quiet line', () => {
+    expect(renderToStaticMarkup(<DetailsEmpty>Nothing selected</DetailsEmpty>)).toContain('<p>Nothing selected</p>');
   });
 });

@@ -14,8 +14,6 @@ import {
   patchDepth,
   patchIndMatrix,
   patchSampler,
-  patchTexGen,
-  patchTexSrt,
   registerToRgb255,
   removeLayer,
   rgb255ToColor,
@@ -24,7 +22,6 @@ import {
   setIndMatrixCell,
   setKonstColor,
   toggleLitMaskBit,
-  withChannelLighting,
 } from './materialDoc';
 
 /** Two layers and nothing else the tests below do not set up explicitly. */
@@ -89,7 +86,7 @@ describe('layers', () => {
   });
 
   it('swaps two layers, keeping their SRTs with them', () => {
-    const base = patchTexSrt(doc(), 0, { rotation: 45 });
+    const base = { ...doc(), texSrts: doc().texSrts.map((srt, index) => (index === 0 ? { ...srt, rotation: 45 } : srt)) };
     const next = moveLayer(base, 0, 1);
     expect(next.samplers.map((sampler) => sampler.texture)).toEqual(['kerb', 'asphalt']);
     expect(next.texSrts[1].rotation).toBe(45);
@@ -100,10 +97,6 @@ describe('layers', () => {
     expect(next.samplers[1].lodBias).toBe(-2.5);
     expect(next.samplers[0].lodBias).toBe(doc().samplers[0].lodBias);
     expect(patchSampler(doc(), 5, { lodBias: 1 })).toEqual(doc());
-  });
-
-  it('patches a texgen', () => {
-    expect(patchTexGen(doc(), 0, { normalize: true }).texGens[0].normalize).toBe(true);
   });
 });
 
@@ -168,19 +161,6 @@ describe('state blocks', () => {
 
   it('edits an indirect matrix\'s scale exponent', () => {
     expect(patchIndMatrix(doc(), 2, { scaleExp: 3 }).indMatrices[2].scaleExp).toBe(3);
-  });
-});
-
-describe('preset lighting', () => {
-  it('turns lighting on for channel 0 without touching the alpha half', () => {
-    const base = createDefaultMaterialDoc('lit');
-    expect(base.channels[0].color.lightingEnabled).toBe(false);
-    const next = withChannelLighting(base);
-    expect(next.channels[0].color.lightingEnabled).toBe(true);
-    expect(next.channels[0].alpha.lightingEnabled).toBe(base.channels[0].alpha.lightingEnabled);
-    // Already on, or no channel at all: nothing to do.
-    expect(withChannelLighting(next)).toBe(next);
-    expect(withChannelLighting(createDefaultMaterialDoc('none', 0))).toBeTruthy();
   });
 });
 

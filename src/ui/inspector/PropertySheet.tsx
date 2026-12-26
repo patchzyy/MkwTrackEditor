@@ -1,16 +1,15 @@
-import { ChevronDown, ChevronRight, Info, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, RotateCcw, Search, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { useInspectorDisclosure } from './inspectorPreferences';
 import './propertySheet.css';
 
 /**
- * The shared "Details" look: collapsible categories holding two-column property rows, an
- * Unreal-style search box on top, and one empty state.
+ * The shared Details look, modelled on Unreal's Details panel: a header naming the selection, a
+ * search box that filters properties, then collapsible categories of dense label/value rows.
  *
- * Every inspector (KMP records, cameras, meshes, track settings) renders its rows with the
- * `.propertyGrid label`, `Field` or `PropertyRow` markup. {@link DetailsSheet} filters all of
- * them the same way, so a row never has to opt in to being searchable.
+ * Rows come as `PropertyRow` (or the older `.propertyGrid label` / `Field` markup), and
+ * {@link DetailsSheet} filters all of them the same way, so a row never has to opt in to search.
  */
 
 const DetailsQueryContext = createContext('');
@@ -65,14 +64,20 @@ export function applyDetailsFilter(root: HTMLElement, query: string): boolean {
 }
 
 /**
- * Wraps a whole Details panel: shows the search box (when there is anything to search) and
- * keeps the filter applied as the panel's content changes.
+ * A whole Details panel: the header (what is selected), the search box, then the categories.
+ * The filter is re-applied as the content changes.
  */
-export function DetailsSheet({ children, className }: { children: ReactNode; className?: string }) {
+export function DetailsSheet({ header, children, className }: { header?: ReactNode; children: ReactNode; className?: string }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [text, setText] = useState('');
   const [searchable, setSearchable] = useState(false);
   const query = text.trim().toLowerCase();
+
+  useEffect(() => {
+    const clearSearch = () => setText('');
+    window.addEventListener(REVEAL_CATEGORY_EVENT, clearSearch);
+    return () => window.removeEventListener(REVEAL_CATEGORY_EVENT, clearSearch);
+  }, []);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -96,6 +101,7 @@ export function DetailsSheet({ children, className }: { children: ReactNode; cla
   return (
     <DetailsQueryContext.Provider value={query}>
       <div ref={rootRef} className={className ? `detailsSheet ${className}` : 'detailsSheet'} data-searching="false">
+        {header}
         {(searchable || text !== '') && (
           <div className="detailsSearch">
             <Search size={13} aria-hidden="true" />
@@ -120,7 +126,7 @@ export function DetailsSheet({ children, className }: { children: ReactNode; cla
             )}
           </div>
         )}
-        {children}
+        <div className="detailsCategories">{children}</div>
         {query && <p className="detailsSearchNone">Nothing matches that search.</p>}
       </div>
     </DetailsQueryContext.Provider>
@@ -132,6 +138,13 @@ export function DetailsSheet({ children, className }: { children: ReactNode; cla
  * name. A category whose children render nothing hides itself, so callers can wrap a group of
  * conditional sections without checking whether any of them applies.
  */
+const REVEAL_CATEGORY_EVENT = 'mkw:reveal-details-category';
+
+/** Opens the named Details category wherever it is mounted and scrolls it into view. */
+export function revealDetailsCategory(name: string): void {
+  window.dispatchEvent(new CustomEvent(REVEAL_CATEGORY_EVENT, { detail: name }));
+}
+
 export function DetailsCategory({
   name,
   help,
@@ -141,7 +154,7 @@ export function DetailsCategory({
   children,
 }: {
   name: string;
-  /** Hover text for the small info icon next to the name. */
+  /** Tooltip on the category name. */
   help?: ReactNode;
   /** Short status shown at the right end of the bar, e.g. "2 errors". */
   badge?: ReactNode;
@@ -150,32 +163,56 @@ export function DetailsCategory({
   children: ReactNode;
 }) {
   const [open, setOpen] = useInspectorDisclosure(`category:${name}`, defaultOpen);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const onReveal = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== name) return;
+      setOpen(true);
+      requestAnimationFrame(() => sectionRef.current?.scrollIntoView({ block: 'start' }));
+    };
+    window.addEventListener(REVEAL_CATEGORY_EVENT, onReveal);
+    return () => window.removeEventListener(REVEAL_CATEGORY_EVENT, onReveal);
+  }, [name, setOpen]);
+  const label = <span className="detailsCategoryName">{name}</span>;
   return (
-    <section className={`detailsCategory${open ? ' is-open' : ''}${className ? ` ${className}` : ''}`} data-category={name}>
+    <section ref={sectionRef} className={`detailsCategory${open ? ' is-open' : ''}${className ? ` ${className}` : ''}`} data-category={name}>
       <button type="button" className="detailsCategoryBar" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-        <span className="detailsCategoryName">{name}</span>
-        {help && (
-          <Tooltip label={help} side="left" className="detailsCategoryHelp">
-            <Info size={12} aria-label="About this section" />
+        {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+        {help ? (
+          <Tooltip label={help} side="left" className="detailsCategoryTip">
+            {label}
           </Tooltip>
+        ) : (
+          label
         )}
-        {badge && <span className="detailsCategoryBadge">{badge}</span>}
+        {badge !== undefined && badge !== null && badge !== false && <span className="detailsCategoryBadge">{badge}</span>}
       </button>
       <div className="detailsCategoryBody">{children}</div>
     </section>
   );
 }
 
+/** The one collapsed category at the bottom of every Details panel: ids, raw numbers, flags. */
+export function AdvancedCategory({ children }: { children: ReactNode }) {
+  return (
+    <DetailsCategory name="Advanced" defaultOpen={false} className="isAdvanced">
+      {children}
+    </DetailsCategory>
+  );
+}
+
 /**
- * One property row: label on the left (hover for `help`), control on the right, optional unit
- * after the control. Renders a `<label>` so a click on the name focuses the control.
+ * One property row: label on the left (hover for `help`), control on the right, then the unit
+ * and, when the value differs from its default, a reset arrow. Renders a `<label>` so a click on
+ * the name focuses the control.
  */
 export function PropertyRow({
   label,
   help,
   unit,
   wide = false,
+  mixed = false,
+  onReset,
   className,
   children,
 }: {
@@ -184,19 +221,19 @@ export function PropertyRow({
   help?: ReactNode;
   /** Unit text placed after the control, e.g. "frames". */
   unit?: string;
-  /** Stacks the control under the label (three-axis rows). */
+  /** Stacks the control under the label (long lists, previews). */
   wide?: boolean;
+  /** The selected things disagree on this value. */
+  mixed?: boolean;
+  /** Puts the value back to its default. Pass it only while the value differs from the default. */
+  onReset?: () => void;
   className?: string;
   children: ReactNode;
 }) {
-  const text = typeof label === 'string' ? label : undefined;
-  const name = (
-    <span className="propRowLabelText" title={help ? undefined : text}>
-      {label}
-    </span>
-  );
+  const name = <span className="propRowLabelText">{label}</span>;
+  const classes = ['propRow', wide && 'isWide', help && 'hasHelp', mixed && 'is-mixed', className].filter(Boolean).join(' ');
   return (
-    <label className={`propRow${wide ? ' isWide' : ''}${help ? ' hasHelp' : ''}${className ? ` ${className}` : ''}`}>
+    <label className={classes}>
       <span className="propRowLabel">
         {help ? (
           <Tooltip label={help} side="left" className="propRowTip">
@@ -209,12 +246,29 @@ export function PropertyRow({
       <span className="propRowControl">
         {children}
         {unit && <span className="propRowUnit">{unit}</span>}
+        {onReset ? (
+          <Tooltip label="Reset to default" side="left" className="propRowResetTip">
+            <button
+              type="button"
+              className="propRowReset"
+              aria-label="Reset to default"
+              onClick={(event) => {
+                event.preventDefault();
+                onReset();
+              }}
+            >
+              <RotateCcw size={11} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        ) : (
+          <span className="propRowResetSpace" aria-hidden="true" />
+        )}
       </span>
     </label>
   );
 }
 
-/** The centred "nothing here yet" hint a Details panel shows when nothing is selected. */
+/** The quiet one-line state a Details panel shows when nothing is selected. */
 export function DetailsEmpty({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   return (
     <div className="detailsEmpty">

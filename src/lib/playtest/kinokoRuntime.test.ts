@@ -23,11 +23,17 @@ import {
 import {
   DEFAULT_PLAYTEST_COURSE_OPTIONS,
   NEUTRAL_PLAYTEST_INPUT,
+  PLAYTEST_VISUAL_FLAGS as F,
   PlaytestError,
   type PlaytestInput,
   type PlaytestRuntime,
 } from './types';
 import { listTracks, NINTENDO_TRACK_DIR, CUSTOM_TRACK_DIR } from '../realTrackFixtures.testdata';
+import {
+  appendKmpGobj, appendKmpPotiPoint, appendKmpPotiRoute, parseKmp,
+  patchKmpEntityPosition, patchKmpEntityRouteIndex, patchKmpGobjPresenceFlags,
+} from '../kmp';
+import { buildU8, parseU8 } from '../u8';
 import { decodeYaz0 } from '../yaz0';
 
 const COMMON_PATH = 'public/data/MarioKartWii/Race/Common.szs';
@@ -98,7 +104,175 @@ describe('packPlaytestButtons', () => {
   });
 });
 
+const beach = 'public/dev-tracks/old_heyho_gba.szs';
+const circuit = 'public/dev-tracks/old_mario_gc.szs';
+const highway = 'public/dev-tracks/ridgehighway_course.szs';
+
+it.skipIf(![circuit, highway, COMMON_PATH, WASM_PATH].every(path => existsSync(path)))(
+  'keeps live traffic and Goomba poses indexed through course changes and unfinished routes', async () => {
+    const runtime = await makeRuntime();
+    const advance = (n: number) => { for (let i = 0; i < n; i++) runtime.step(); };
+    try {
+      for (const [file, ids] of [[highway, [0xd0, 0xd1]], [circuit, [0x191]]] as const) {
+        const archive = read(file);
+        const entries = parseU8(decodeYaz0(archive));
+        const entry = entries.find(e => e.path.endsWith('course.kmp'))!;
+        const kmp = parseKmp(entry.data!);
+        const objects = ids.map(id => kmp.entities.find(e => e.objectId === id)!);
+        const poses = () => objects.map(obj => runtime.readObjectPose!(obj.index, obj.objectId!)!);
+        runtime.loadCourse(archive, DEFAULT_PLAYTEST_COURSE_OPTIONS);
+        advance(2);
+        const start = poses();
+        advance(35);
+        poses().forEach((pose, i) => {
+          expect(Math.hypot(...pose.basis[2])).toBeCloseTo(1, 2);
+          expect(Math.hypot(...pose.pos.map((v, j) => v - start[i].pos[j]))).toBeGreaterThan(10);
+          if (objects[i].objectId === 0x191) expect(pose.frame).toBeCloseTo(36 * 1.2);
+        });
+        entry.data = patchKmpEntityRouteIndex(kmp, objects[0], 0xffff);
+        runtime.loadCourse(buildU8(entries), DEFAULT_PLAYTEST_COURSE_OPTIONS);
+        advance(10);
+        expect(poses()[0]).toBeNull();
+      }
+    } finally {
+      runtime.dispose();
+    }
+  },
+);
+
+it.skipIf(!existsSync(beach) || !existsSync(COMMON_PATH) || !existsSync(WASM_PATH))(
+  'fires the first beach cannonball and launches the stationary kart only with an active ship', async () => {
+    const runtime = await makeRuntime();
+    try {
+      const archive = read(beach);
+      runtime.loadCourse(archive, DEFAULT_PLAYTEST_COURSE_OPTIONS);
+      for (let frame = 0; frame < 450; frame++) runtime.step();
+      const pos = runtime.readKartState().position;
+      const entries = parseU8(decodeYaz0(archive));
+      const file = entries.find(e => e.path.endsWith('course.kmp'))!;
+      const kmp = parseKmp(file.data!);
+      const shot = kmp.entities.find(e => e.objectId === 0xea && e.objectSettings?.[0] === 1)!;
+      const ship = kmp.entities.find(e => e.objectId === 0xce)!;
+      // Outside the shell, inside the expanding blast.
+      const target = patchKmpEntityPosition(kmp, shot, { ...pos, x: pos.x + 700 });
+      for (const enabled of [false, true]) {
+        file.data = enabled ? target : patchKmpGobjPresenceFlags(parseKmp(target), ship, 0);
+        runtime.loadCourse(buildU8(entries), DEFAULT_PLAYTEST_COURSE_OPTIONS);
+        for (let frame = 0; frame < 530; frame++) runtime.step();
+        expect(runtime.readKartState().mushrooms).toBe(3);
+        let launched = false;
+        for (let frame = 530; frame < 620; frame++) {
+          runtime.step();
+          launched ||= runtime.readKartState().position.y > pos.y + 250;
+        }
+        expect(launched).toBe(enabled);
+        expect(runtime.readKartState().mushrooms).toBe(enabled ? 0 : 3);
+      }
+    } finally {
+      runtime.dispose();
+    }
+  }, 120_000,
+);
+
 describe.skipIf(!haveFixtures)('kinokoRuntime', () => {
+  it('detonates a passing Moonview bomb car, launches the kart and rejoins traffic', async () => {
+    const runtime = await makeRuntime();
+    try {
+      const archive = read(nintendoTrack!);
+      runtime.loadCourse(archive, DEFAULT_PLAYTEST_COURSE_OPTIONS);
+      const advance = (n: number) => { for (let i = 0; i < n; i++) runtime.step(); };
+      advance(450);
+      const pos = runtime.readKartState().position;
+      const entries = parseU8(decodeYaz0(archive));
+      const file = entries.find(e => e.path.endsWith('course.kmp'))!;
+      const start = { ...pos, x: pos.x - 15000 };
+      let kmp = parseKmp(file.data!);
+      const route = kmp.routes.length;
+      kmp = parseKmp(appendKmpPotiRoute(kmp, start));
+      kmp = parseKmp(appendKmpPotiPoint(kmp, route, 0, { ...pos, x: pos.x + 20000 }));
+      kmp = parseKmp(appendKmpGobj(kmp, 0xde, start));
+      const car = kmp.entities.filter(e => e.section === 'GOBJ').at(-1)!;
+      file.data = patchKmpEntityRouteIndex(kmp, car, route);
+      runtime.loadCourse(buildU8(entries), DEFAULT_PLAYTEST_COURSE_OPTIONS);
+      const pose = () => runtime.readObjectPose!(car.index, 0xde)!;
+      advance(450);
+      expect(pose().frame).toBe(-1);
+      expect(runtime.readKartState().mushrooms).toBe(3);
+      for (let i = 0; i < 80 && pose().frame < 0; i++) runtime.step();
+      const blast = pose();
+      expect(blast.frame).toBe(0);
+      expect(blast.scale).toEqual([12.5, 12.5, 12.5]);
+      advance(12);
+      expect(runtime.readKartState().position.y).toBeGreaterThan(pos.y + 250);
+      expect(runtime.readKartState().mushrooms).toBe(0);
+      advance(34);
+      expect(pose().pos).toEqual(blast.pos);
+      advance(1);
+      expect(pose().pos[0]).toBeGreaterThan(blast.pos[0] + 1300);
+      advance(264);
+      expect(pose().scale[1]).toBeCloseTo(2.5);
+      advance(14);
+      expect(pose()).toMatchObject({ frame: -1, scale: [1, 1, 1] });
+      runtime.restart();
+      expect(pose().frame).toBe(-1);
+    } finally {
+      runtime.dispose();
+    }
+  }, 120_000);
+
+  it('can query object contacts every tick without changing the race', async () => {
+    const runtime = await makeRuntime();
+    try {
+      runtime.loadCourse(read(nintendoTrack!), DEFAULT_PLAYTEST_COURSE_OPTIONS);
+      const drive = (query: boolean) => {
+        let hits = 0;
+        runtime.setInput(input({ accelerate: true }));
+        for (let frame = 0; frame < 530; frame++) {
+          runtime.step();
+          if (!query) continue;
+          const { x, y, z } = runtime.readKartState().position;
+          const hit = runtime.probeFloor!(x, y, z, 100);
+          if (hit && hit.normal[1] > 0 && hit.offset.every(Number.isFinite)) hits++;
+          runtime.probeFloor!(x, y, z, 125, undefined, true);
+        }
+        if (query) expect(hits).toBeGreaterThan(0);
+        return { kart: runtime.readKartState(), race: runtime.readRaceState() };
+      };
+      const reference = drive(false);
+      runtime.restart();
+      expect(drive(true)).toEqual(reference);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('survives repeated early restarts and accepts wheelie input after the flag', async () => {
+    const runtime = await makeRuntime();
+    try {
+      runtime.loadCourse(read(nintendoTrack!), DEFAULT_PLAYTEST_COURSE_OPTIONS);
+      for (const frames of [0, 1, 3, 30, 190]) {
+        for (let i = 0; i < frames; i++) runtime.step();
+        runtime.restart();
+        expect(runtime.readRaceState()).toMatchObject({ frame: 0, stage: 'intro' });
+        expect(runtime.readCameraState()?.fovY).toBeGreaterThan(0);
+      }
+      for (let i = 0; i < 600 && runtime.readRaceState().stage !== 'race'; i++) runtime.step();
+      expect(runtime.readRaceState().stage).toBe('race');
+      runtime.setInput(input({ accelerate: true }));
+      for (let i = 0; i < 100; i++) runtime.step();
+      runtime.setInput(input({ accelerate: true, trick: 'up' }));
+      let wheelie = false;
+      for (let i = 0; i < 15; i++) {
+        runtime.step();
+        wheelie ||= (runtime.readKartVisualState().flags & F.wheelie) !== 0;
+      }
+      expect(wheelie).toBe(true);
+      expect(runtime.readRaceState().timeMs).toBeGreaterThan(0);
+    } finally {
+      runtime.dispose();
+    }
+  }, 120_000);
+
   it('simulates a retail course and reaches racing speed', async () => {
     const runtime = await makeRuntime();
     try {

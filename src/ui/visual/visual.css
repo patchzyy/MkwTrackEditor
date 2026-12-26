@@ -1,73 +1,32 @@
-/* Visual mode: the Environment panel (left), the Materials browser (bottom dock), the surface
-   Details (right) and the viewport preview switch. Scoped to `.visual*` class names so nothing
-   here leaks into the other editor modes.
+/* The World tab, the surface and texture Details, the materials browser and the viewport
+   preview switch. Scoped to `.visual*` class names.
 
    Colours, spacing, radii and type come from the design tokens in the `:root` block of
    `src/styles.css`; the few remaining literals are commented where they appear. */
 
 /* ------------------------------------------------------------------ left panel: Environment */
 
-.visualPanel {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--border);
-  background: var(--surface-1);
-  overflow: hidden;
-}
-
-.visualPanelBody {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: var(--space-3);
-}
-
-.visualSheet {
-  gap: var(--space-3);
-}
-
-.visualEmpty {
-  padding: var(--space-3) var(--space-1);
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-}
-
-/* Shown while the viewport is previewing something other than the game look. */
+/* One quiet line while the viewport previews something other than the game look. */
 .visualPreviewBanner {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 26px;
+  margin: 0 var(--space-3) var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border-radius: var(--radius-sm);
   color: var(--warning-text);
   background: var(--warning-soft);
   font-size: var(--font-size-xs);
-  line-height: 1.4;
 }
 
-.visualPreviewBanner svg {
-  margin-top: 1px;
+.visualPreviewBanner > span {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.visualPreviewBanner button {
-  grid-column: 2;
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  color: var(--text);
-  background: transparent;
-  font: inherit;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
+.worldPanel {
+  padding-top: var(--space-3);
 }
 
 /* --- looks ---------------------------------------------------------------------------------- */
@@ -75,8 +34,17 @@
 .visualLookGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-3);
-  padding: var(--space-3);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.visualLookTip {
+  display: block;
+  min-width: 0;
+}
+
+.visualLookTip > .visualLookChip {
+  width: 100%;
 }
 
 .visualLookChip {
@@ -302,39 +270,6 @@ input[type='range'].visualSlider:disabled {
   font-size: var(--font-size-sm);
 }
 
-.visualRowNote {
-  margin: var(--space-2) var(--space-3);
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  line-height: 1.45;
-}
-
-.visualNote {
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-}
-
-.visualNote.warning {
-  color: var(--warning-text);
-}
-
-.visualNote.error {
-  color: var(--danger-text);
-}
-
-.visualMuted {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.visualNested {
-  margin: var(--space-2) var(--space-3);
-}
-
 .visualLightRow {
   display: flex;
   align-items: center;
@@ -366,105 +301,7 @@ input[type='range'].visualSlider:disabled {
   gap: var(--space-2);
 }
 
-.visualLinkButton {
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  color: var(--accent-text);
-  background: transparent;
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-
-.visualLinkButton:hover {
-  color: var(--accent-strong);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.visualLinkRow {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-2) var(--space-3) var(--space-3);
-}
-
 /* ------------------------------------------------------------------ bottom dock: Materials */
-
-.visualDockHeader {
-  gap: var(--space-4);
-}
-
-.visualDockHeader .uiTabs {
-  flex: 0 0 auto;
-}
-
-.visualAssignHint {
-  min-width: 0;
-  padding: 2px var(--space-3);
-  overflow: hidden;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-pill);
-  color: var(--accent-text) !important;
-  background: var(--accent-soft);
-  font-size: var(--font-size-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.visualAssignHint b {
-  color: var(--text);
-  font-weight: 650;
-}
-
-.visualArchiveSelect select {
-  height: var(--control-height-sm);
-  max-width: 150px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 0 var(--space-3);
-  color: var(--text);
-  background: var(--surface-input);
-  font-size: var(--font-size-sm);
-}
-
-.visualArchiveSelect select:disabled {
-  color: var(--text-muted);
-}
-
-.visualDockBody {
-  display: grid;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.visualTileGrid {
-  grid-template-columns: repeat(auto-fill, minmax(var(--tile-size, 112px), 1fr));
-}
-
-.visualMaterialTile {
-  cursor: pointer;
-  font: inherit;
-}
-
-.visualMaterialTile:active {
-  cursor: pointer;
-}
-
-.visualMaterialTile.isInUse {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.visualMaterialTile.isInUse > span {
-  color: var(--accent-text);
-}
-
-.visualMaterialTile:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
-}
 
 .visualLazyTexture {
   min-width: 0;
@@ -510,120 +347,6 @@ input[type='range'].visualSlider:disabled {
   max-height: 320px;
   margin: var(--space-3);
   padding: var(--space-3);
-}
-
-/* ------------------------------------------------------------------ right panel: Details */
-
-.visualSlotList {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-}
-
-.visualSlot,
-.visualTextureRow {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
-}
-
-.visualTextureRow {
-  grid-template-columns: 32px minmax(0, 1fr);
-  margin: var(--space-2) var(--space-3);
-}
-
-.visualSlot:hover {
-  border-color: var(--border-hover);
-}
-
-.visualSlot.isActive {
-  border-color: var(--selection-border);
-  background: var(--selection);
-}
-
-.visualSlot .visualCheckerboard,
-.visualTextureRow .visualCheckerboard {
-  width: 100%;
-}
-
-.visualSlotText {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.visualSlotText strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.visualSlotText span {
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.visualSlotPick {
-  height: var(--control-height-sm);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 0 var(--space-3);
-  color: var(--text);
-  background: var(--surface-3);
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-
-.visualSlotPick:hover {
-  border-color: var(--border-hover);
-  background: var(--surface-4);
-}
-
-.visualSlot.isActive .visualSlotPick {
-  border-color: var(--accent-border);
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
-.visualButtonRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.visualActionRow {
-  padding: var(--space-2) var(--space-3) var(--space-3);
-}
-
-.visualSummaryValue {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-3);
-  color: var(--text-secondary);
-}
-
-.visualDot {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 25%),
-    0 0 0 1px rgb(0 0 0 / 40%);
 }
 
 /* ------------------------------------------------------------------ viewport preview switch */
@@ -697,4 +420,78 @@ input[type='range'].visualSlider:disabled {
   display: inline-flex;
   flex: none;
   gap: var(--space-2);
+}
+
+/* --- surface Details ---------------------------------------------------------------------- */
+
+.inspectorHeaderMedia .visualLazyTexture,
+.inspectorHeaderMedia .visualCheckerboard {
+  width: 100%;
+  height: 100%;
+}
+
+.visualSlots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.visualSlotChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  height: 24px;
+  padding: 0 var(--space-2) 0 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.visualSlotChip:hover {
+  border-color: var(--border-hover);
+}
+
+.visualSlotChip.isActive {
+  border-color: var(--accent-border);
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.visualSlotChip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.visualSlotChip .visualLazyTexture,
+.visualTextureLine .visualLazyTexture {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+}
+
+.visualTextureLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.visualTextureLine .visualCheckerboard {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+}
+
+.visualTexturePreview .visualTexturePreviewLarge {
+  margin: var(--space-2) 0;
+}
+
+.visualSwatchTip {
+  display: inline-flex;
 }

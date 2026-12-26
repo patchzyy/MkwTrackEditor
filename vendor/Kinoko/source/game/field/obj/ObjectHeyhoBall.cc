@@ -21,7 +21,7 @@ void ObjectHeyhoBall::init() {
     m_workingPos = pos();
     m_intensity = ExplosionIntensity::ExplosionLoseItem;
 
-    resize(BLAST_RADIUS, 0.0f);
+    unregisterCollision();
 
     const auto &flowTable = ObjectDirector::Instance()->flowTable();
     m_blastRadiusRatio = BLAST_RADIUS /

@@ -59,6 +59,7 @@ interface QueuedTask<T> {
   readonly run: () => Promise<T> | T;
   readonly resolve: (value: T) => void;
   readonly reject: (error: unknown) => void;
+  readonly urgent: boolean;
 }
 
 /**
@@ -79,9 +80,16 @@ export class SerialTaskQueue {
     return this.draining;
   }
 
-  public enqueue<T>(run: () => Promise<T> | T): Promise<T> {
+  /** `urgent` tasks (something on screen is waiting) run before every non-urgent one, in order. */
+  public enqueue<T>(run: () => Promise<T> | T, urgent = false): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      this.pending.push({ run, resolve, reject } as QueuedTask<any>);
+      const task = { run, resolve, reject, urgent } as QueuedTask<any>;
+      if (urgent) {
+        const firstNormal = this.pending.findIndex((queued) => !queued.urgent);
+        this.pending.splice(firstNormal === -1 ? this.pending.length : firstNormal, 0, task);
+      } else {
+        this.pending.push(task);
+      }
       this.kick();
     });
   }
@@ -172,8 +180,4 @@ export function hashBytes(data: Uint8Array): string {
   h1 = Math.imul(h1 ^ data.length, 0x01000193) >>> 0;
   h2 = Math.imul(h2 ^ data.length, 0x85ebca6b) >>> 0;
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
-}
-
-export function makeThumbnailCacheKey(parts: Array<string | number | undefined | null>): string {
-  return parts.filter((part) => part !== undefined && part !== null).join('|');
 }

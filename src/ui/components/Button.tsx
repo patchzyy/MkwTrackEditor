@@ -1,7 +1,9 @@
+import { ChevronDown } from 'lucide-react';
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Tooltip, type TooltipSide } from './Tooltip';
 
-export type ButtonVariant = 'default' | 'primary' | 'ghost' | 'danger';
+/** `play` is the green Play button; `ghost` has no fill until hovered. */
+export type ButtonVariant = 'default' | 'primary' | 'ghost' | 'danger' | 'play';
 export type ButtonSize = 'sm' | 'md';
 
 interface BaseButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'> {
@@ -13,6 +15,10 @@ interface BaseButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 
   active?: boolean;
   /** Tooltip text. Also used as the accessible name when there is no visible label. */
   tooltip?: string;
+  /** Muted second paragraph in the tooltip, under `tooltip` as its title line. */
+  tooltipDescription?: ReactNode;
+  /** Trailing dropdown caret, for buttons that open a menu. */
+  caret?: boolean;
   /** Keyboard shortcut shown in the tooltip, e.g. `"Ctrl+Z"`. */
   shortcut?: string;
   tooltipSide?: TooltipSide;
@@ -35,6 +41,8 @@ export const Button = forwardRef<HTMLButtonElement, BaseButtonProps>(function Bu
     icon,
     active,
     tooltip,
+    tooltipDescription,
+    caret = false,
     shortcut,
     tooltipSide = 'bottom',
     disabledReason,
@@ -52,7 +60,14 @@ export const Button = forwardRef<HTMLButtonElement, BaseButtonProps>(function Bu
     <button
       ref={ref}
       type={type ?? 'button'}
-      className={classNames('uiButton', `uiButton--${variant}`, `uiButton--${size}`, active && 'is-active', className)}
+      className={classNames(
+        'uiButton',
+        `uiButton--${variant}`,
+        `uiButton--${size}`,
+        active && 'is-active',
+        caret && 'has-caret',
+        className,
+      )}
       aria-pressed={active === undefined ? undefined : active}
       aria-label={ariaLabel ?? (children ? undefined : tooltip)}
       disabled={disabled}
@@ -60,12 +75,19 @@ export const Button = forwardRef<HTMLButtonElement, BaseButtonProps>(function Bu
     >
       {icon}
       {children !== undefined && children !== null && children !== false && <span className="uiButtonLabel">{children}</span>}
+      {caret && <ChevronDown className="uiButtonCaret" size={12} aria-hidden="true" />}
     </button>
   );
   if (!label) return button;
   // A disabled button emits no pointer events, so the tooltip has to sit on the wrapper.
   return (
-    <Tooltip label={label} shortcut={disabled ? undefined : shortcut} side={tooltipSide} className={disabled ? 'uiTooltipAnchor--overlay' : undefined}>
+    <Tooltip
+      label={label}
+      description={disabled && disabledReason ? undefined : tooltipDescription}
+      shortcut={disabled ? undefined : shortcut}
+      side={tooltipSide}
+      className={disabled ? 'uiTooltipAnchor--overlay' : undefined}
+    >
       {button}
     </Tooltip>
   );
@@ -81,12 +103,21 @@ export const IconButton = forwardRef<HTMLButtonElement, Omit<BaseButtonProps, 'c
 );
 
 /**
- * Viewport / toolbar tool button. Same shape as `IconButton` but styled for the translucent
- * toolbar surfaces and defaults to a `top`-side tooltip.
+ * Unreal toolbar button: an icon, optionally with a `label` beside it and a dropdown `caret`.
+ * No fill until hovered; `active` gives the pressed look. Icon-only when there is no label.
  */
-export const ToolButton = forwardRef<HTMLButtonElement, Omit<BaseButtonProps, 'children'> & { tooltip: string }>(function ToolButton(
-  { className, tooltipSide = 'bottom', ...rest },
-  ref,
-) {
-  return <Button ref={ref} className={classNames('uiToolButton', className)} tooltipSide={tooltipSide} {...rest} />;
-});
+export const ToolButton = forwardRef<HTMLButtonElement, Omit<BaseButtonProps, 'children'> & { tooltip: string; label?: ReactNode }>(
+  function ToolButton({ className, tooltipSide = 'bottom', label, ...rest }, ref) {
+    const labelled = label !== undefined && label !== null && label !== false;
+    return (
+      <Button
+        ref={ref}
+        className={classNames('uiToolButton', labelled && 'uiToolButton--labelled', className)}
+        tooltipSide={tooltipSide}
+        {...rest}
+      >
+        {labelled ? label : undefined}
+      </Button>
+    );
+  },
+);

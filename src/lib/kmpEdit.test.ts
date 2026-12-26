@@ -8,6 +8,7 @@ import {
   deleteKmpEntity,
   parseKmp,
   patchKmpCheckpointField,
+  patchKmpCheckpointMusic,
   patchKmpEntityRotation,
   patchKmpEntityScale,
   patchKmpGobjPresenceFlags,
@@ -23,13 +24,17 @@ import {
   encodeWrappedSpin,
   getReferenceCounts,
   getSelectionIdAfterRoutePointDeletion,
+  materializeViewportInteractionTrack,
   offsetCheckpointPoint,
+  previewMovedEntity,
   parseGroupLinkText,
   setMaskedBits,
   sortClipboardEntriesForPaste,
   toSigned16,
   toUnsigned16,
 } from './kmpEdit';
+import { createIdentityMeshTransform } from './brresEditor';
+import type { TrackDocument } from './track';
 
 const SECTION_NAMES = ['KTPT', 'ENPT', 'ENPH', 'ITPT', 'ITPH', 'CKPT', 'CKPH', 'GOBJ', 'POTI', 'AREA', 'CAME', 'JGPT', 'CNPT', 'MSPT', 'STGI'];
 
@@ -116,6 +121,7 @@ describe('appendCopiedEntity', () => {
     let document = createEmptyKmp();
     document = parseKmp(appendKmpCheckpoint(document, { x: 0, y: 0, z: 0 }));
     document = parseKmp(patchKmpCheckpointField(document, entity(document, 'CKPT-0'), 'type', 0));
+    document = parseKmp(patchKmpCheckpointMusic(document, [0], 'byte', 0x85));
     const source = entity(document, 'CKPT-0');
     expect(source.checkpoint).toBeDefined();
 
@@ -130,6 +136,7 @@ describe('appendCopiedEntity', () => {
     expect(copy.checkpoint!.right).toEqual(offsetCheckpointPoint(source.checkpoint!.right, source.position, target));
     expect(copy.checkpoint!.respawnIndex).toBe(source.checkpoint!.respawnIndex);
     expect(copy.checkpoint!.type).toBe(source.checkpoint!.type);
+    expect(copy.checkpoint!.music).toBe(0x85);
   });
 });
 
@@ -251,5 +258,23 @@ describe('numeric field codecs', () => {
     expect(parseGroupLinkText('1, 2 3')).toEqual([1, 2, 3]);
     expect(parseGroupLinkText('')).toEqual([]);
     expect(parseGroupLinkText('300, -4, x')).toEqual([255, 0]);
+  });
+});
+
+describe('materializeViewportInteractionTrack', () => {
+  it('writes the moved entity and keeps mesh edits made in the same step', () => {
+    const kmp = parseKmp(appendKmpGobj(createEmptyKmp(), 101, { x: 0, y: 0, z: 0 }));
+    const base = {
+      fileName: 'test.szs',
+      archiveEntries: [{ type: 'file', path: './course.kmp', data: kmp.original }],
+      kmp,
+      meshEdits: [],
+    } as unknown as TrackDocument;
+    const target = { archivePath: './course_model.brres', modelName: 'course', shapeIndex: 0, drawOpIndex: 0, componentIndex: null, nodeId: 0, granularity: 'shape' as const };
+    const moved = previewMovedEntity(base, 'GOBJ-0', { x: 500, y: 0, z: 0 });
+    const preview = { ...moved, meshEdits: [{ target, transform: createIdentityMeshTransform(), visible: true, deleted: false }] } as TrackDocument;
+    const result = materializeViewportInteractionTrack(base, preview)!;
+    expect(entity(result.kmp!, 'GOBJ-0').position.x).toBe(500);
+    expect(result.meshEdits).toHaveLength(1);
   });
 });

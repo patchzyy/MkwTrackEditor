@@ -26,6 +26,9 @@ export interface KinokoModule {
   _kinoko_read_kart_state(out: KinokoPtr): void;
   _kinoko_read_race_state(outInts: KinokoPtr, outFloats: KinokoPtr): void;
   _kinoko_read_camera_state(out: KinokoPtr): number;
+  _kinoko_probe_floor(x: number, y: number, z: number, radius: number, mask: number, cached: number, out: KinokoPtr): number;
+  _kinoko_read_object_pose(index: number, id: number, out: KinokoPtr): number;
+  _kinoko_read_kart_visual_state(out: KinokoPtr): void;
   _kinoko_restart(): number;
   _kinoko_shutdown(): void;
   _kinoko_heap_size(): number;

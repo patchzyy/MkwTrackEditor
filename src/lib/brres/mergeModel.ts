@@ -17,7 +17,7 @@ import {
   readBrresRaw,
   type BrresRaw,
 } from './brresRaw';
-import { Mdl0Editor, type Mdl0DicKey, type Mdl0DrawList, type Mdl0ShapeInfo, type VertexArrayKind } from './mdl0Raw';
+import { MaterialCopyError, Mdl0Editor, type Mdl0DicKey, type Mdl0DrawList, type Mdl0ShapeInfo, type VertexArrayKind } from './mdl0Raw';
 import { computeJointMatrices, type BakeWarning } from './meshBake';
 
 export interface MergeSource {
@@ -119,11 +119,12 @@ export function mergeImportedModel(target: Mdl0Editor, source: MergeSource): Mer
   const sourceJoints = computeJointMatrices(from);
   const sourceShapes = from.listShapes();
   const sourceMaterials = from.listMaterials();
+  const shapeView = new DataView(from.data.buffer, from.data.byteOffset, from.data.byteLength);
   const rootNodeId = target.listNodes()[0]?.id ?? 0;
   const prefix = sanitize(source.label);
 
   const arrayIdMap = new Map<string, number>();
-  const materialIdMap = new Map<number, number>();
+  const materialIdMap = new Map<number, number | null>();
   const textures = new Set<string>();
   const palettes = new Set<string>();
   const renamedResources = new Map<string, string>();
@@ -155,14 +156,20 @@ export function mergeImportedModel(target: Mdl0Editor, source: MergeSource): Mer
         warnings.push({ code: 'model.import-skinned', message: `Part of "${source.label}" is animated by bones and cannot be placed as static scenery; it was skipped.` });
         continue;
       }
+      // Fur vertex arrays need their own placement transform and index remapping.
+      if ((from.getDic('furVec') && shapeView.getInt16(shape.offset + 0x60) >= 0) ||
+          (from.getDic('furPos') && shapeView.getInt16(shape.offset + 0x62) >= 0)) {
+        warnings.push({ code: 'model.import-fur', message: `Skipped "${shape.name}" from "${source.label}" because its fur vertex arrays cannot be placed as static scenery.` });
+        continue;
+      }
       const joint = sourceJoints[shape.mtxIdx] ?? mat4.create();
       const local = mat4.create();
       mat4.mul(local, placement, joint);
 
+      const materialId = copyMaterial(target, from, sourceMaterials[op.materialId], materialIdMap, textures, palettes, prefix, warnings, resolveName);
+      if (materialId === null) continue;
       const newShapeId = copyShape(target, from, shape, local, arrayIdMap, prefix);
       if (newShapeId === null) continue;
-      const materialId = copyMaterial(target, from, sourceMaterials[op.materialId], materialIdMap, textures, palettes, prefix, newShapeId, warnings, resolveName);
-      if (materialId === null) continue;
       target.queueDrawOp(list, { materialId, shapeId: newShapeId, nodeId: rootNodeId, priority: op.priority });
       added = true;
 
@@ -275,11 +282,10 @@ function copyMaterial(
   target: Mdl0Editor,
   from: Mdl0Editor,
   material: { index: number; name: string; offset: number; size: number; translucent: boolean } | undefined,
-  materialIdMap: Map<number, number>,
+  materialIdMap: Map<number, number | null>,
   textures: Set<string>,
   palettes: Set<string>,
   prefix: string,
-  shapeId: number,
   warnings: BakeWarning[],
   resolveName: (groupName: string, name: string) => string,
 ): number | null {
@@ -288,89 +294,25 @@ function copyMaterial(
     return null;
   }
   const existing = materialIdMap.get(material.index);
+  if (existing !== undefined) return existing;
 
-  const sourceView = new DataView(from.data.buffer, from.data.byteOffset, from.data.byteLength);
-  const samplerCount = sourceView.getUint32(material.offset + 0x2c);
-  const samplerOffset = sourceView.getUint32(material.offset + 0x30);
-  const samplerNames: Array<{ texture: string; palette: string | null }> = [];
-  for (let i = 0; i < samplerCount; i++) {
-    const at = material.offset + samplerOffset + i * 0x34;
-    const textureRelative = sourceView.getInt32(at + 0x00);
-    const paletteRelative = sourceView.getInt32(at + 0x04);
-    const texture = textureRelative !== 0 ? from.readNameAt(at + textureRelative) : '';
-    const palette = paletteRelative !== 0 ? from.readNameAt(at + paletteRelative) : null;
-    samplerNames.push({
-      texture: texture ? resolveName(BRRES_TEXTURES_GROUP, texture) : '',
-      palette: palette ? resolveName(BRRES_PALETTES_GROUP, palette) : null,
+  const name = uniqueName(target, 'material', `${prefix}_${material.name}`);
+  let index: number | null;
+  try {
+    index = target.appendMaterialCopy(from, material.offset, name, (tex, plt) => {
+      const texture = tex ? resolveName(BRRES_TEXTURES_GROUP, tex) : '';
+      const palette = plt ? resolveName(BRRES_PALETTES_GROUP, plt) : '';
+      if (texture) textures.add(texture);
+      if (palette) palettes.add(palette);
+      return { texture, palette };
     });
+  } catch (error) {
+    if (!(error instanceof MaterialCopyError)) throw error;
+    warnings.push({ code: 'model.import-material', message: `Skipped draws using "${material.name}" from "${prefix}". ${error.message}` });
+    index = null;
   }
-  for (const sampler of samplerNames) {
-    if (sampler.texture) textures.add(sampler.texture);
-    if (sampler.palette) palettes.add(sampler.palette);
-  }
-
-  if (existing !== undefined) {
-    linkTextures(target, existing, samplerNames, samplerOffset);
-    return existing;
-  }
-
-  // A material points at its TEV shader with an offset relative to itself, and that offset is
-  // read back unsigned, so the shader block has to land *after* the material. Copy the material
-  // first, then the shader, then fill the link in.
-  const tevRelative = sourceView.getUint32(material.offset + 0x28);
-  const tevBlockOffset = material.offset + tevRelative;
-  const tevSize = sourceView.getUint32(tevBlockOffset + 0x00);
-  const tevBlock = from.data.slice(tevBlockOffset, tevBlockOffset + tevSize);
-
-  const materialDic = target.getDic('material')!;
-  const materialIndex = materialDic.entries.length;
-  const materialName = uniqueName(target, 'material', `${prefix}_${material.name}`);
-  const materialBlock = from.data.slice(material.offset, material.offset + material.size);
-  const newMaterialOffset = target.append(materialBlock, 0x20);
-
-  const tevDic = target.getDic('tev')!;
-  const tevIndex = tevDic.entries.length;
-  const newTevOffset = target.append(tevBlock, 0x20);
-
-  const view = new DataView(target.data.buffer, target.data.byteOffset, target.data.byteLength);
-  view.setInt32(newTevOffset + 0x04, -newTevOffset);
-  view.setInt32(newTevOffset + 0x08, tevIndex);
-  view.setInt32(newMaterialOffset + 0x04, -newMaterialOffset);
-  view.setUint32(newMaterialOffset + 0x0c, materialIndex);
-  view.setUint32(newMaterialOffset + 0x28, newTevOffset - newMaterialOffset);
-
-  target.writeDic('tev', [...tevDic.entries, { name: materialName, offset: newTevOffset }]);
-  target.writeDic('material', [...materialDic.entries, { name: materialName, offset: newMaterialOffset }]);
-
-  // Appended blocks are not scanned for names, so declare the sampler pointers explicitly.
-  samplerNames.forEach((sampler, i) => {
-    const at = newMaterialOffset + samplerOffset + i * 0x34;
-    if (sampler.texture) target.addStringRef({ offset: at + 0x00, base: at, value: sampler.texture });
-    if (sampler.palette) target.addStringRef({ offset: at + 0x04, base: at, value: sampler.palette });
-  });
-
-  materialIdMap.set(material.index, materialIndex);
-  linkTextures(target, materialIndex, samplerNames, samplerOffset);
-  void shapeId;
-  return materialIndex;
-}
-
-/**
- * Adds the material/sampler pairs the console walks when it binds textures to a model. Without
- * these the imported geometry renders untextured in-game (noclip resolves by name and would not
- * notice).
- */
-function linkTextures(
-  target: Mdl0Editor,
-  materialIndex: number,
-  samplers: ReadonlyArray<{ texture: string; palette: string | null }>,
-  samplerOffset: number,
-): void {
-  const materialOffset = target.getDic('material')!.entries[materialIndex].offset;
-  samplers.forEach((sampler, i) => {
-    if (!sampler.texture) return;
-    target.addTextureLink(sampler.texture, materialOffset, materialOffset + samplerOffset + i * 0x34);
-  });
+  materialIdMap.set(material.index, index);
+  return index;
 }
 
 function uniqueName(model: Mdl0Editor, kind: Mdl0DicKey, base: string): string {

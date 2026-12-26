@@ -478,7 +478,9 @@ void ObjectCowHerd::calc() {
 void ObjectCowHerd::checkIntraCollision() {
     constexpr f32 WIDTH = 400.0f;
 
-    for (u32 i = 0; i < m_followers.size() - 1; ++i) {
+    // KINOKO-PATCH(mkw-track-editor): retail compares against a signed count - 1 (PAL 806BF114),
+    // so a herd with no followers skips the loop instead of underflowing.
+    for (u32 i = 0; i + 1 < m_followers.size(); ++i) {
         auto *iFollower = m_followers[i];
 
         for (u32 j = i + 1; j < m_followers.size(); ++j) {

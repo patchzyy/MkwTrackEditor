@@ -68,6 +68,7 @@ export interface CameraValues {
 /** One row of the camera outliner. */
 export interface CameraRow {
   id: string;
+  name?: string;
   index: number;
   type: number;
   typeInfo: CameraTypeInfo;

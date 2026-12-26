@@ -1,20 +1,24 @@
-// Probe body for scripts/viewport-dev-probe.mjs: checks that KMP mode still behaves as
-// before (overlays on, no camera gizmos, no mesh highlight).
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'KMP')?.click();
-await sleep(600);
-mkw.setMode(null); // clear any dev override so the app's own mode applies
-await sleep(400);
-mkw.setMode('kmp');
-
-// Look at the track from the first opening camera so the overlays are at a useful scale.
-const overlay = mkw.getCameraOverlay();
-if (overlay.openingChain.length > 0) {
-  mkw.previewCamera(overlay.openingChain[0].cameraIndex, { play: false, time: 40 });
-  await sleep(1200);
-}
-await shot('kmp-mode-overlay');
-mkw.stopCameraPreview();
-
-return { mode: mkw.getMode(), cameras: mkw.getCameras().length, selectedMeshes: mkw.getSelectedMesh().length };
+// Body for scripts/viewport-dev-probe.mjs. Game view should hide every helper and restore them on exit.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const { frameOpeningShot } = await import('/scripts/editor-probe-helpers.js');
+await frameOpeningShot(mkw);
+const toggle = async () => {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', bubbles: true }));
+  await sleep(600);
+};
+if (document.querySelector('.viewportGameViewBadge')) await toggle();
+const editor = mkw.getKmpOverlay();
+await shot('kmp-editor-overlay');
+await sleep(1000);
+await toggle();
+const game = mkw.getKmpOverlay();
+await shot('kmp-game-view');
+await sleep(1000);
+await toggle();
+const restored = mkw.getKmpOverlay();
+const counts = ['points', 'lines', 'checkpointWalls', 'areaVolumes', 'objectBounds', 'routeDeviationSegments'];
+return {
+  editor, game, restored,
+  helpersHidden: editor.points > 0 && counts.every((key) => game[key] === 0),
+  helpersRestored: counts.every((key) => editor[key] === restored[key]),
+};

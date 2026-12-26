@@ -14,10 +14,8 @@ ObjectCollisionSphere::~ObjectCollisionSphere() = default;
 void ObjectCollisionSphere::transform(const EGG::Matrix34f &mat, const EGG::Vector3f &scale) {
     m_hasTranslation = false;
 
-    if (scale.x != 1.0f) {
-        m_scaledPos = m_pos * scale.x;
-        m_scaledRadius = m_radius * scale.x;
-    }
+    m_scaledPos = m_pos * scale.x;
+    m_scaledRadius = m_radius * scale.x;
 
     m_worldPos = mat.multVector(m_scaledPos);
 }
@@ -28,10 +26,8 @@ void ObjectCollisionSphere::transform(const EGG::Matrix34f &mat, const EGG::Vect
     m_hasTranslation = true;
     m_translation = speed;
 
-    if (scale.x != 1.0f) {
-        m_scaledPos = m_pos * scale.x;
-        m_scaledRadius = m_radius * scale.x;
-    }
+    m_scaledPos = m_pos * scale.x;
+    m_scaledRadius = m_radius * scale.x;
 
     m_worldPos = mat.multVector(m_scaledPos);
 

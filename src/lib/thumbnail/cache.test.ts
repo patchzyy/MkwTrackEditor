@@ -4,7 +4,6 @@ import {
   immediateSchedule,
   InFlightMap,
   LruCache,
-  makeThumbnailCacheKey,
   SerialTaskQueue,
 } from './cache';
 
@@ -42,6 +41,22 @@ describe('LruCache', () => {
 });
 
 describe('SerialTaskQueue', () => {
+  it('runs urgent tasks before queued background work, keeping their own order', async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const queue = new SerialTaskQueue(immediateSchedule);
+    const running = queue.enqueue(() => new Promise<void>((resolve) => (release = resolve)));
+    const tasks = [
+      queue.enqueue(() => void order.push('background 1')),
+      queue.enqueue(() => void order.push('background 2')),
+      queue.enqueue(() => void order.push('visible 1'), true),
+      queue.enqueue(() => void order.push('visible 2'), true),
+    ];
+    release();
+    await Promise.all([running, ...tasks]);
+    expect(order).toEqual(['visible 1', 'visible 2', 'background 1', 'background 2']);
+  });
+
   it('runs tasks one at a time in order', async () => {
     const order: string[] = [];
     const queue = new SerialTaskQueue(immediateSchedule);
@@ -116,11 +131,5 @@ describe('hashBytes', () => {
 
   it('hashes an empty buffer without throwing', () => {
     expect(hashBytes(new Uint8Array(0))).toMatch(/^[0-9a-f]{16}$/);
-  });
-});
-
-describe('makeThumbnailCacheKey', () => {
-  it('drops empty parts and joins the rest', () => {
-    expect(makeThumbnailCacheKey(['abc', 128, undefined, null, 2])).toBe('abc|128|2');
   });
 });

@@ -11,7 +11,16 @@ import { describe, expect, it } from 'vitest';
 import { parseU8 } from './u8';
 import { listCourseModels, parseWithNoclip } from './brres/brresFixtures.testdata';
 import { bakeCourseModel } from './brres/bakeCourseModel';
+import { BRRES_MODELS_GROUP, findSubFile, makeSubFileNameReader, readBrresRaw, writeBrres, type BrresSubFileRaw } from './brres/brresRaw';
+import { readResDic, writeResDic } from './brres/resDic';
+import { deriveStringRefs } from './gxMaterial/materialAnimRaw';
+import { Mdl0Editor } from './brres/mdl0Raw';
+import { applyMaterial, decodeMaterial } from './gxMaterial/archive';
+import { createPassThroughStage } from './gxMaterial/defaults';
+import { decodeMaterialAnimations } from './gxMaterial/materialAnim';
+import { MATERIAL_FIELDS as MAT, MAT_LAYER_SIZE } from './gxMaterial/materialCodec';
 import {
+  duplicateModelMaterial,
   findMaterialIndex,
   listArchiveMaterialsBrief,
   listModelNames,
@@ -41,6 +50,96 @@ function differingBytes(a: Uint8Array, b: Uint8Array): number[] {
   const out: number[] = [];
   for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) out.push(i);
   return out;
+}
+
+// Fixed binary layout, independent of the user-data reader. Each block occupies 0xa0 bytes.
+function writeUserBlock(file: BrresSubFileRaw, start: number) {
+  const view = new DataView(file.data.buffer, file.data.byteOffset, file.data.length);
+  const table = start + 4;
+  const entries = ['count', 'scale', 'label'].map((name, i) => {
+    const item = start + 0x4c + 0x1c * i;
+    view.setUint32(item, i === 2 ? 0x18 : 0x1c);
+    view.setUint32(item + 8, 1);
+    view.setUint32(item + 0x0c, i);
+    view.setUint32(item + 0x14, i);
+    file.stringRefs!.push({ offset: table + 0x20 + i * 0x10, base: table, value: name });
+    file.stringRefs!.push({ offset: item + 0x10, base: item, value: name });
+    if (i === 2) file.stringRefs!.push({ offset: item + 4, base: item, value: 'blue' });
+    else {
+      view.setUint32(item + 4, 0x18);
+      if (i === 0) view.setInt32(item + 0x18, -42);
+      else view.setFloat32(item + 0x18, 0.75);
+    }
+    return { name, nameOffset: 0, dataOffset: item };
+  });
+  view.setUint32(start, 0x9c);
+  writeResDic(file.data, table, entries);
+}
+
+function extendedBox(): Uint8Array {
+  const raw = readBrresRaw(itembox);
+  for (const file of raw.layout) file.stringRefs = deriveStringRefs(raw, file);
+  const file = findSubFile(raw, BRRES_MODELS_GROUP, 'itembox')!;
+  const editor = new Mdl0Editor(file.data, makeSubFileNameReader(raw, file));
+  const { offset, size } = editor.listMaterials()[0];
+  const input = new DataView(file.data.buffer, file.data.byteOffset, file.data.length);
+  const dl = input.getUint32(offset + MAT.dlOffset);
+  const tev = offset + input.getUint32(offset + MAT.tevOffset);
+  const layer = input.getUint32(offset + MAT.layerOffset);
+  // Move mat_boxin and its shader, adding fur and user data before its display list.
+  const mat = file.data.length + offset % 32;
+  const shader = mat + size + 0xc0;
+  const palette = shader + 0x200;
+  const link = palette + 0x28;
+  const user = palette + 0x40;
+  const out = new Uint8Array(user + 0xa0);
+  out.set(file.data);
+  out.set(file.data.subarray(offset, offset + dl), mat);
+  out.set(file.data.subarray(offset + dl, offset + size), mat + dl + 0xc0);
+  out.set(file.data.subarray(tev, tev + 0x200), shader);
+  file.data = out;
+  const view = new DataView(out.buffer);
+  view.setUint32(mat, size + 0xc0);
+  view.setInt32(mat + 4, -mat);
+  view.setUint32(mat + MAT.tevOffset, shader - mat);
+  view.setInt32(shader + 4, -shader);
+  view.setUint32(mat + MAT.dlOffset, dl + 0xc0);
+  view.setUint32(mat + MAT.furOffset, dl);
+  view.setUint32(mat + dl, 0x14);
+  view.setUint32(mat + dl + 4, 6);
+  view.setUint32(mat + dl + 8, 1);
+  view.setFloat32(mat + dl + 12, 0.5);
+  view.setFloat32(mat + dl + 16, 1.25);
+  view.setUint32(mat + MAT.userDataOffset, dl + 0x20);
+  for (const ref of file.stringRefs!) {
+    if (ref.offset < offset || ref.offset >= offset + size) continue;
+    ref.offset += mat - offset;
+    ref.base = ref.base! + mat - offset;
+  }
+  for (const [kind, at] of [['material', mat], ['tev', shader]] as const) {
+    const table = editor.getDic(kind)!.tableOffset;
+    view.setInt32(table + 0x24, at - table);
+  }
+  const texture = editor.getDic('texture')!.entries.find(({ offset: at }) => at + view.getInt32(at + 4) === offset)!;
+  for (const block of [texture.offset, link]) {
+    view.setUint32(block, 1);
+    view.setInt32(block + 4, mat - block);
+    view.setInt32(block + 8, mat + layer - block);
+  }
+  view.setUint32(0x40, palette);
+  writeResDic(out, palette, [{ name: 'boxPalette', nameOffset: 0, dataOffset: link }]);
+  file.stringRefs!.push({ offset: palette + 0x20, base: palette, value: 'boxPalette' });
+  file.stringRefs!.push({ offset: mat + layer + 4, base: mat + layer, value: 'boxPalette' });
+  writeUserBlock(file, mat + dl + 0x20);
+  view.setUint32(0x44, user);
+  writeUserBlock(file, user);
+  const animation = raw.layout.find((entry) => entry.magic === 'SRT0')!;
+  const data = new Uint8Array(animation.data.length + 0xa0);
+  data.set(animation.data);
+  new DataView(data.buffer).setUint32(0x14, animation.data.length);
+  animation.data = data;
+  writeUserBlock(animation, data.length - 0xa0);
+  return writeBrres(raw);
 }
 
 function fakeCommon(): CommonResourceArchive {
@@ -112,6 +211,231 @@ describe('listArchiveMaterialsBrief', () => {
       const brief = listArchiveMaterialsBrief(fixture.data);
       expect(brief.length).toBeGreaterThan(0);
       expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+});
+
+describe('duplicateModelMaterial', () => {
+  function modelData(bytes: Uint8Array, name = 'itembox') {
+    const raw = readBrresRaw(bytes);
+    const model = findSubFile(raw, BRRES_MODELS_GROUP, name)!;
+    const editor = new Mdl0Editor(model.data, makeSubFileNameReader(raw, model));
+    const view = new DataView(bytes.buffer, bytes.byteOffset + model.sourceOffset, model.data.length);
+    return { editor, view };
+  }
+
+  it.each([8, 9])('duplicates and independently edits a v%i material with local strings', async (version) => {
+    const tree = extracted.find((entry) => entry.path.toLowerCase().endsWith('/castle_tree1.brres'))!.data!.slice();
+    const model = 'castle_tree1';
+    const { editor, view } = modelData(tree, model);
+    expect(editor.version).toBe(8);
+    view.setUint32(8, version);
+    const source = decodeMaterial(tree, model, editor.listMaterials()[0].name);
+    const copy = duplicateModelMaterial(tree, model, source.name);
+    const doc = decodeMaterial(copy.bytes, model, copy.materialName);
+    expect(doc).toEqual({ ...source, name: copy.materialName });
+    doc.samplers[0].lodBias += 0.25;
+    const edited = applyMaterial(copy.bytes, model, doc.name, doc).brres;
+    expect(decodeMaterial(edited, model, source.name)).toEqual(source);
+    expect(decodeMaterial(edited, model, doc.name).samplers).toEqual(doc.samplers);
+    expect(modelData(edited, model).editor.version).toBe(version);
+    expect(listModelSlots(edited, model)).toEqual(listModelSlots(tree, model));
+    const before = readBrresRaw(tree), after = readBrresRaw(edited);
+    expect(after.layout.map((file) => file.sourceOffset % 32)).toEqual(before.layout.map((file) => file.sourceOffset % 32));
+    const parsed = await parseWithNoclip(edited);
+    expect(parsed.mdl0[0].materials.map((mat: { name: string }) => mat.name)).toEqual([source.name, copy.materialName]);
+  });
+
+  it('handles the v10 model header without a model user-data field', async () => {
+    const bytes = itembox.slice();
+    const { view } = modelData(bytes);
+    const model = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    view.setUint32(8, 10);
+    const matrixTable = view.getUint32(0x4c + 0x24);
+    model.copyWithin(0x44, 0x48, 0x4c + matrixTable);
+    view.setUint32(0x48 + 0x24, matrixTable + 4);
+    const copy = duplicateModelMaterial(bytes, 'itembox', 'mat_boxin');
+    expect(modelData(copy.bytes).editor.version).toBe(10);
+    expect(decodeMaterial(copy.bytes, 'itembox', copy.materialName)).toEqual({
+      ...decodeMaterial(itembox, 'itembox', 'mat_boxin'), name: copy.materialName,
+    });
+    const parsed = (await parseWithNoclip(copy.bytes)).mdl0.find((m) => m.name === 'itembox');
+    expect(parsed.materials.at(-1).name).toBe(copy.materialName);
+  });
+
+  it('keeps the original and every draw call intact, and links every copied sampler to its existing texture', async () => {
+    const original = itembox.slice();
+    const source = decodeMaterial(itembox, 'itembox', 'mat_boxout');
+    const { bytes, materialName } = duplicateModelMaterial(itembox, 'itembox', source.name);
+    expect(differingBytes(itembox, original)).toEqual([]);
+    expect(materialName).toBe('mat_boxout Copy');
+    expect(decodeMaterial(bytes, 'itembox', materialName)).toEqual({ ...source, name: materialName });
+    expect(listArchiveMaterialsBrief(bytes).filter((entry) => entry.materialName !== materialName)).toEqual(listArchiveMaterialsBrief(itembox));
+    for (const model of listModelNames(itembox)) expect(listModelSlots(bytes, model)).toEqual(listModelSlots(itembox, model));
+
+    const { editor, view } = modelData(bytes);
+    const materials = editor.listMaterials();
+    const copy = materials.at(-1)!;
+    expect(copy.name).toBe(materialName);
+    expect(view.getUint32(copy.offset + MAT.index)).toBe(copy.index);
+    expect(source.samplers).toHaveLength(4);
+    for (const material of [materials.find((m) => m.name === source.name)!, copy]) {
+      source.samplers.forEach((sampler, i) => {
+        const block = editor.getDic('texture')!.entries.find((entry) => entry.name === sampler.texture)!.offset;
+        const links = Array.from({ length: view.getUint32(block) }, (_, j) => [
+          block + view.getInt32(block + 4 + j * 8),
+          block + view.getInt32(block + 8 + j * 8),
+        ]);
+        expect(links).toContainEqual([material.offset, material.offset + view.getUint32(material.offset + MAT.layerOffset) + i * MAT_LAYER_SIZE]);
+      });
+    }
+
+    const assigned = setDrawOpMaterial(bytes, 'itembox', 2, copy.index);
+    const parsed = await parseWithNoclip(assigned);
+    const model = parsed.mdl0.find((m) => m.name === 'itembox');
+    expect(model.sceneGraph.drawXluOps[0].matId).toBe(copy.index);
+    expect(model.materials[copy.index].samplers).toEqual(model.materials[1].samplers);
+    expect(parsed.tex0.map((tex) => tex.name)).toEqual((await parseWithNoclip(itembox)).tex0.map((tex) => tex.name));
+  });
+
+  it('preserves display-list alignment and animations, and edits the new TEV independently', async () => {
+    const source = decodeMaterial(itembox, 'itembox', 'mat_boxin');
+    const animations = decodeMaterialAnimations(itembox, 'itembox', source.name);
+    expect(animations.texSrt.some(Boolean)).toBe(true);
+    const { bytes, materialName } = duplicateModelMaterial(itembox, 'itembox', source.name);
+    const { editor, view } = modelData(bytes);
+    const copy = editor.listMaterials().at(-1)!;
+    expect((copy.offset + view.getUint32(copy.offset + MAT.dlOffset)) % 32).toBe(0);
+    const shader = copy.offset + view.getUint32(copy.offset + MAT.tevOffset);
+    const shaders = editor.getDic('tev')!.entries;
+    expect(shaders.at(-1)).toEqual({ name: materialName, offset: shader });
+    expect(shaders.slice(0, -1).some((entry) => entry.offset === shader)).toBe(false);
+    expect(view.getInt32(shader + 4)).toBe(-shader);
+    expect(view.getUint32(shader + 8)).toBe(shaders.length - 1);
+    for (const name of [source.name, materialName]) expect(decodeMaterialAnimations(bytes, 'itembox', name)).toEqual(animations);
+
+    const edited = decodeMaterial(bytes, 'itembox', materialName);
+    edited.tevStages.push(createPassThroughStage());
+    edited.samplers[0].lodBias += 0.25;
+    const result = applyMaterial(bytes, 'itembox', materialName, edited, { sharedShader: 'shared' });
+    expect(result.affectedMaterials).toEqual([materialName]);
+    expect(decodeMaterial(result.brres, 'itembox', source.name)).toEqual(source);
+    const parsed = (await parseWithNoclip(result.brres)).mdl0.find((m) => m.name === 'itembox');
+    expect(parsed.materials[copy.index].gxMaterial.tevStages).toHaveLength(source.tevStages.length + 1);
+    expect(decodeMaterial(result.brres, 'itembox', materialName).samplers).toEqual(edited.samplers);
+  });
+
+  it('makes distinct names on repeated copies of an untextured material', async () => {
+    const first = duplicateModelMaterial(itembox, 'itembox-shadow', 'mat_shadow');
+    const second = duplicateModelMaterial(first.bytes, 'itembox-shadow', first.materialName);
+    expect(second.materialName).toBe('mat_shadow Copy 2');
+    const shadow = (await parseWithNoclip(second.bytes)).mdl0.find((m) => m.name === 'itembox-shadow');
+    expect(shadow.materials.map((m: { name: string }) => m.name)).toEqual(['mat_shadow', first.materialName, second.materialName]);
+  });
+
+  it('uses the material pointer when several materials share a shader', () => {
+    const shared = itembox.slice();
+    const { editor, view } = modelData(shared);
+    const [first, , other] = editor.listMaterials();
+    const shader = first.offset + view.getUint32(first.offset + MAT.tevOffset);
+    view.setUint32(other.offset + MAT.tevOffset, shader - other.offset);
+    const result = duplicateModelMaterial(shared, 'itembox', other.name);
+    const after = modelData(result.bytes);
+    const offsets = after.editor.listMaterials().map((entry) => entry.offset + after.view.getUint32(entry.offset + MAT.tevOffset));
+    expect(offsets[0]).toBe(offsets[2]);
+    expect(offsets[3]).not.toBe(offsets[2]);
+    expect(decodeMaterial(result.bytes, 'itembox', result.materialName)).toEqual({
+      ...decodeMaterial(shared, 'itembox', other.name), name: result.materialName,
+    });
+  });
+
+  it('keeps fur, palette links and typed user data independent across copies and sampler edits', async () => {
+    const original = extendedBox();
+    const source = decodeMaterial(original, 'itembox', 'mat_boxin');
+    expect(source.samplers[0].palette).toBe('boxPalette');
+    const first = duplicateModelMaterial(original, 'itembox', source.name);
+    const second = duplicateModelMaterial(first.bytes, 'itembox', first.materialName);
+    const doc = decodeMaterial(second.bytes, 'itembox', second.materialName);
+    expect(doc).toEqual({ ...source, name: second.materialName });
+    doc.samplers.push({ ...doc.samplers[0], lodBias: 0.25 });
+    doc.texSrts.push({ ...doc.texSrts[0] });
+    const edited = applyMaterial(second.bytes, 'itembox', doc.name, doc).brres;
+    expect(decodeMaterial(edited, 'itembox', source.name)).toEqual(source);
+    expect(decodeMaterial(edited, 'itembox', first.materialName)).toEqual({ ...source, name: first.materialName });
+    expect(decodeMaterial(edited, 'itembox', doc.name).samplers).toEqual(doc.samplers);
+
+    const raw = readBrresRaw(edited);
+    function checkUser(file: BrresSubFileRaw, start: number) {
+      const read = makeSubFileNameReader(raw, file);
+      const view = new DataView(file.data.buffer, file.data.byteOffset, file.data.length);
+      const entries = readResDic(file.data, start + 4, read)!.entries;
+      expect(entries.map((entry) => entry.name)).toEqual(['count', 'scale', 'label']);
+      for (const { name, dataOffset: item } of entries) expect(read(item + view.getInt32(item + 0x10))).toBe(name);
+      expect(view.getInt32(entries[0].dataOffset + 0x18)).toBe(-42);
+      expect(view.getFloat32(entries[1].dataOffset + 0x18)).toBe(0.75);
+      const label = entries[2].dataOffset;
+      expect(read(label + view.getInt32(label + 4))).toBe('blue');
+    }
+    const { editor, view } = modelData(edited);
+    const model = findSubFile(raw, BRRES_MODELS_GROUP, 'itembox')!;
+    checkUser(model, view.getUint32(0x44));
+    const animation = raw.layout.find((file) => file.magic === 'SRT0')!;
+    checkUser(animation, new DataView(animation.data.buffer, animation.data.byteOffset).getUint32(0x14));
+    const palette = editor.getDic('palette')!.entries[0];
+    expect(palette.name).toBe('boxPalette');
+    const block = palette.offset;
+    const links = Array.from({ length: view.getUint32(block) }, (_, i) => [
+      block + view.getInt32(block + 4 + 8 * i), block + view.getInt32(block + 8 + 8 * i),
+    ]);
+    expect(links).toHaveLength(4);
+    const furOffsets = new Set<number>();
+    for (const name of [source.name, first.materialName, doc.name]) {
+      const { offset, size } = editor.listMaterials().find((entry) => entry.name === name)!;
+      const fur = offset + view.getUint32(offset + MAT.furOffset);
+      const user = offset + view.getUint32(offset + MAT.userDataOffset);
+      expect(fur).toBeGreaterThan(offset);
+      expect(user + 0x9c).toBeLessThanOrEqual(offset + size);
+      expect(view.getUint32(fur + 4)).toBe(6);
+      expect(view.getFloat32(fur + 16)).toBe(1.25);
+      furOffsets.add(fur);
+      checkUser(model, user);
+      for (let i = 0; i < view.getUint32(offset + MAT.numLayers); i++) {
+        expect(links).toContainEqual([offset, offset + view.getUint32(offset + MAT.layerOffset) + i * MAT_LAYER_SIZE]);
+      }
+      expect(decodeMaterialAnimations(edited, 'itembox', name)).toEqual(decodeMaterialAnimations(original, 'itembox', source.name));
+    }
+    expect(furOffsets.size).toBe(3);
+    expect((await parseWithNoclip(edited)).mdl0.find((m) => m.name === 'itembox').materials.at(-1).name).toBe(doc.name);
+  });
+
+  it('rejects broken optional blocks and link targets without changing the source', () => {
+    const fixture = extendedBox();
+    const { editor, view } = modelData(fixture);
+    const mat = editor.listMaterials()[0].offset;
+    const user = mat + view.getUint32(mat + MAT.userDataOffset);
+    const link = editor.getDic('palette')!.entries[0].offset;
+    for (const [at, value] of [
+      [8, 12], [mat + MAT.furOffset, 4], [mat + MAT.furOffset, user - mat], [mat + MAT.furOffset, view.getUint32(mat) - 4],
+      [mat + view.getUint32(mat + MAT.layerOffset) + 4, 1], [user, 0xffff], [user + 8, 0xffff],
+      [user + 0x4c + 8, 200], [user + 0x4c + 12, 9], [user + 0x84 + 4, 0x7fffffff],
+      [link, 0xffff], [link + 4, 0], [link + 8, 4],
+    ]) {
+      const bad = fixture.slice();
+      modelData(bad).view.setUint32(at, value);
+      const snapshot = bad.slice();
+      expect(() => duplicateModelMaterial(bad, 'itembox', 'mat_boxin')).toThrow(MaterialSlotError);
+      expect(differingBytes(bad, snapshot)).toEqual([]);
+    }
+  });
+
+  it('rejects unknown resources and malformed or unsupported blocks', () => {
+    expect(() => duplicateModelMaterial(itembox, 'missing', 'mat_boxin')).toThrow(MaterialSlotError);
+    expect(() => duplicateModelMaterial(itembox, 'itembox', 'missing')).toThrow(MaterialSlotError);
+    for (const [field, value] of [[MAT.tevOffset, 0], [MAT.numLayers, 9], [MAT.layerOffset, 1], [MAT.userDataOffset, 1], [MAT.size, 4]]) {
+      const bad = itembox.slice();
+      const { editor, view } = modelData(bad);
+      view.setUint32(editor.listMaterials()[0].offset + field, value);
+      expect(() => duplicateModelMaterial(bad, 'itembox', 'mat_boxin')).toThrow(MaterialSlotError);
     }
   });
 });

@@ -7,12 +7,7 @@
 const prefix = window.__probePrefix ?? 'thumbnails';
 const report = { prefix };
 
-const folderRows = () => qa('.browserFolders .uiTreeRow');
-const openFolder = (name) => {
-  const row = folderRows().find((n) => n.textContent.includes(name));
-  if (row) row.click();
-  return !!row;
-};
+const { openFolder } = await import('/scripts/editor-probe-helpers.js');
 
 /** Decodes a data URL and reports coverage + colour variety. */
 async function measure(dataUrl) {
@@ -51,34 +46,32 @@ async function measure(dataUrl) {
 
 // ---------------------------------------------------------------- wait for the previews
 
-openFolder('All objects');
+await openFolder('Objects');
 await sleep(600);
 
 let previous = -1;
 let stable = 0;
 for (let i = 0; i < 120; i++) {
-  const count = qa('.assetStrip .objectPreview[data-preview="image"]').length;
+  const count = qa('.cbTile[data-type="object"] .cbThumb[data-state="image"]').length;
   if (count === previous) stable++;
   else stable = 0;
   previous = count;
   if (stable >= 6 && count > 0) break;
   await sleep(1000);
 }
-report.waitedSeconds = null;
-report.previewsReady = previous;
-report.tiles = qa('.assetStrip .assetTile').length;
-report.stillPending = qa('.assetStrip .uiSkeleton').length;
-report.noModel = qa('.assetStrip .objectPreview[data-state="missing"]').length;
 
-// Force the lazy images that are off-screen to load, so a screenshot of the grid is honest.
-for (const img of qa('.assetStrip img')) img.loading = 'eager';
+report.previewsReady = previous;
+report.tiles = qa('.cbTile[data-type="object"]').length;
+report.stillPending = qa('.cbTile .cbThumb[data-state="pending"]').length;
+report.noModel = qa('.cbTile .cbThumb[data-state="icon"]').length;
+
 await sleep(1500);
 
 // ---------------------------------------------------------------- measure the pixels
 
-const urls = qa('.assetStrip .assetTile').map((tile) => ({
-  label: tile.querySelector('strong')?.textContent ?? '',
-  url: tile.querySelector('.objectPreview img')?.src ?? null,
+const urls = qa('.cbTile[data-type="object"]').map((tile) => ({
+  label: tile.querySelector('.cbTileName')?.textContent ?? '',
+  url: tile.querySelector('.cbThumb img')?.src ?? null,
 }));
 const withUrl = urls.filter((entry) => entry.url && entry.url.startsWith('data:image'));
 report.withDataUrl = withUrl.length;
@@ -104,22 +97,22 @@ report.verdict = {
 
 await shot(`${prefix}-all-objects-grid`);
 
-// One tile close up, in the details pane.
-const tile = q('.assetStrip .assetTile');
-if (tile) tile.click();
-await sleep(400);
-report.detailsThumbnail = q('.browserDetails .thumbnailLarge img')?.src?.slice(0, 24) ?? null;
-await shot(`${prefix}-details`);
-
-// Favourites, which is what the user sees first.
-openFolder('Favourites');
 await sleep(1200);
-for (const img of qa('.assetStrip img')) img.loading = 'eager';
+const tile = q('.cbTile[data-type="object"]:has(.cbThumb img)');
+tile?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+await sleep(900);
+report.tooltip = q('.cbTooltip')?.innerText ?? null;
+await shot(`${prefix}-details`);
+await sleep(1000);
+tile?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+await openFolder('Favourites');
+await sleep(1200);
 await sleep(800);
 report.favourites = {
-  tiles: qa('.assetStrip .assetTile').length,
-  withImage: qa('.assetStrip .objectPreview[data-preview="image"]').length,
+  tiles: qa('.cbTile[data-type="object"]').length,
+  withImage: qa('.cbTile[data-type="object"] .cbThumb[data-state="image"]').length,
 };
 await shot(`${prefix}-favourites`);
+await sleep(1000);
 
 return report;

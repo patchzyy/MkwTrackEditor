@@ -167,17 +167,34 @@ ObjectDirector::~ObjectDirector() {
 void ObjectDirector::createObjects() {
     const auto *courseMap = System::CourseMap::Instance();
     size_t objectCount = courseMap->getGeoObjCount();
+    m_courseObjects = owning_span<ObjectBase *>(objectCount);
 
     auto *objDrivableDir = ObjectDrivableDirector::Instance();
     auto course = System::RaceConfig::Instance()->raceScenario().course;
     bool rGV2 = course == Course::SNES_Ghost_Valley_2;
+    std::array<ObjectCarTGE *, MAX_UNIT_COUNT> traffic;
+    size_t trafficCount = 0;
     bool sun = false;
+
+    // The launcher can follow its targets in GOBJ. The manager uses the last ship.
+    const System::MapdataPointInfo *shipRoute = nullptr;
+    bool hasShipTarget = false;
+    for (size_t i = 0; i < objectCount; ++i) {
+        const auto *obj = courseMap->getGeoObj(i);
+        if (static_cast<ObjectId>(obj->id()) == ObjectId::HeyhoShipGBA && (obj->presenceFlag() & 1)) {
+            const auto *route = courseMap->getPointInfo(obj->pathId());
+            if (route && route->pointCount() >= 2) {
+                shipRoute = route;
+            }
+        }
+    }
 
     // The max pitch of the Chain Chomp only needs to be set once,
     // so we set it here instead of in the Chain Chomp constructor.
     s_wanwanMaxPitch = course == Course::GCN_Mario_Circuit ? -20.0f : -30.0f;
 
     for (size_t i = 0; i < objectCount; ++i) {
+        m_courseObjects[i] = nullptr;
         const auto *pObj = courseMap->getGeoObj(i);
         ASSERT(pObj);
 
@@ -209,8 +226,25 @@ void ObjectDirector::createObjects() {
                 break;
             }
         } else {
+            const auto id = static_cast<ObjectId>(pObj->id());
+            if (id == ObjectId::HeyhoShipGBA || id == ObjectId::Kuribo || ObjectCarTGE::IsCar(id)) {
+                const auto *route = courseMap->getPointInfo(pObj->pathId());
+                if (!route || route->pointCount() < 2) {
+                    continue;
+                }
+            } else if (id == ObjectId::HeyhoBallGBA) {
+                if (!shipRoute || pObj->setting(0) >= shipRoute->pointCount() ||
+                        static_cast<s16>(pObj->setting(1)) <= 0) {
+                    continue;
+                }
+                hasShipTarget = true;
+            }
             ObjectBase *object = createObject(*pObj);
             object->load();
+            m_courseObjects[i] = object;
+            if (ObjectCarTGE::IsCar(id)) {
+                traffic[trafficCount++] = static_cast<ObjectCarTGE *>(object);
+            }
         }
 
         if (static_cast<ObjectId>(pObj->id()) == ObjectId::SunDS) {
@@ -218,8 +252,9 @@ void ObjectDirector::createObjects() {
         }
     }
 
-    if (course == Course::Moonview_Highway) {
-        auto *highwayMgr = EGG::egg_new<ObjectHighwayManager>();
+    if (trafficCount > 0) {
+        auto *highwayMgr =
+                EGG::egg_new<ObjectHighwayManager>(std::span(traffic.data(), trafficCount));
         highwayMgr->load();
     }
 
@@ -228,7 +263,7 @@ void ObjectDirector::createObjects() {
         sunMgr->load();
     }
 
-    if (course == Course::GBA_Shy_Guy_Beach) {
+    if (hasShipTarget) {
         auto *shipMgr = EGG::egg_new<ObjectHeyhoShipManager>();
         shipMgr->load();
     }
@@ -254,6 +289,8 @@ ObjectBase *ObjectDirector::createObject(const System::MapdataGeoObj &params) {
         return EGG::egg_new<ObjectHeyhoShip>(params);
     case ObjectId::KartTruck:
     case ObjectId::CarBody:
+    case ObjectId::KBombCar:
+    case ObjectId::KBombCar1:
         return EGG::egg_new<ObjectCarTGE>(params);
     case ObjectId::KoopaBall:
         return EGG::egg_new<ObjectKoopaBall>(params);

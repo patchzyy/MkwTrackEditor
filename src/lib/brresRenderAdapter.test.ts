@@ -19,6 +19,16 @@ const target: EditorMeshTarget = {
 const baseCenter = { x: 100, y: 200, z: 300 };
 
 describe('BRRES render adapter', () => {
+  it('never sends a placed copy transform to the original course mesh', () => {
+    const setEditorMeshTransform = vi.fn(() => true);
+    const selection = {
+      id: 'copy', label: 'Tree copy', position: baseCenter,
+      rendererTarget: { kind: 'placed' as const, id: 'copy', baseCenter },
+    };
+    expect(syncBrresViewportTransformSelectionPreview({ setEditorMeshTransform }, selection, baseCenter)).toBe(false);
+    expect(setEditorMeshTransform).not.toHaveBeenCalled();
+  });
+
   it('puts the gizmo at the mesh centre plus the edit offset', () => {
     const selection = toMeshViewportTransformSelection(
       target,

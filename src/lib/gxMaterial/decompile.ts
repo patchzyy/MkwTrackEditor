@@ -34,7 +34,11 @@ import * as GX from '../../../vendor/noclip.website/src/gx/gx_enum';
 import { compileShaderGraph } from './shaderGraph';
 import { GRAPH_LAYOUT_COLUMN_GAP, GRAPH_LAYOUT_NODE_WIDTH, layoutShaderGraph } from './graphLayout';
 import { withInlineValue } from './graphLiterals';
-import type { GraphEdge, GraphInlineValue, GraphNode, GxMaterialDoc, GxTevStageDoc, ShaderGraph } from './types';
+import { sameData } from './graphAnimation';
+import { addAnimationNodes } from './decompileAnimation';
+import type { AnimationDecompileStats, AnimationTier } from './decompileAnimation';
+import { liftLitOutput } from './decompileOutput';
+import type { DecompileOptions, GraphEdge, GraphInlineValue, GraphNode, GxMaterialAnimDoc, GxMaterialDoc, GxTevStageDoc, ShaderGraph } from './types';
 
 /** A socket a later node can read from. */
 interface InputRef {
@@ -408,7 +412,7 @@ function buildGraph(material: GxMaterialDoc, forceRaw: ReadonlySet<number>, refu
 
   pruneUnusedSources(builder);
   markUnusedClusters(builder, output);
-  return { version: 1, nodes: builder.nodes, edges: builder.edges };
+  return { version: 2, nodes: builder.nodes, edges: builder.edges };
 }
 
 /**
@@ -598,6 +602,15 @@ function describeCause(cause: RawStageCause, stage: GxTevStageDoc | undefined): 
 
 export interface DecompileReport {
   graph: ShaderGraph;
+  /**
+   * Only with `animations`: how the texture coordinates and animations came out, and whether
+   * compiling the graph with them reproduces the material's generators, SRTs, layers and the
+   * animation document exactly (`mismatches` empty). The fallback to literal nodes has already
+   * been tried when it is not.
+   */
+  animation?: { stats: AnimationDecompileStats; literal: boolean; mismatches: string[]; tier: DecompileTier['name'] };
+  /** The colour's last "× lighting" stage was read as a Lit Material node (`liftLitOutput`). */
+  lifted: boolean;
   /** One entry per raw stage in `graph`, in stage order. Empty when the graph is fully expressed. */
   causes: RawStageCause[];
   /** How many of `material.tevStages` came back as `rawStage` nodes. */
@@ -609,7 +622,7 @@ export interface DecompileReport {
  * The decompiler with its working shown. `decompileShader` is this without the bookkeeping; the
  * report is what the "Special step" card explains to the user and what the coverage script counts.
  */
-export function decompileShaderReport(material: GxMaterialDoc): DecompileReport {
+export function decompileShaderReport(material: GxMaterialDoc, animations?: GxMaterialAnimDoc, options?: DecompileOptions): DecompileReport {
   const forceRaw = new Set<number>();
   const causes = new Map<number, RawStageCause>();
   let refusals = new Map<number, string[]>();
@@ -657,16 +670,100 @@ export function decompileShaderReport(material: GxMaterialDoc): DecompileReport 
   // the raw nodes that survived into the final graph are really raw.
   for (const index of [...causes.keys()]) if (!rawIndices.includes(index)) causes.delete(index);
 
-  const result = tidySources(layoutShaderGraph(graph ?? buildGraph(material, forceRaw)), material);
+  let result = tidySources(layoutShaderGraph(graph ?? buildGraph(material, forceRaw)), material);
+  let animation: DecompileReport['animation'];
+  let lifted = false;
+  // The tiers (docs/MATERIAL-NODES-2.md): the richest reading that compiles back exactly wins.
+  const tiers = decompileTiers(options);
+  if (animations) {
+    for (const tier of tiers) {
+      const built = addAnimationNodes(result, material, animations, tier.animation);
+      const recognised = built.stats.colorWaves + built.stats.trackWaves + built.stats.distortions;
+      let candidate = built.graph;
+      if (tier.lift) {
+        const lift = liftLitOutput(candidate, material);
+        // Nothing to lift: the same graph as the next tier, so that tier decides.
+        if (!lift) continue;
+        candidate = lift;
+      } else if (tier.animation === 'rich' && recognised === 0) {
+        continue; // reads exactly as `plain`
+      }
+      const laid = layoutShaderGraph(candidate);
+      const mismatches = animationMismatches(laid, material, animations);
+      const last = tier === tiers[tiers.length - 1];
+      if (mismatches.length === 0 || last) {
+        result = laid;
+        lifted = tier.lift;
+        animation = { stats: built.stats, literal: tier.animation === 'literal', mismatches, tier: tier.name };
+        break;
+      }
+    }
+  }
+  // Without animations (a TEV-only caller) the graph is the `plain` reading, exactly as before the
+  // tiers existed: the recognisers and the lighting lift are judged by the full round trip.
   const ordered = [...causes.values()].sort((a, b) => a.index - b.index);
   // The card explains itself, so the sentence travels with the node — including into IndexedDB.
   for (const cause of ordered) {
     const node = result.nodes.find((entry) => entry.id === `s${cause.index}r`);
     if (node?.type === 'rawStage') node.reason = describeCause(cause, material.tevStages[cause.index]);
   }
-  return { graph: result, causes: ordered, rawStages: rawIndices.length, stages: material.tevStages.length };
+  const report: DecompileReport = { graph: result, causes: ordered, rawStages: rawIndices.length, stages: material.tevStages.length, lifted };
+  if (animation) report.animation = animation;
+  return report;
 }
 
-export function decompileShader(material: GxMaterialDoc): ShaderGraph {
-  return decompileShaderReport(material).graph;
+/** One decompile tier: how much the animation pass reads in, and whether the lit output is lifted. */
+export interface DecompileTier {
+  name: 'rich' | 'rich-no-lift' | 'plain' | 'literal';
+  animation: AnimationTier;
+  lift: boolean;
+}
+
+const DECOMPILE_TIERS: readonly DecompileTier[] = [
+  { name: 'rich', animation: 'rich', lift: true },
+  { name: 'rich-no-lift', animation: 'rich', lift: false },
+  { name: 'plain', animation: 'plain', lift: false },
+  { name: 'literal', animation: 'literal', lift: false },
+];
+
+/** The tiers to try, in order, for these options: `tier` is the richest one allowed. */
+export function decompileTiers(options: DecompileOptions = {}): DecompileTier[] {
+  const start = options.tier === 'literal' ? 3 : options.tier === 'plain' ? 2 : 0;
+  return DECOMPILE_TIERS.slice(start).filter((tier) => !(tier.lift && options.liftLighting === false));
+}
+
+/**
+ * What compiling `graph` with the material's animations gets wrong, field by field: the TEV
+ * stages, the generators, static SRTs and layers, the indirect stages and matrices, the konst
+ * colours and swap tables a pass wrote, and the animation document. Empty is exact.
+ */
+export function animationMismatches(graph: ShaderGraph, material: GxMaterialDoc, animations: GxMaterialAnimDoc): string[] {
+  const compiled = compileShaderGraph(graph, material, { animations });
+  if (!compiled.ok || !compiled.materialPatch || !compiled.animations) {
+    return [`does not compile: ${compiled.diagnostics.find((entry) => entry.severity === 'error')?.message ?? '?'}`];
+  }
+  const out: string[] = [];
+  if (firstMismatch(compiled.tevStages, material.tevStages) >= 0) out.push('tevStages');
+  const patch = compiled.materialPatch;
+  if (!sameData(patch.texGens, material.texGens)) out.push('texGens');
+  if (!sameData(patch.texSrts, material.texSrts)) out.push('texSrts');
+  if (!sameData(patch.samplers, material.samplers)) out.push('samplers');
+  if (patch.indTexStages && !sameData(patch.indTexStages, material.indTexStages)) out.push('indTexStages');
+  if (patch.indMatrices && !sameData(patch.indMatrices, material.indMatrices)) out.push('indMatrices');
+  if (compiled.konstColors && !sameData(compiled.konstColors, material.konstColors)) out.push('konstColors');
+  if (compiled.swapTables && !sameData(compiled.swapTables, material.swapTables)) out.push('swapTables');
+  for (const key of ['texSrt', 'pattern', 'color'] as const) {
+    if (!sameData(compiled.animations[key], animations[key])) out.push(`animations.${key}`);
+  }
+  return out;
+}
+
+/**
+ * The material's TEV stages as a graph. With `animations` — what the archive's SRT0 / PAT0 / CLR0
+ * files hold for it — the texture coordinates and animations become nodes as well, and
+ * `compileShaderGraph(graph, material, { animations })` gives back the generators, SRTs, layers
+ * and animation document exactly. `options` caps how much is read in (see `decompileTiers`).
+ */
+export function decompileShader(material: GxMaterialDoc, animations?: GxMaterialAnimDoc, options?: DecompileOptions): ShaderGraph {
+  return decompileShaderReport(material, animations, options).graph;
 }

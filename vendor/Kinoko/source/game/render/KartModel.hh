@@ -20,6 +20,13 @@ public:
     void FUN_807CB530();
     void FUN_807C7828(u8 playerIdx, bool isBike);
 
+    // KINOKO-PATCH(mkw-track-editor): expose the smoothed steering value so the WASM shim can
+    // drive the playtest driver's steering animation. Upstream only feeds it into KartBody.
+    [[nodiscard]] f32 steering() const {
+        return _58;
+    }
+    // KINOKO-PATCH end
+
 private:
     bool m_somethingLeft;
     bool m_somethingRight;

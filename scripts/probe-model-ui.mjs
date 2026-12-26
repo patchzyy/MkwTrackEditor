@@ -1,4 +1,4 @@
-// Model-mode browser check.
+// Mesh editing browser check.
 //
 //   node scripts/probe-model-ui.mjs <url> <scriptFile>
 //

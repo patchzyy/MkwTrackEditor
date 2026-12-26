@@ -1,17 +1,27 @@
 /*
- * Camera timeline (the Camera-mode bottom dock). Imported by `CameraTimeline.tsx`.
- * The dock itself reuses the content browser's shell classes (`.contentBrowser`, its resize
- * handle, `.collapsed`), so size and collapse behave identically; everything else is `camera*`.
+ * The Camera Timeline drawer tab. Imported by `CameraTimeline.tsx`; the drawer around it (tabs,
+ * size, folding) is the shell's.
  */
 
 .cameraTimelineDock {
   --timeline-ruler-height: 22px;
   --timeline-lane-height: 58px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
   user-select: none;
 }
 
-.cameraTimelineDock.collapsed .cameraTimelineBody {
-  display: none;
+.cameraTimelineMain {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.cameraTimelineMain > .cameraTimelineBody {
+  flex: 1;
+  min-width: 0;
 }
 
 /* --- Header ---------------------------------------------------------------- */
@@ -25,17 +35,6 @@
   padding: 0 var(--space-2) 0 var(--space-3);
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
-}
-
-.cameraTimelineIcon {
-  flex: none;
-  color: var(--text-dim);
-}
-
-.cameraTimelineTitle {
-  flex: none;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
 }
 
 .cameraTimelineSwitch {

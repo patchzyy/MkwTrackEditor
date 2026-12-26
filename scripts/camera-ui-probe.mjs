@@ -1,4 +1,4 @@
-// Dev-only harness for Camera mode's *UI*: drives the real page (clicks, keyboard) in a
+// Dev-only harness for the camera controls. Drives the real page (clicks, keyboard) in a
 // dedicated Edge window and writes full-page screenshots (DOM panels + the WebGL viewport)
 // to docs/screenshots.
 //

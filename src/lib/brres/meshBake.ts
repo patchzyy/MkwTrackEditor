@@ -14,19 +14,6 @@ import { splitTrianglesIntoComponents, type TriangleComponentSplit } from '../me
 import { GX_ATTR, maxAttributeIndex, type GxVertexDescriptor } from './gxVertex';
 import type { Mdl0Editor, Mdl0DrawList, Mdl0DrawOp, Mdl0ShapeInfo } from './mdl0Raw';
 
-/** How much geometry the renderer let one click select; mirrors `MeshSelectionGranularity`. */
-export type BakeGranularity = 'component' | 'shape' | 'node';
-
-export interface BakeMeshEdit {
-  drawOpIndex: number;
-  componentIndex: number | null;
-  nodeId: number;
-  granularity: BakeGranularity;
-  transform: MeshTransform;
-  visible: boolean;
-  deleted: boolean;
-}
-
 export interface BakeWarning {
   code: string;
   message: string;

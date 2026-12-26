@@ -18,7 +18,9 @@
 
 import {
   BRRES_MODELS_GROUP,
+  BRRES_PALETTES_GROUP,
   BRRES_TEXTURES_GROUP,
+  findSubFile,
   makeSubFileNameReader,
   readBrresRaw,
   writeBrres,
@@ -26,12 +28,15 @@ import {
   type BrresSubFileRaw,
 } from '../brres/brresRaw';
 import { Mdl0Editor, type Mdl0DicEntry } from '../brres/mdl0Raw';
+import { materialFields } from '../brres/mdl0Material';
+import { moveStringRefs } from '../brres/userData';
+import { resDicSize } from '../brres/resDic';
 import { internString } from '../brres/stringPool';
-import { listBrresTextures } from '../tex0Brres';
+import { isIndexedTexture, listBrresTextures } from '../tex0Brres';
+import { listAnimatedMaterials, listFlipbookUsers, renameFlipbookTexture, renameMaterialAnimations } from './materialAnim';
 import {
   MATERIAL_FIELDS as MAT,
   MAT_LAYER_SIZE,
-  MAT_STRUCT_SIZE,
   TEV_BLOCK_SIZE,
   TEV_FIELDS as TEV,
   decodeMaterialBlock,
@@ -121,6 +126,7 @@ export function listArchiveMaterials(archivePath: string, brres: Uint8Array): Gx
   const raw = readBrresRaw(brres);
   const models: GxModelMaterials[] = [];
   const usedBy = new Map<string, string[]>();
+  const animated = listAnimatedMaterials(raw);
 
   for (const subFile of modelSubFiles(raw)) {
     let editor: Mdl0Editor;
@@ -172,6 +178,7 @@ export function listArchiveMaterials(archivePath: string, brres: Uint8Array): Gx
         stageCount: view.getUint8(entry.offset + MAT.numTevStages),
         sharedShaderWith: (byShader.get(shader) ?? []).filter((name) => name !== entry.name),
         meshes: meshes.get(index) ?? [],
+        animated: { ...(animated.get(entry.name) ?? { uv: false, flipbook: false, color: false }) },
       };
     });
     models.push({ modelName: subFile.name, materials });
@@ -192,11 +199,9 @@ export function listArchiveMaterials(archivePath: string, brres: Uint8Array): Gx
 export function decodeMaterial(brres: Uint8Array, modelName: string, materialName: string): GxMaterialDoc {
   const raw = readBrresRaw(brres);
   const { editor } = openModel(raw, modelName);
-  if (editor.version !== 0x0b) {
-    throw new GxMaterialError(`Model "${editor.name}" is MDL0 version ${editor.version}; the material editor only handles version 11.`);
-  }
   const located = locateMaterial(editor, materialName);
   return decodeMaterialBlock({
+    version: editor.version,
     block: located.block,
     tev: located.tev,
     name: materialName,
@@ -245,12 +250,14 @@ function writeTextureLinkBlock(editor: Mdl0Editor, links: readonly TextureLink[]
  * else. The console walks this table to bind textures at load time; geometry whose material is
  * missing from it renders untextured on hardware even though a name-resolving viewer shows it.
  */
-function syncTextureLinks(
+function syncSamplerLinks(
   editor: Mdl0Editor,
+  kind: 'texture' | 'palette',
   oldMaterialOffset: number,
   wanted: ReadonlyMap<string, TextureLink[]>,
 ): void {
-  const dic = editor.ensureDic('texture');
+  if (!wanted.size && !editor.getDic(kind)) return;
+  const dic = editor.ensureDic(kind);
   if (!dic) return;
 
   const existing = new Map<string, TextureLink[]>();
@@ -293,7 +300,7 @@ function syncTextureLinks(
     entries.push({ name, offset: writeTextureLinkBlock(editor, links) });
     changed = true;
   }
-  if (changed) editor.writeDic('texture', entries);
+  if (changed) editor.writeDic(kind, entries);
 }
 
 /** Moves this material's draw ops between `DrawOpa` and `DrawXlu` when its pass changed. */
@@ -319,9 +326,6 @@ export function applyMaterial(
 ): ApplyMaterialResult {
   const raw = readBrresRaw(brres);
   const { subFile, editor } = openModel(raw, modelName);
-  if (editor.version !== 0x0b) {
-    throw new GxMaterialError(`Model "${editor.name}" is MDL0 version ${editor.version}; the material editor only handles version 11.`);
-  }
 
   const materialDic = editor.getDic('material')!;
   const located = locateMaterial(editor, materialName);
@@ -331,6 +335,7 @@ export function applyMaterial(
   // whose stage samples a texture slot they have no layer for, and writing one of those back
   // unchanged has to keep working.
   const before = new Set(collectMaterialIssues(decodeMaterialBlock({
+    version: editor.version,
     block: located.block,
     tev: located.tev,
     name: materialName,
@@ -355,9 +360,15 @@ export function applyMaterial(
     .filter((entry, index) => index !== located.index && entry.offset + view.getUint32(entry.offset + MAT.tevOffset) === located.tevOffset)
     .map((entry) => entry.name);
 
-  const fitsInPlace = materialBlockSize(located.offset, doc.samplers.length) === located.size;
+  const fields = materialFields(editor.version);
+  const user = editor.materialUserData(located.offset);
+  const fur = editor.version >= 10 && view.getUint32(located.offset + fields.furOffset) !== 0;
+  const fitsInPlace = user || fur
+    ? doc.samplers.length === view.getUint32(located.offset + MAT.numLayers) &&
+      (!doc.samplers.length || view.getUint32(located.offset + MAT.layerOffset) === fields.layerTable)
+    : materialBlockSize(located.offset, doc.samplers.length, editor.version) === located.size;
   const blockOffset = fitsInPlace ? located.offset : alignUp(editor.data.length, 0x20);
-  const encoded = encodeMaterialBlock({ doc, original: located.block, originalTev: located.tev, blockOffset });
+  const encoded = encodeMaterialBlock({ version: editor.version, doc, original: located.block, originalTev: located.tev, blockOffset });
 
   const tevChanged = !tevBlocksEqual(encoded.tev, located.tev);
   const cloneShader = tevChanged && sharing.length > 0 && (options.sharedShader ?? 'clone') === 'clone';
@@ -366,11 +377,12 @@ export function applyMaterial(
   if (fitsInPlace) {
     editor.data.set(encoded.block, located.offset);
   } else {
+    // Grown past its old block: moved to the end of the model, the old bytes left unused.
     materialOffset = editor.append(encoded.block, 0x20);
-    warnings.push(
-      `"${materialName}" no longer fits where it was, so it was moved to the end of the model; ` +
-      `${located.size} bytes of the old block are now unused.`,
-    );
+    if (user) {
+      const moved = materialOffset + viewOf(encoded.block).getUint32(fields.userDataOffset);
+      for (const ref of moveStringRefs(user.refs, moved - user.offset)) editor.addStringRef(ref);
+    }
   }
 
   // The shader has to sit after the material that points at it: the offset is read unsigned.
@@ -457,15 +469,20 @@ export function applyMaterial(
 
   // Sampler names: the block the encoder produced has zeroed pointers, so declare them all.
   const links = new Map<string, TextureLink[]>();
+  const palettes = new Map<string, TextureLink[]>();
   doc.samplers.forEach((sampler, i) => {
-    const at = materialOffset + MAT_STRUCT_SIZE + i * MAT_LAYER_SIZE;
+    const at = materialOffset + fields.layerTable + i * MAT_LAYER_SIZE;
     if (sampler.texture) {
       editor.addStringRef({ offset: at + 0x00, base: at, value: sampler.texture });
       links.set(sampler.texture, [...(links.get(sampler.texture) ?? []), { materialOffset, samplerOffset: at }]);
     }
-    if (sampler.palette) editor.addStringRef({ offset: at + 0x04, base: at, value: sampler.palette });
+    if (sampler.palette) {
+      editor.addStringRef({ offset: at + 0x04, base: at, value: sampler.palette });
+      palettes.set(sampler.palette, [...(palettes.get(sampler.palette) ?? []), { materialOffset, samplerOffset: at }]);
+    }
   });
-  syncTextureLinks(editor, located.offset, links);
+  syncSamplerLinks(editor, 'texture', located.offset, links);
+  syncSamplerLinks(editor, 'palette', located.offset, palettes);
 
   const wasTranslucent = (viewOf(located.block).getUint32(MAT.flags) & 0x80000000) !== 0;
   if (wasTranslucent !== doc.translucent && syncDrawPass(editor, located.index, doc.translucent)) {
@@ -473,6 +490,8 @@ export function applyMaterial(
   }
 
   const finished = editor.finish();
+  // A model that changes size moves the string pool away from the sub-files ahead of it.
+  if (finished.data.length !== subFile.data.length) declareStringRefs(raw, raw.layout.indexOf(subFile), 'this material cannot grow here');
   subFile.data = finished.data;
   subFile.stringRefs = finished.stringRefs;
   for (const ref of finished.stringRefs) internString(raw.pool, ref.value);
@@ -480,7 +499,24 @@ export function applyMaterial(
   const affectedMaterials = [doc.name];
   if (tevChanged && !cloneShader) affectedMaterials.push(...sharing);
 
-  return { brres: writeBrres(raw), warnings, affectedMaterials };
+  let out = writeBrres(raw);
+  if (renamed) {
+    // Animation entries are keyed by material name, so they follow the rename. Another model with
+    // a material of the old name keeps animating: it gets to keep the old entries.
+    const keepOld = modelSubFiles(raw).some((model) => {
+      if (model === subFile) return false;
+      try {
+        return new Mdl0Editor(model.data, makeSubFileNameReader(raw, model)).getDic('material')?.entries.some((entry) => entry.name === materialName) ?? false;
+      } catch {
+        return false;
+      }
+    });
+    const animations = renameMaterialAnimations(out, materialName, doc.name, { keepOld });
+    out = animations.brres;
+    warnings.push(...animations.warnings);
+  }
+
+  return { brres: out, warnings, affectedMaterials };
 }
 
 function alignUp(value: number, alignment: number): number {
@@ -501,7 +537,7 @@ function buildTex0(options: AddTextureOptions): Uint8Array {
   view.setInt32(0x0c, 0); // Distance back to the archive; `writeBrres` fills it in.
   view.setUint32(0x10, TEX0_HEADER_SIZE);
   view.setInt32(0x14, 0); // Name pointer; declared through `stringRefs`.
-  view.setUint32(0x18, 0); // No palette.
+  view.setUint32(0x18, isIndexedTexture(options.format) ? 1 : 0);
   view.setUint16(0x1c, options.width);
   view.setUint16(0x1e, options.height);
   view.setUint32(0x20, options.format);
@@ -516,35 +552,57 @@ function buildTex0(options: AddTextureOptions): Uint8Array {
  * Gives every sub-file in `[0, limit)` explicit name pointers, so the writer may move them
  * relative to the string pool. Only the types this editor can re-derive are supported.
  */
-function declareStringRefs(raw: BrresRaw, limit: number): void {
+function declareStringRefs(raw: BrresRaw, limit: number, refusal = 'a texture cannot be added or removed here'): void {
   for (let i = 0; i < limit; i++) {
     const subFile = raw.layout[i];
     if (subFile.stringRefs !== null) continue;
     if (!RELOCATABLE_MAGICS.has(subFile.magic)) {
       throw new GxMaterialError(
-        `This archive stores a ${subFile.magic} sub-file ("${subFile.name}") ahead of its textures, and its names ` +
-        'cannot be re-derived, so a texture cannot be added or removed here.',
+        `This archive stores a ${subFile.magic} sub-file ("${subFile.name}") ahead of the change, and its names ` +
+        `cannot be re-derived, so ${refusal}.`,
       );
     }
     try {
       subFile.stringRefs = new Mdl0Editor(subFile.data, makeSubFileNameReader(raw, subFile)).collectStringRefs();
     } catch (cause) {
       throw new GxMaterialError(
-        `The names of model "${subFile.name}" cannot be re-derived, so a texture cannot be added or removed here.`,
+        `The names of model "${subFile.name}" cannot be re-derived, so ${refusal}.`,
         { cause },
       );
     }
   }
 }
 
-function texturesGroup(raw: BrresRaw): { entries: BrresSubFileRaw[] } {
-  let group = raw.groups.find((candidate) => candidate.name === BRRES_TEXTURES_GROUP);
+/** The browser can drag a TEX0 without the material that supplies its palette name. */
+export function texturePaletteNames(raw: BrresRaw, texture: string): Set<string> {
+  const names = new Set<string>();
+  for (const model of modelSubFiles(raw)) {
+    const editor = new Mdl0Editor(model.data, makeSubFileNameReader(raw, model));
+    const entry = editor.getDic('texture')?.entries.find((entry) => entry.name === texture);
+    if (!entry) continue;
+    const view = viewOf(editor.data);
+    for (const { samplerOffset } of readTextureLinks(editor.data, entry.offset)) {
+      const relative = view.getInt32(samplerOffset + 4);
+      if (relative) names.add(editor.readNameAt(samplerOffset + relative));
+    }
+  }
+  return names;
+}
+
+export function defaultTexturePalette(raw: BrresRaw, texture: string): string | null {
+  if (findSubFile(raw, BRRES_PALETTES_GROUP, texture)) return texture;
+  const names = texturePaletteNames(raw, texture);
+  return names.size > 1 ? null : [...names][0] ?? texture;
+}
+
+function texturesGroup(raw: BrresRaw, name = BRRES_TEXTURES_GROUP): { entries: BrresSubFileRaw[] } {
+  let group = raw.groups.find((candidate) => candidate.name === name);
   if (!group) {
-    group = { name: BRRES_TEXTURES_GROUP, entries: [] };
-    // NW4R orders the root by group name; models first, then textures, then animations.
-    const modelsAt = raw.groups.findIndex((candidate) => candidate.name === BRRES_MODELS_GROUP);
-    raw.groups.splice(modelsAt + 1, 0, group);
-    internString(raw.pool, BRRES_TEXTURES_GROUP);
+    group = { name, entries: [] };
+    const previous = name === BRRES_PALETTES_GROUP ? BRRES_TEXTURES_GROUP : BRRES_MODELS_GROUP;
+    const at = raw.groups.findIndex((candidate) => candidate.name === previous);
+    raw.groups.splice(at + 1, 0, group);
+    internString(raw.pool, name);
   }
   return group;
 }
@@ -552,6 +610,7 @@ function texturesGroup(raw: BrresRaw): { entries: BrresSubFileRaw[] } {
 export function addTexture(brres: Uint8Array, texture: AddTextureOptions): Uint8Array {
   if (!texture.name) throw new GxMaterialError('A texture needs a name.');
   const raw = readBrresRaw(brres);
+  const rootBefore = rootSectionSize(raw);
   const group = texturesGroup(raw);
   const data = buildTex0(texture);
   const stringRefs = [{ offset: 0x14, value: texture.name }];
@@ -572,15 +631,64 @@ export function addTexture(brres: Uint8Array, texture: AddTextureOptions): Uint8
     group.entries = group.entries.filter((entry) => entry !== existing);
   }
 
-  const subFile: BrresSubFileRaw = { name: texture.name, magic: 'TEX0', data, sourceOffset: -1, stringRefs };
+  return appendTextureResources(raw, [{ name: texture.name, magic: 'TEX0', data }], rootBefore);
+}
+
+/** Insert encoded textures and palettes together so all existing sampler links stay valid. */
+export function appendTextureResources(
+  raw: BrresRaw,
+  resources: readonly Pick<BrresSubFileRaw, 'name' | 'magic' | 'data'>[],
+  rootBefore = rootSectionSize(raw),
+): Uint8Array {
+  if (!resources.length) return raw.sourceFile;
   // New bytes go in ahead of everything that cannot describe its own names — in a course model
   // that means right after the models, before the animation sub-files.
   const insertAt = raw.layout.findIndex((entry) => entry.magic !== 'MDL0');
   const index = insertAt < 0 ? raw.layout.length : insertAt;
+  const next = raw.layout[index];
   declareStringRefs(raw, index);
-  raw.layout.splice(index, 0, subFile);
-  group.entries.push(subFile);
+  const added = resources.map(({ name, magic, data }) => {
+    if (magic !== 'TEX0' && magic !== 'PLT0') throw new GxMaterialError(`Unexpected texture resource "${magic}".`);
+    const group = texturesGroup(raw, magic === 'PLT0' ? BRRES_PALETTES_GROUP : BRRES_TEXTURES_GROUP);
+    if (group.entries.some((entry) => entry.name === name)) throw new GxMaterialError(`A ${magic} called "${name}" already exists.`);
+    const subFile: BrresSubFileRaw = { name, magic, data, sourceOffset: -1, stringRefs: [{ offset: 0x14, value: name }] };
+    group.entries.push(subFile);
+    return subFile;
+  });
+  raw.layout.splice(index, 0, ...added);
+  if (index > 0) keepRootAlignment(raw, rootBefore);
+  // A short palette can end between cache lines. Keep the original file after it aligned.
+  if (next) {
+    const pad = raw.padBefore.get(next) ?? new Uint8Array(0);
+    const extra = (next.sourceOffset - pad.length - added[added.length - 1].data.length) & 0x1f;
+    if (extra) {
+      const padded = new Uint8Array(extra + pad.length);
+      padded.set(pad, extra);
+      raw.padBefore.set(next, padded);
+    }
+  }
   return writeBrres(raw);
+}
+
+function rootSectionSize(raw: BrresRaw): number {
+  return 0x08 + resDicSize(raw.groups.length) + raw.groups.reduce((sum, group) => sum + resDicSize(group.entries.length), 0);
+}
+
+/**
+ * The root section grows or shrinks by a dictionary entry per sub-file added or removed, which
+ * would shift every sub-file by 16 bytes: an MDL0's display lists and a TEX0's texels have to
+ * stay 32-byte aligned on the console. The first sub-file's padding takes the difference instead.
+ */
+function keepRootAlignment(raw: BrresRaw, rootBefore: number): void {
+  const delta = rootSectionSize(raw) - rootBefore;
+  const first = raw.layout[0];
+  if (delta === 0 || !first) return;
+  const pad = raw.padBefore.get(first) ?? new Uint8Array(0);
+  let length = pad.length - delta;
+  while (length < 0) length += 0x20;
+  const next = new Uint8Array(length);
+  next.set(pad.subarray(0, Math.min(length, pad.length)), 0);
+  raw.padBefore.set(first, next);
 }
 
 /**
@@ -609,6 +717,7 @@ function dropSubFile(raw: BrresRaw, subFile: BrresSubFileRaw): void {
 
 export function removeTexture(brres: Uint8Array, name: string): Uint8Array {
   const raw = readBrresRaw(brres);
+  const rootBefore = rootSectionSize(raw);
   const group = raw.groups.find((candidate) => candidate.name === BRRES_TEXTURES_GROUP);
   const subFile = group?.entries.find((entry) => entry.name === name);
   if (!group || !subFile) throw new GxMaterialError(`This archive has no texture called "${name}".`);
@@ -617,9 +726,14 @@ export function removeTexture(brres: Uint8Array, name: string): Uint8Array {
   if (users.length > 0) {
     throw new GxMaterialError(`"${name}" is still used by ${users.join(', ')}; change those materials before removing it.`);
   }
+  const flipbooks = listFlipbookUsers(raw, name);
+  if (flipbooks.length > 0) {
+    throw new GxMaterialError(`"${name}" is still a frame of the flipbook on ${flipbooks.join(', ')}; change those first.`);
+  }
 
   group.entries = group.entries.filter((entry) => entry !== subFile);
   dropSubFile(raw, subFile);
+  keepRootAlignment(raw, rootBefore);
   return writeBrres(raw);
 }
 
@@ -644,5 +758,7 @@ export function renameTexture(brres: Uint8Array, oldName: string, newName: strin
     const editor = new Mdl0Editor(model.data, makeSubFileNameReader(raw, model));
     model.stringRefs = editor.collectStringRefs().map((ref) => (ref.value === oldName ? { ...ref, value: newName } : ref));
   }
+  // Flipbooks name their frames' textures in a table of their own.
+  renameFlipbookTexture(raw, oldName, newName);
   return writeBrres(raw);
 }

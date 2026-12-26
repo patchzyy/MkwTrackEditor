@@ -1,32 +1,20 @@
-/*
- * Inspector chrome: the selection header, the plain-language notes and the two disclosures.
- * The property rows themselves still use the shared `.propertyGrid` rules in src/styles.css.
- */
+/* Details header (what is selected) and the Issues list. Rows live in propertySheet.css. */
 
 .inspectorSheet {
-  display: grid;
-  gap: var(--space-3);
-  min-width: 0;
+  display: contents;
 }
 
 /* --- header --------------------------------------------------------------- */
 
 .inspectorHeader {
-  display: grid;
-  gap: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .inspectorHeaderRow {
   display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.inspectorHeaderIdentity {
-  display: flex;
-  flex: 1 1 auto;
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
@@ -45,37 +33,68 @@
   overflow: hidden;
 }
 
-.inspectorHeaderMedia .thumbnail {
+.selectionMediaIcon {
+  display: inline-flex;
+  color: var(--accent-text);
+}
+
+.selectionMediaImage {
   width: 100%;
   height: 100%;
-  min-height: 0;
-  border: 0;
-  border-radius: 0;
+  object-fit: contain;
 }
 
 .inspectorHeaderCopy {
-  display: grid;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: 1px;
   min-width: 0;
 }
 
 .inspectorHeaderTitle {
   margin: 0;
+  overflow: hidden;
   color: var(--text);
-  font-size: var(--font-size-md, 13px);
+  font-size: var(--font-size-md);
   font-weight: 650;
   line-height: 1.25;
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* An editable name looks like the title until hovered or focused. */
+.inspectorHeaderName {
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  margin-left: calc(var(--space-1) * -1);
+  padding: 0 var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-md);
+  font-weight: 650;
+}
+
+.inspectorHeaderName:hover {
+  border-color: var(--border);
+}
+
+.inspectorHeaderName:focus {
+  border-color: var(--accent-border);
+  background: var(--surface-input);
+  outline: none;
 }
 
 .inspectorHeaderMeta {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: 0;
   min-width: 0;
+  margin: 0;
 }
 
 .inspectorHeaderType {
@@ -89,11 +108,11 @@
 
 .inspectorHeaderBadge {
   padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--text-muted);
-  font-size: 10.5px;
   overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -110,181 +129,153 @@
   background: var(--danger-soft);
 }
 
+.inspectorHeaderSummaryTip {
+  display: block;
+  min-width: 0;
+}
+
+/* One sentence on what it does in the game; two lines at most, the rest in the tooltip. */
+.inspectorHeaderSummary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .inspectorHeaderChips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
 
 .inspectorHeaderChip {
-  padding: 1px 8px;
+  padding: 0 var(--space-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text-muted);
   background: var(--surface-2);
   font-size: var(--font-size-xs);
 }
 
-/* --- copy ----------------------------------------------------------------- */
+/* --- Issues list (bottom drawer) ------------------------------------------- */
 
-.inspectorLead {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
+.issuesList {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
-.inspectorNote {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
+.issuesBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.issuesCount {
   color: var(--text-dim);
   font-size: var(--font-size-xs);
-  line-height: 1.45;
 }
 
-.inspectorNote.is-warning {
-  color: var(--warning-text);
-}
-
-.inspectorCheckList {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-}
-
-.inspectorRouteRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.inspectorRouteRow select {
-  flex: 1;
-  min-width: 0;
-}
-
-.inspectorTips {
-  display: grid;
-  gap: var(--space-2);
-  margin: var(--space-2) var(--space-3);
-  padding-left: 16px;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
-}
-
-.inspectorTips li.is-warning {
-  color: var(--warning-text);
-}
-
-/* --- KMP-mode selection header -------------------------------------------- */
-
-.kmpSelectionHeader {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.kmpSelectionHeader h3 {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-}
-
-/* "⋯" at the end of a KMP tool button row. */
-.kmpRowMenu {
-  display: inline-flex;
-  margin-left: auto;
-}
-
-/* --- Problems summary (shared by the empty Details panel and the Track tab) --- */
-
-.trackProblems {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-}
-
-.trackProblemsFixAll {
-  justify-self: start;
-}
-
-.trackProblemList {
-  display: grid;
-  gap: 1px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.trackProblem {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  min-height: 24px;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm, 4px);
-  font-size: var(--font-size-sm);
-}
-
-.trackProblem:hover {
-  background: var(--surface-2);
-}
-
-.trackProblem > svg {
-  flex: none;
-}
-
-.trackProblem.error > svg {
+.issuesCount[data-tone='error'] {
   color: var(--danger-text);
 }
 
-.trackProblem.warning > svg {
+.issuesCount[data-tone='warning'] {
   color: var(--warning-text);
 }
 
-.trackProblemText {
-  flex: 1;
+.issuesBar > .uiButton {
+  margin-left: auto;
+}
+
+.issuesRows {
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.issueRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 var(--space-2) 0 0;
+}
+
+.issueRow:hover {
+  background: var(--surface-hover);
+}
+
+.issueMain {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.issueButton {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--space-3);
+  border: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+
+button.issueButton {
+  cursor: pointer;
+}
+
+button.issueButton:hover {
+  color: var(--text);
+}
+
+.issueIcon {
+  flex: 0 0 auto;
+}
+
+.issueRow[data-level='error'] .issueIcon {
+  color: var(--danger-text);
+}
+
+.issueRow[data-level='warning'] .issueIcon {
+  color: var(--warning-text);
+}
+
+.issueText {
   min-width: 0;
   overflow: hidden;
-  color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.trackProblemFix {
-  display: inline-flex;
-  flex: none;
+.issuesEmpty {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm, 4px);
-  color: var(--text-muted);
-  background: transparent;
-  cursor: pointer;
-}
-
-.trackProblemFix:hover {
-  color: var(--accent-text);
-  background: var(--surface-3, var(--surface-2));
-}
-
-.trackProblemsMore {
-  justify-self: start;
-  padding: 2px var(--space-2);
-  border: 0;
-  background: transparent;
-  color: var(--accent-text);
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--text-dim);
   font-size: var(--font-size-sm);
-  cursor: pointer;
 }
 
-.trackProblemsMore:hover {
-  text-decoration: underline;
+.issuesEmpty > svg {
+  color: var(--success-text);
 }
-

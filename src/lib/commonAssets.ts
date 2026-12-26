@@ -38,8 +38,9 @@ export async function withExtractedCourseAssetResources(common: CommonResourceAr
 
 export async function resolveCommonResourceArchive(bytes: Uint8Array, smokeMode: boolean): Promise<CommonResourceArchive> {
   const baseCommon = parseCommonResourceArchive(bytes);
-  if (smokeMode) return withBundledCourseObjectResources(baseCommon, getSmokePreviewResourceNames(baseCommon.objFlow));
-  return withExtractedCourseAssetResources(await withBundledCourseObjectResources(baseCommon));
+  // Smoke runs fetch fewer loose files, but still get the extracted pool so every object has its model.
+  const bundled = await withBundledCourseObjectResources(baseCommon, smokeMode ? getSmokePreviewResourceNames(baseCommon.objFlow) : undefined);
+  return withExtractedCourseAssetResources(bundled);
 }
 
 export function getSmokePreviewResourceNames(objFlow: CommonResourceArchive['objFlow']): Set<string> {

@@ -4,8 +4,7 @@
 //
 // It measures the actual canvas pixels (via the viewport's captureFrame() dev hook) with fog off
 // and with fog on, and checks that (a) the image changes, (b) it changes *towards* the fog
-// colour, and (c) nothing goes black in any of the four editor modes -- the failure mode of the
-// screen-space fog pass that was reverted before this was written.
+// colour, and (c) both Editor and Game view render.
 const out = {};
 
 const decode = async (dataUrl) => {
@@ -51,43 +50,21 @@ const diff = (a, b) => {
 
 const grab = async () => decode(await mkw.captureFrame());
 
-// Park the free camera on the track's opening shot so every frame below shows the same view.
-clickText('Camera');
-await sleep(1200);
-qa('.cameraRow')[0]?.click();
-await sleep(900);
-out.framed = clickText('Look from camera', '.inspector button');
-await sleep(1500);
-
-clickText('Visual');
-await sleep(2500);
-
-// Reach the post-effects panel.
-const effectsHeader = qa('.visualGroupHeader').find((n) => n.textContent.includes('Post effects'));
-effectsHeader?.click();
-await sleep(400);
-out.openedEditor = clickText('Edit post effects', '.visualGroupBody button');
-await sleep(900);
-
-const setInput = (node, value) => {
-  if (!node) return false;
-  const proto = node.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
-  Object.getOwnPropertyDescriptor(proto, 'value').set.call(node, String(value));
-  node.dispatchEvent(new Event('input', { bubbles: true }));
-  node.dispatchEvent(new Event('change', { bubbles: true }));
-  return true;
-};
-
-// React re-renders the panel after every edit, so always re-query rather than caching nodes.
-// Scope to fog preset 0's own row: `.postEffectEditor` is also used by the bloom and DOF blocks,
-// and DOF has a <select> of its own, so plain DOM order picks the wrong control.
-const fogRow = () => qa('.inspector label').find((n) => /^Fog Preset 0/.test(n.textContent.trim()))?.querySelector('.postEffectEditor') ?? null;
-const fogSelect = () => fogRow()?.querySelector('select') ?? null;
+const { frameOpeningShot, setValue: setInput } = await import('/scripts/editor-probe-helpers.js');
+out.framed = await frameOpeningShot(mkw);
+out.openedEditor = clickText('World', '.shellDetailsPane [role="tab"]');
+await sleep(500);
+for (const name of ['Advanced', 'Effect files', 'Fog preset 0']) {
+  q(`[data-side-panel="world"] [data-category="${name}"] > button[aria-expanded="false"]`)?.click();
+  await sleep(250);
+}
+const fogSelect = () => q('select[aria-label="Fog preset 0 type"]');
 const fogStart = () => q('input[aria-label="Fog preset 0 start Z"]');
 const fogEnd = () => q('input[aria-label="Fog preset 0 end Z"]');
-const fogColor = () => fogRow()?.querySelector('input[type="color"]') ?? null;
+const fogColor = () => q('[data-category="Fog preset 0"] input[type="color"]');
 out.hasFogControls = !!(fogSelect() && fogColor() && fogStart() && fogEnd());
-out.fogTypeOptionCount = fogSelect()?.options.length ?? 0;
+if (!out.hasFogControls) return { ...out, error: 'Missing fog controls' };
+out.fogTypeOptionCount = fogSelect().options.length;
 
 // --- Fog OFF (type 0 = None) -------------------------------------------------------------
 setInput(fogSelect(), '0');
@@ -109,7 +86,7 @@ await sleep(2200);
 const fogOn = await grab();
 out.fogOn = stats(fogOn);
 out.fogOnVsOff = diff(fogOff, fogOn);
-out.fogColorAfter = q('.postEffectEditor input[type="color"]')?.value ?? null;
+out.fogColorAfter = fogColor()?.value ?? null;
 await shot('fog-01-on-magenta');
 await sleep(200);
 
@@ -142,23 +119,20 @@ for (const type of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
   }
 }
 
-// Back to a visible fog for the mode sweep.
 setInput(fogSelect(), '1');
 await sleep(500);
 setInput(fogEnd(), '12000');
 await sleep(1500);
 
-// --- Nothing goes black in any of the four modes ------------------------------------------
-out.modes = {};
-for (const mode of ['KMP', 'Camera', 'Model', 'Visual']) {
-  clickText(mode);
-  await sleep(1800);
-  const frame = await grab();
-  const s = stats(frame);
-  out.modes[mode] = { nonBlackFraction: Number(s.nonBlackFraction.toFixed(4)), r: Math.round(s.r), g: Math.round(s.g), b: Math.round(s.b) };
-  await shot(`fog-03-mode-${mode.toLowerCase()}`);
-  await sleep(200);
+out.views = {};
+for (let i = 0; i < 2; i++) {
+  const view = q('.viewportGameViewBadge') ? 'game' : 'editor';
+  const s = stats(await grab());
+  out.views[view] = { nonBlackFraction: Number(s.nonBlackFraction.toFixed(4)), r: Math.round(s.r), g: Math.round(s.g), b: Math.round(s.b) };
+  await shot('fog-03-' + view);
+  await sleep(1000);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', bubbles: true }));
+  await sleep(1200);
 }
-out.allModesRender = Object.values(out.modes).every((m) => m.nonBlackFraction > 0.2);
-
+out.bothViewsRender = out.views.editor?.nonBlackFraction > 0.2 && out.views.game?.nonBlackFraction > 0.2;
 return out;

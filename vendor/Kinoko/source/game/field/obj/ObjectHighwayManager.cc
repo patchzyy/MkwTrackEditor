@@ -1,36 +1,15 @@
 #include "ObjectHighwayManager.hh"
 
-#include "game/field/ObjectDirector.hh"
 #include "game/field/obj/ObjectCarTGE.hh"
 
 namespace Kinoko::Field {
 
 /// @addr{0x806D2908}
-ObjectHighwayManager::ObjectHighwayManager()
+ObjectHighwayManager::ObjectHighwayManager(std::span<ObjectCarTGE *const> cars)
     : ObjectCollidable("HighwayManager", EGG::Vector3f::zero, EGG::Vector3f::ez,
-              EGG::Vector3f::unit) {
-    size_t carCount = 0;
-    auto *objDir = ObjectDirector::Instance();
-
-    for (auto *const &obj : objDir->managedObjects()) {
-        const char *objName = obj->getName();
-
-        if ((strcmp(objName, "car_body") == 0) || (strcmp(objName, "kart_truck") == 0)) {
-            ++carCount;
-        }
-    }
-
-    m_cars = owning_span<ObjectCarTGE *>(carCount);
-    size_t idx = 0;
-
-    for (auto *&obj : objDir->managedObjects()) {
-        const char *objName = obj->getName();
-
-        if ((strcmp(objName, "car_body") == 0) || (strcmp(objName, "kart_truck") == 0)) {
-            auto *carObj = reinterpret_cast<ObjectCarTGE *>(obj);
-            m_cars[idx++] = carObj;
-            carObj->setHighwayManager(this);
-        }
+              EGG::Vector3f::unit), m_cars(cars) {
+    for (auto *car : m_cars) {
+        car->setHighwayManager(this);
     }
 }
 

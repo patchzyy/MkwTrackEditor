@@ -90,6 +90,13 @@ public:
     [[nodiscard]] f32 _74() const {
         return m_74;
     }
+
+    // KINOKO-PATCH(mkw-track-editor): the playtest kart model needs to know which BSP wheel a
+    // tire uses (front/rear) to pick its mesh and its rest radius.
+    [[nodiscard]] u16 bspWheelIdx() const {
+        return m_bspWheelIdx;
+    }
+    // KINOKO-PATCH end
     /// @endGetters
 
 private:

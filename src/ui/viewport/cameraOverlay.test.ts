@@ -105,6 +105,14 @@ describe('camera overlay', () => {
     expect(overlay.openingChain).toHaveLength(0);
   });
 
+  it('hides links touching a hidden camera and keeps the original shot order', () => {
+    const document = makeDocument([makeCamera(0, { nextCam: 1 }), makeCamera(1, { nextCam: 2 }), makeCamera(2)]);
+    const overlay = buildCameraOverlay(document, { hiddenIds: new Set(['CAME-1']), labelFor: (entity) => `Shot ${entity.index + 1}` });
+    expect(overlay.cameraGizmos.map((gizmo) => gizmo.label)).toEqual(['Shot 1', 'Shot 3']);
+    expect(overlay.cameraChainLinks).toEqual([]);
+    expect(overlay.openingChain.map((shot) => shot.cameraIndex)).toEqual([0, 1, 2]);
+  });
+
   it('finds a preview definition by entity id or index', () => {
     const defs = toCameraPreviewDefs(makeDocument([makeCamera(0), makeCamera(1)]));
     expect(findCameraPreviewDef(defs, 'CAME-1')?.index).toBe(1);

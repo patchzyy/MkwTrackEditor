@@ -21,6 +21,10 @@ import { parseU8, type U8Entry } from '../u8';
 import { decodeYaz0 } from '../yaz0';
 import {
   NEUTRAL_PLAYTEST_INPUT,
+  PLAYTEST_TIRE_VISUAL_FLOATS,
+  PLAYTEST_VISUAL_FLAGS,
+  PLAYTEST_VISUAL_FLAGS2,
+  createPlaytestKartVisualState,
   PlaytestError,
   isPlaytestBike,
   type CreatePlaytestRuntimeOptions,
@@ -28,6 +32,7 @@ import {
   type PlaytestCourseOptions,
   type PlaytestInput,
   type PlaytestKartState,
+  type PlaytestKartVisualState,
   type PlaytestQuat,
   type PlaytestRaceState,
   type PlaytestRuntime,
@@ -294,6 +299,52 @@ class MockPlaytestRuntime implements PlaytestRuntime {
   /** The mock has no camera of its own; the UI falls back to its own chase camera. */
   public readCameraState(_out?: PlaytestCameraState): PlaytestCameraState | null {
     return null;
+  }
+
+  /**
+   * A plausible model state: steering follows the stick, tires sit on the mock wheel offsets with
+   * the kart's yaw as their frame. Enough for the animated model to roll and steer.
+   */
+  public readKartVisualState(out: PlaytestKartVisualState = createPlaytestKartVisualState()): PlaytestKartVisualState {
+    const bike = !!this.options && isPlaytestBike(this.options.vehicle);
+    const flags = PLAYTEST_VISUAL_FLAGS;
+    out.steering = this.input.stickX;
+    out.hopStickX = 0;
+    out.driftState = 0;
+    out.flags =
+      flags.ground |
+      (this.input.accelerate ? flags.accelerate : 0) |
+      (this.input.brake ? flags.brake : 0) |
+      (bike ? flags.bike | flags.handleRelativeBike : 0);
+    out.scale.x = 1;
+    out.scale.y = 1;
+    out.scale.z = 1;
+    out.startBoostCharge = 0;
+    out.flags2 = (this.input.stickX < 0 ? PLAYTEST_VISUAL_FLAGS2.stickLeft : 0) | (this.input.stickX > 0 ? PLAYTEST_VISUAL_FLAGS2.stickRight : 0);
+    out.speedRatio = 0;
+    out.airtime = 0;
+    out.mtCharge = 0;
+    out.smtCharge = 0;
+    out.floors.fill(0);
+    const offsets = bike ? BIKE_WHEEL_OFFSETS : KART_WHEEL_OFFSETS;
+    out.tireCount = offsets.length;
+    out.tires.fill(0);
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    for (let i = 0; i < offsets.length; i++) {
+      const t = i * PLAYTEST_TIRE_VISUAL_FLOATS;
+      const offset = offsets[i];
+      // Row-major yaw rotation about +Y, translated to the kart position.
+      out.tires.set([cos, 0, sin, this.position.x, 0, 1, 0, this.position.y, -sin, 0, cos, this.position.z], t);
+      out.tires[t + 12] = this.position.x + offset.x * cos + offset.z * sin;
+      out.tires[t + 13] = this.position.y + offset.y;
+      out.tires[t + 14] = this.position.z - offset.x * sin + offset.z * cos;
+      out.tires[t + 15] = 20;
+      out.tires[t + 16] = 20;
+      out.tires[t + 17] = bike ? i : i >> 1;
+      out.tires[t + 18] = i;
+    }
+    return out;
   }
 
   public restart(): void {

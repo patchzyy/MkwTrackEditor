@@ -93,7 +93,7 @@ export function findCameraPreviewDef(defs: readonly CameraPreviewDef[], cameraId
 
 export function buildCameraOverlay(
   kmp: KmpDocument | null | undefined,
-  options: { selectedIds?: ReadonlySet<string> | null; hoveredId?: string | null } = {},
+  options: { selectedIds?: ReadonlySet<string> | null; hoveredId?: string | null; hiddenIds?: ReadonlySet<string> | null; labelFor?: (entity: KmpEntity) => string } = {},
 ): CameraOverlayResult {
   if (!kmp) return { cameraGizmos: [], cameraChainLinks: [], openingChain: [], firstIntroCam: 0 };
 
@@ -120,10 +120,10 @@ export function buildCameraOverlay(
       routeIndex: def.routeIndex,
       selected: options.selectedIds?.has(entity.id) ?? false,
       hovered: options.hoveredId === entity.id,
-      label: `Camera ${entity.index} · ${getCameraTypeInfo(def.type).label}`,
+      label: options.labelFor?.(entity) ?? `Camera ${entity.index} · ${getCameraTypeInfo(def.type).label}`,
       openingOrder: openingOrderByIndex.get(entity.index) ?? 0,
     };
-  });
+  }).filter((gizmo) => !options.hiddenIds?.has(gizmo.id));
 
   const byIndex = new Map<number, SceneOverlayCameraGizmo>();
   for (const gizmo of cameraGizmos) byIndex.set(gizmo.index, gizmo);

@@ -13,56 +13,64 @@ import type {
   Vec3,
 } from '../../lib/kmp';
 import type { PathInfo, ReferenceCounts } from '../../lib/kmpEdit';
-import type { AreaInspectorResources } from '../areas/areaInspectorConfig';
+import { getAreaTypeInfo, type AreaInspectorResources } from '../areas/areaInspectorConfig';
+import { getCameraRole } from '../camera/cameraFieldMeta';
 import type { MenuItem, MenuSection } from '../components/Menu';
 import type { ObjectOption } from '../objects/objectCatalog';
 import type { ObjectInspectorProfile } from '../objects/objectProfiles';
-import { AdvancedDisclosure, Disclosure } from './Disclosure';
 import { useRegisterInspectorActions } from './InspectorActionsContext';
 import { InspectorHeader } from './InspectorHeader';
-import { DetailsCategory } from './PropertySheet';
-import { describeKmpRecord, recordFieldPlan, type KmpRecordKind } from './recordSummary';
+import { objectIdentity } from './objectIdentity';
+import { AdvancedCategory, DetailsCategory } from './PropertySheet';
+import { describeKmpRecord } from './recordSummary';
+import { SelectionMedia } from './selectionMedia';
 import { AdvancedObjectSection } from './sections/AdvancedObjectSection';
 import { AreaSection, type AreaGravityProps } from './sections/AreaSection';
 import { CameraSection } from './sections/CameraSection';
-import { CheckpointSection } from './sections/CheckpointSection';
+import { CheckpointSection, type Checkpoint3DActions } from './sections/CheckpointSection';
 import { ObjectRouteSection } from './sections/ObjectRouteSection';
 import { ObjectSetupSection } from './sections/ObjectSetupSection';
 import { PathGroupSection } from './sections/PathGroupSection';
-import { PlacementSection } from './sections/PlacementSection';
+import { PathSection } from './sections/PathSection';
+import { TransformCategory } from './sections/PlacementSection';
 import { RespawnCannonSection } from './sections/RespawnCannonSection';
 import { RoutePointSection } from './sections/RoutePointSection';
+import { RrConditionsSection, type RrConditionActions } from './sections/RrConditionsSection';
 import { StageSection } from './sections/StageSection';
 import { StartPointSection } from './sections/StartPointSection';
 import './inspector.css';
 
 const NO_ROUTE = 0xffff;
 
-/** Name of the category that holds a record's own controls. Objects say "Settings". */
-const SETTINGS_TITLE: Record<KmpRecordKind, string> = {
-  object: 'Settings',
-  checkpoint: 'Checkpoint',
-  enemyPoint: 'Route point',
-  itemPoint: 'Route point',
-  routePoint: 'Path node',
-  area: 'Area',
-  camera: 'Camera',
-  respawn: 'Respawn',
-  cannon: 'Cannon',
-  startPoint: 'Start point',
-  battleFinish: 'Battle finish',
-  stage: 'Track settings',
-  unknown: 'Settings',
-};
+/** Name, kind and one-sentence summary for a track record's Details header. */
+export function describeSelection(entity: KmpEntity, objectProfile: ObjectInspectorProfile | null): { name: string; typeName: string; summary: string } {
+  const summary = describeKmpRecord(entity);
+  if (summary.kind === 'object' && entity.objectId !== undefined) {
+    const identity = objectIdentity(entity.objectId);
+    return { name: identity.name, typeName: identity.typeName, summary: identity.summary || objectProfile?.summary || summary.description };
+  }
+  if (summary.kind === 'area' && entity.area) {
+    const info = getAreaTypeInfo(entity.area.type);
+    return { name: `${info.label} ${summary.ordinal}`, typeName: 'Area', summary: info.summary };
+  }
+  if (summary.kind === 'camera' && entity.camera) {
+    const role = getCameraRole(entity.camera.type);
+    return { name: `Camera ${entity.index}`, typeName: `Camera · ${role.label}`, summary: role.description };
+  }
+  if (summary.kind === 'routePoint' && entity.routePoint) {
+    return { name: `Route ${entity.routePoint.routeIndex + 1}, point ${entity.routePoint.pointIndex + 1}`, typeName: summary.typeName, summary: summary.description };
+  }
+  if (summary.kind === 'stage') return { name: 'Track settings', typeName: 'Track', summary: summary.description };
+  return { name: `${summary.typeName} ${summary.ordinal}`, typeName: summary.typeName, summary: summary.description };
+}
 
 /**
- * Property sheet for the selected KMP record.
+ * Details for one selected track record (object, checkpoint, route point, area, camera ...).
  *
- * Simple by default: what the record is, where it sits, the handful of choices that have a
- * plain-language meaning, and nothing else. Every raw number, id and reserved byte is one
- * click away in the single **Advanced** disclosure at the bottom, and every rare or
- * destructive command is one click away in the header's **⋯** menu — which the surrounding
- * mode panel hosts when there is one, so a selection has exactly one row of controls.
+ * Transform first, then the few things people change for that kind, by meaning, then anything
+ * the selection's tools add (path editing), and one collapsed Advanced category at the bottom
+ * with every raw id, flag and spare byte. Rare commands sit in the header's "⋯" menu, which the
+ * surrounding panel hosts when there is one.
  */
 export function Inspector({
   entity,
@@ -79,6 +87,7 @@ export function Inspector({
   onMoveLater,
   onChangeCheckpointEndpoint,
   onChangeCheckpointField,
+  checkpoint3D,
   onChangePointDeviation,
   onChangePathGroupLinks,
   onSplitPathGroup,
@@ -110,6 +119,8 @@ export function Inspector({
   onChangeRouteIndex,
   onChangeObjectSetting,
   onChangePresenceFlags,
+  onChangeObjectCondition,
+  onChangeRouteCondition,
   gravityRecords,
   onApplyAreaPatches,
   onExtendGravityChain,
@@ -129,6 +140,8 @@ export function Inspector({
   onMoveLater?: () => void;
   onChangeCheckpointEndpoint: (side: 'left' | 'right', position: Vec3) => void;
   onChangeCheckpointField: (field: KmpCheckpointField, value: number) => void;
+  /** Retro Rewind 3D checkpoint controls; omitted where they don't apply. */
+  checkpoint3D?: Checkpoint3DActions;
   onChangePointDeviation: (value: number) => void;
   onChangePathGroupLinks: (side: 'prev' | 'next', links: number[]) => void;
   onSplitPathGroup?: () => void;
@@ -159,121 +172,124 @@ export function Inspector({
   onChangeObjectId: (objectId: number) => void;
   onChangeRouteIndex: (routeIndex: number) => void;
   onChangeObjectSetting: (settingIndex: number, value: number) => void;
-  onChangePresenceFlags: (value: number) => void;
-} & AreaGravityProps) {
+  onChangePresenceFlags: (value: number, mask?: number) => void;
+} & AreaGravityProps & RrConditionActions) {
   const summary = describeKmpRecord(entity);
   const areaGravityProps: AreaGravityProps = { gravityRecords, onApplyAreaPatches, onExtendGravityChain, onSelectArea };
   const isObject = summary.kind === 'object';
   const hasRoute = entity.routeIndex !== undefined && entity.routeIndex !== NO_ROUTE;
-  const showRouteRow = entity.routeIndex !== undefined && (isObject || hasRoute);
 
   const actionSections: MenuSection[] = [];
   const recordItems: MenuItem[] = [];
-  if (onMoveEarlier) recordItems.push({ id: 'move-earlier', label: 'Move earlier in the list', icon: <ArrowUp size={14} />, onSelect: onMoveEarlier });
-  if (onMoveLater) recordItems.push({ id: 'move-later', label: 'Move later in the list', icon: <ArrowDown size={14} />, onSelect: onMoveLater });
-  if (entity.routePoint) recordItems.push({ id: 'add-node', label: 'Add a node to this path', icon: <Route size={14} />, onSelect: onAddPotiNode });
+  if (onMoveEarlier) recordItems.push({ id: 'move-earlier', label: 'Move up in the list', icon: <ArrowUp size={14} />, onSelect: onMoveEarlier });
+  if (onMoveLater) recordItems.push({ id: 'move-later', label: 'Move down in the list', icon: <ArrowDown size={14} />, onSelect: onMoveLater });
+  if (entity.routePoint) recordItems.push({ id: 'add-node', label: 'Add a point to this route', icon: <Route size={14} />, onSelect: onAddPotiNode });
   if (onSplitPathGroup) recordItems.push({ id: 'split-group', label: 'Start a new group here', onSelect: onSplitPathGroup });
   if (onMergePathGroup) recordItems.push({ id: 'merge-group', label: 'Join this group with the next', onSelect: onMergePathGroup });
-  if (recordItems.length > 0) actionSections.push({ id: 'record', title: 'This record', items: recordItems });
+  if (recordItems.length > 0) actionSections.push({ id: 'record', items: recordItems });
 
   if (isObject) {
     const objectItems: MenuItem[] = [];
-    if (onSelectObjectRoute && hasRoute) objectItems.push({ id: 'select-route', label: 'Select its movement path', icon: <Route size={14} />, onSelect: onSelectObjectRoute });
-    if (onCreateObjectRoute && !hasRoute) objectItems.push({ id: 'create-route', label: 'Create a movement path', icon: <Route size={14} />, onSelect: onCreateObjectRoute });
-    if (onClearObjectRoute && hasRoute) objectItems.push({ id: 'clear-route', label: 'Stop following its path', onSelect: onClearObjectRoute });
+    if (onSelectObjectRoute && hasRoute) objectItems.push({ id: 'select-route', label: 'Select its route', icon: <Route size={14} />, onSelect: onSelectObjectRoute });
+    if (onCreateObjectRoute && !hasRoute) objectItems.push({ id: 'create-route', label: 'Make a route for it', icon: <Route size={14} />, onSelect: onCreateObjectRoute });
+    if (onClearObjectRoute && hasRoute) objectItems.push({ id: 'clear-route', label: 'Stop following its route', onSelect: onClearObjectRoute });
     if (onResetObjectBehavior) objectItems.push({ id: 'reset', label: 'Reset settings to defaults', icon: <RotateCcw size={14} />, onSelect: onResetObjectBehavior });
     if (objectProfile?.title === 'Falling Rock' && onApplySafeFallingRockDefaults) {
       objectItems.push({ id: 'safe-rock', label: 'Apply safe defaults', icon: <Wand2 size={14} />, onSelect: onApplySafeFallingRockDefaults });
     }
     if (objectProfile?.title === 'Cannon Object' && onCreateCannonPointFromObject) {
-      objectItems.push({ id: 'cannon-point', label: 'Create a cannon point here', icon: <Wand2 size={14} />, onSelect: onCreateCannonPointFromObject });
+      objectItems.push({ id: 'cannon-point', label: 'Make a cannon target for it', icon: <Wand2 size={14} />, onSelect: onCreateCannonPointFromObject });
     }
     if (objectProfile?.title === 'Roulette Platform' && onApplyRoulettePlatformDefaults) {
       objectItems.push({ id: 'roulette', label: 'Apply required defaults', icon: <Wand2 size={14} />, onSelect: onApplyRoulettePlatformDefaults });
     }
-    if (objectItems.length > 0) actionSections.push({ id: 'object', title: 'This object', items: objectItems });
+    if (objectItems.length > 0) actionSections.push({ id: 'object', items: objectItems });
   }
 
   if (onDelete) actionSections.push({ id: 'danger', items: [{ id: 'delete', label: 'Delete', icon: <Trash2 size={14} />, danger: true, onSelect: onDelete }] });
 
   const hosted = useRegisterInspectorActions('record-properties', actionSections);
-  const title = objectProfile?.title ?? summary.typeName;
-  const plan = recordFieldPlan(summary.kind);
-  // Only offer the disclosure when it would actually hold something.
-  const hasAdvanced = plan.advanced.length > 0 ? (summary.kind !== 'camera' || cameraHeader !== null) : pathInfo !== null;
+  const identity = describeSelection(entity, objectProfile);
+  const isCheckpoint = summary.kind === 'checkpoint';
+  const isCamera = summary.kind === 'camera';
+  const cameraUsesRotation = isCamera && entity.camera ? [4, 5, 6].includes(entity.camera.type) : true;
 
-  const advanced = (
-    <>
-      {isObject && (
-        <AdvancedObjectSection
-          entity={entity}
-          objectOptions={objectOptions}
-          onChangeObjectId={onChangeObjectId}
-          onChangeObjectSetting={onChangeObjectSetting}
-          onChangePresenceFlags={onChangePresenceFlags}
+  return (
+    <div className="inspectorSheet">
+      {!hosted && (
+        <InspectorHeader
+          media={<SelectionMedia entity={entity} />}
+          title={identity.name}
+          typeName={identity.typeName}
+          description={identity.summary}
+          sections={actionSections}
         />
       )}
-      {entity.checkpoint && (
+
+      {!isCheckpoint && (
+        <TransformCategory
+          entity={entity}
+          showRotation={cameraUsesRotation}
+          onChangePosition={onChangePosition}
+          onChangeRotation={onChangeRotation}
+          onChangeScale={onChangeScale}
+        />
+      )}
+
+      {isObject && (
         <>
-          <PlacementSection entity={entity} summary={summary} onChangePosition={onChangePosition} onChangeRotation={onChangeRotation} onChangeScale={onChangeScale} />
-          <CheckpointSection scope="advanced" entity={entity} referenceCounts={referenceCounts} onChangeCheckpointEndpoint={onChangeCheckpointEndpoint} onChangeCheckpointField={onChangeCheckpointField} />
+          <DetailsCategory name="Object">
+            <ObjectSetupSection
+              entity={entity}
+              objectProfile={objectProfile}
+              objectVariantOptions={objectVariantOptions}
+              onChangeObjectId={onChangeObjectId}
+              onChangePresenceFlags={onChangePresenceFlags}
+              onChangeObjectSetting={onChangeObjectSetting}
+            />
+            <ObjectRouteSection
+              entity={entity}
+              objectProfile={objectProfile}
+              referenceCounts={referenceCounts}
+              onChangeRouteIndex={onChangeRouteIndex}
+              onCreateObjectRoute={onCreateObjectRoute}
+              onSelectObjectRoute={onSelectObjectRoute}
+            />
+          </DetailsCategory>
+          <DetailsCategory name="Appears in" help="The game modes this object is loaded in.">
+            <ObjectSetupSection
+              part="presence"
+              entity={entity}
+              objectProfile={objectProfile}
+              objectVariantOptions={objectVariantOptions}
+              onChangeObjectId={onChangeObjectId}
+              onChangePresenceFlags={onChangePresenceFlags}
+              onChangeObjectSetting={onChangeObjectSetting}
+            />
+          </DetailsCategory>
         </>
       )}
+
+      <CheckpointSection
+        scope="essentials"
+        entity={entity}
+        referenceCounts={referenceCounts}
+        onChangeCheckpointEndpoint={onChangeCheckpointEndpoint}
+        onChangeCheckpointField={onChangeCheckpointField}
+        checkpoint3D={checkpoint3D}
+      />
       <RoutePointSection
-        scope="advanced"
+        scope="essentials"
         entity={entity}
         onChangePointDeviation={onChangePointDeviation}
         onChangePointSetting={onChangePointSetting}
         onChangePotiRouteSetting={onChangePotiRouteSetting}
         onChangePotiPointSetting={onChangePotiPointSetting}
       />
-      <AreaSection scope="advanced" entity={entity} referenceCounts={referenceCounts} areaInspectorResources={areaInspectorResources} onChangeAreaField={onChangeAreaField} {...areaGravityProps} />
-      <CameraSection
-        scope="advanced"
-        entity={entity}
-        cameraHeader={cameraHeader}
-        referenceCounts={referenceCounts}
-        onChangeCameraField={onChangeCameraField}
-        onChangeCameraHeaderField={onChangeCameraHeaderField}
-        onChangeCameraViewPosition={onChangeCameraViewPosition}
-      />
-      <RespawnCannonSection
-        scope="advanced"
-        entity={entity}
-        onChangeRespawnField={onChangeRespawnField}
-        onChangeCannonField={onChangeCannonField}
-        onChangeBattleFinishField={onChangeBattleFinishField}
-      />
-      <StageSection scope="advanced" entity={entity} onChangeStageField={onChangeStageField} onChangeStageFlareColor={onChangeStageFlareColor} />
-      <PathGroupSection pathInfo={pathInfo} onChangePathGroupLinks={onChangePathGroupLinks} />
-    </>
-  );
-
-  const isCamera = summary.kind === 'camera';
-  const settingsTitle = isObject ? 'Settings' : SETTINGS_TITLE[summary.kind];
-
-  return (
-    <div className="inspectorSheet">
-      {!hosted && (
-        <InspectorHeader
-          title={title}
-          typeName={`${summary.typeName} ${summary.ordinal}`}
-          description={objectProfile?.summary ?? summary.description}
-          sections={actionSections}
-        />
-      )}
-
-      <DetailsCategory name="Transform">
-        <PlacementSection
-          entity={entity}
-          summary={summary}
-          showPosition={!entity.checkpoint}
-          onChangePosition={onChangePosition}
-          onChangeRotation={onChangeRotation}
-          onChangeScale={onChangeScale}
-        />
-      </DetailsCategory>
-      {isCamera ? (
+      <PathSection />
+      <RrConditionsSection entity={entity} onChangeObjectCondition={onChangeObjectCondition} onChangeRouteCondition={onChangeRouteCondition} />
+      <AreaSection scope="essentials" entity={entity} referenceCounts={referenceCounts} areaInspectorResources={areaInspectorResources} onChangeAreaField={onChangeAreaField} {...areaGravityProps} />
+      {isCamera && (
         <CameraSection
           scope="essentials"
           entity={entity}
@@ -283,75 +299,61 @@ export function Inspector({
           onChangeCameraHeaderField={onChangeCameraHeaderField}
           onChangeCameraViewPosition={onChangeCameraViewPosition}
         />
-      ) : (
-        <DetailsCategory name={settingsTitle} help={objectProfile?.summary}>
-          <CheckpointSection scope="essentials" entity={entity} referenceCounts={referenceCounts} onChangeCheckpointEndpoint={onChangeCheckpointEndpoint} onChangeCheckpointField={onChangeCheckpointField} />
-          {showRouteRow && (
-            <ObjectRouteSection
-              entity={entity}
-              objectProfile={objectProfile}
-              referenceCounts={referenceCounts}
-              onChangeRouteIndex={onChangeRouteIndex}
-              onCreateObjectRoute={onCreateObjectRoute}
-              onSelectObjectRoute={onSelectObjectRoute}
-            />
-          )}
-          <ObjectSetupSection
+      )}
+      <RespawnCannonSection
+        scope="essentials"
+        entity={entity}
+        onChangeRespawnField={onChangeRespawnField}
+        onChangeCannonField={onChangeCannonField}
+        onChangeBattleFinishField={onChangeBattleFinishField}
+      />
+      <StartPointSection entity={entity} onChangePlayerIndex={onChangeStartPlayerIndex} />
+      <StageSection scope="essentials" entity={entity} onChangeStageField={onChangeStageField} onChangeStageFlareColor={onChangeStageFlareColor} />
+
+      <AdvancedCategory>
+        {isObject && (
+          <AdvancedObjectSection
             entity={entity}
             objectProfile={objectProfile}
-            objectVariantOptions={objectVariantOptions}
+            objectOptions={objectOptions}
             onChangeObjectId={onChangeObjectId}
-            onChangePresenceFlags={onChangePresenceFlags}
             onChangeObjectSetting={onChangeObjectSetting}
+            onChangePresenceFlags={onChangePresenceFlags}
           />
-          <RoutePointSection
-            scope="essentials"
-            entity={entity}
-            onChangePointDeviation={onChangePointDeviation}
-            onChangePointSetting={onChangePointSetting}
-            onChangePotiRouteSetting={onChangePotiRouteSetting}
-            onChangePotiPointSetting={onChangePotiPointSetting}
-          />
-          <AreaSection scope="essentials" entity={entity} referenceCounts={referenceCounts} areaInspectorResources={areaInspectorResources} onChangeAreaField={onChangeAreaField} {...areaGravityProps} />
-          <RespawnCannonSection
-            scope="essentials"
-            entity={entity}
-            onChangeRespawnField={onChangeRespawnField}
-            onChangeCannonField={onChangeCannonField}
-            onChangeBattleFinishField={onChangeBattleFinishField}
-          />
-          <StartPointSection entity={entity} onChangePlayerIndex={onChangeStartPlayerIndex} />
-          <StageSection scope="essentials" entity={entity} onChangeStageField={onChangeStageField} onChangeStageFlareColor={onChangeStageFlareColor} />
-        </DetailsCategory>
-      )}
-      <DetailsCategory name="Appears in">
-        <ObjectSetupSection
-          part="presence"
+        )}
+        {isCheckpoint && (
+          <CheckpointSection scope="advanced" entity={entity} referenceCounts={referenceCounts} onChangeCheckpointEndpoint={onChangeCheckpointEndpoint} onChangeCheckpointField={onChangeCheckpointField} />
+        )}
+        <RoutePointSection
+          scope="advanced"
           entity={entity}
-          objectProfile={objectProfile}
-          objectVariantOptions={objectVariantOptions}
-          onChangeObjectId={onChangeObjectId}
-          onChangePresenceFlags={onChangePresenceFlags}
-          onChangeObjectSetting={onChangeObjectSetting}
+          onChangePointDeviation={onChangePointDeviation}
+          onChangePointSetting={onChangePointSetting}
+          onChangePotiRouteSetting={onChangePotiRouteSetting}
+          onChangePotiPointSetting={onChangePotiPointSetting}
         />
-      </DetailsCategory>
-
-      {objectProfile && (objectProfile.tips.length > 0 || (objectProfile.cautions?.length ?? 0) > 0) && (
-        <Disclosure id="tips" title="How to use this" hint={`${objectProfile.tips.length + (objectProfile.cautions?.length ?? 0)} tips`}>
-          <ul className="inspectorTips">
-            {objectProfile.cautions?.map((caution) => (
-              <li className="is-warning" key={caution}>
-                {caution}
-              </li>
-            ))}
-            {objectProfile.tips.map((tip) => (
-              <li key={tip}>{tip}</li>
-            ))}
-          </ul>
-        </Disclosure>
-      )}
-
-      {hasAdvanced && <AdvancedDisclosure hint={isObject ? 'raw values and ids' : 'low-level fields'}>{advanced}</AdvancedDisclosure>}
+        <AreaSection scope="advanced" entity={entity} referenceCounts={referenceCounts} areaInspectorResources={areaInspectorResources} onChangeAreaField={onChangeAreaField} {...areaGravityProps} />
+        {isCamera && (
+          <CameraSection
+            scope="advanced"
+            entity={entity}
+            cameraHeader={cameraHeader}
+            referenceCounts={referenceCounts}
+            onChangeCameraField={onChangeCameraField}
+            onChangeCameraHeaderField={onChangeCameraHeaderField}
+            onChangeCameraViewPosition={onChangeCameraViewPosition}
+          />
+        )}
+        <RespawnCannonSection
+          scope="advanced"
+          entity={entity}
+          onChangeRespawnField={onChangeRespawnField}
+          onChangeCannonField={onChangeCannonField}
+          onChangeBattleFinishField={onChangeBattleFinishField}
+        />
+        <StageSection scope="advanced" entity={entity} onChangeStageField={onChangeStageField} onChangeStageFlareColor={onChangeStageFlareColor} />
+        <PathGroupSection pathInfo={pathInfo} onChangePathGroupLinks={onChangePathGroupLinks} />
+      </AdvancedCategory>
     </div>
   );
 }

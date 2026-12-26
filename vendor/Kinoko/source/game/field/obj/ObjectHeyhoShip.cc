@@ -5,9 +5,7 @@ namespace Kinoko::Field {
 /// @addr{0x806D18FC}
 ObjectHeyhoShip::ObjectHeyhoShip(const System::MapdataGeoObj &params)
     : ObjectProjectileLauncher(params),
-      m_yAmplitude(static_cast<f32>(static_cast<s16>(params.setting(1)))), m_frame(0) {
-    registerManagedObject();
-}
+      m_yAmplitude(static_cast<f32>(static_cast<s16>(params.setting(1)))), m_frame(0) {}
 
 /// @addr{0x806D2320}
 ObjectHeyhoShip::~ObjectHeyhoShip() = default;
@@ -54,7 +52,7 @@ void ObjectHeyhoShip::calcPos() {
 
     setPos(m_railInterpolator->curPos());
 
-    f32 fidx = DEG2FIDX * (360.0f * static_cast<f32>(++m_frame) / PERIOD);
+    f32 fidx = DEG2FIDX * (360.0f * static_cast<f32>(m_frame++) / PERIOD);
     f32 posY = m_yAmplitude * EGG::Mathf::SinFIdx(fidx) + pos().y;
     setPos(EGG::Vector3f(pos().x, posY, pos().z));
 }

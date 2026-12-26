@@ -1,15 +1,16 @@
 import type { KmpBattleFinishField, KmpCannonField, KmpEntity, KmpRespawnField } from '../../../lib/kmp';
-import { ShortNumberInputs } from '../fields/ShortNumberInputs';
+import { ChoiceRow, NumberRow } from '../fields/rows';
 import { cannonEffectOptions } from '../optionTables';
+import { DetailsCategory } from '../PropertySheet';
+import { useMixed } from '../selectionContext';
 import type { InspectorScope } from './scope';
-import { PropertyRow } from '../PropertySheet';
+
+const clamp16 = (value: number) => Math.max(0, Math.min(0xffff, Math.trunc(value)));
 
 /**
- * Respawn points, cannon points and battle finish points.
- *
- * A respawn point is entirely defined by where it is and which way it faces, so its two raw
- * words are Advanced. A cannon point's destination id and flight shape are the whole point of
- * the record, so they stay up front.
+ * Respawn points, cannon targets and battle finish points. A respawn point is defined by where
+ * it is and which way it faces, so its two raw words are Advanced; a cannon target's number and
+ * flight are the whole point of it and stay up front.
  */
 export function RespawnCannonSection({
   entity,
@@ -24,53 +25,45 @@ export function RespawnCannonSection({
   onChangeCannonField: (field: KmpCannonField, value: number) => void;
   onChangeBattleFinishField: (field: KmpBattleFinishField, value: number) => void;
 }) {
+  const mixed = useMixed(entity);
   if (scope === 'advanced') {
-    if (!entity.respawn && !entity.battleFinish) return null;
     return (
-      <div className="propertyGrid">
+      <>
         {entity.respawn && (
-          <label>
-            Respawn id and sound
-            <ShortNumberInputs values={entity.respawn} onChange={onChangeRespawnField} />
-          </label>
+          <>
+            <NumberRow label="Respawn id" value={entity.respawn.id} min={0} max={0xffff} integer onChange={(value) => onChangeRespawnField('id', clamp16(value))} />
+            <NumberRow label="Sound data" value={entity.respawn.soundData} min={0} max={0xffff} integer onChange={(value) => onChangeRespawnField('soundData', clamp16(value))} />
+          </>
         )}
         {entity.battleFinish && (
-          <label>
-            Battle finish id
-            <ShortNumberInputs values={entity.battleFinish} onChange={onChangeBattleFinishField} />
-          </label>
+          <NumberRow label="Finish id" value={entity.battleFinish.id} min={0} max={0xffff} integer onChange={(value) => onChangeBattleFinishField('id', clamp16(value))} />
         )}
-      </div>
+      </>
     );
   }
 
   if (!entity.cannon) return null;
   return (
-    <div className="propertyGrid">
-      <PropertyRow label="Cannon number" help="The cannon object with this number fires drivers to this point.">
-                <input
-          aria-label="Cannon number"
-          type="number"
-          min="0"
-          max="65535"
-          value={entity.cannon.id}
-          onChange={(event) => {
-            const next = Number(event.currentTarget.value);
-            if (Number.isFinite(next)) onChangeCannonField('id', Math.max(0, Math.min(0xffff, Math.trunc(next))));
-          }}
-        />
-      </PropertyRow>
-      <label>
-        Flight shape
-        <select aria-label="Flight shape" value={String(entity.cannon.effect)} onChange={(event) => onChangeCannonField('effect', Number(event.currentTarget.value))}>
-          {entity.cannon.effect > 2 && <option value={entity.cannon.effect}>Custom #{entity.cannon.effect}</option>}
-          {cannonEffectOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </label>
-    </div>
+    <DetailsCategory name="Cannon target">
+      <NumberRow
+        label="Cannon number"
+        help="Cannons whose number matches fire drivers to this point."
+        value={entity.cannon.id}
+        min={0}
+        max={0xffff}
+        integer
+        mixed={mixed((candidate) => candidate.cannon?.id)}
+        onChange={(value) => onChangeCannonField('id', clamp16(value))}
+      />
+      <ChoiceRow
+        label="Flight"
+        help="How the driver flies to this point."
+        value={entity.cannon.effect}
+        options={cannonEffectOptions}
+        defaultValue={0}
+        mixed={mixed((candidate) => candidate.cannon?.effect)}
+        onChange={(value) => onChangeCannonField('effect', value)}
+      />
+    </DetailsCategory>
   );
 }

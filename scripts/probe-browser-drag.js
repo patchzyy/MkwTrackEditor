@@ -6,12 +6,7 @@
 
 const out = {};
 
-const folderRows = () => qa('.browserFolders .uiTreeRow');
-const openFolder = (name) => {
-  const row = folderRows().find((n) => n.textContent.includes(name));
-  if (row) row.click();
-  return !!row;
-};
+const { openFolder } = await import('/scripts/editor-probe-helpers.js');
 
 /** Runs a full HTML5 drag from a tile to the middle of the viewport canvas. */
 function dragTileToViewport(tile) {
@@ -29,49 +24,47 @@ function dragTileToViewport(tile) {
   return { types: [...dataTransfer.types], x, y };
 }
 
-const countObjects = () => window.__mkwViewport.listMeshes().length;
-const trackRecords = () => {
-  const text = q('.uiStatusStat')?.textContent ?? '';
-  return Number(text.replace(/\D+/g, '')) || null;
-};
-
-out.before = { records: trackRecords(), meshes: countObjects() };
+const count = (section) => window.__mkwTrackDocument.kmp.entities.filter((entity) => entity.section === section).length;
+const records = () => ({ objects: count('GOBJ'), respawns: count('JGPT') });
+out.before = records();
 
 // ---------------------------------------------------------------- an object
 
-openFolder('Favourites');
+if (!await openFolder('Objects')) return { ...out, error: 'Objects folder missing' };
 await sleep(1500);
-const objectTile = qa('.assetStrip .assetTile[draggable="true"]')[0];
-out.objectTile = objectTile?.querySelector('strong')?.textContent ?? null;
+const objectTile = q('.cbTile[data-type="object"][draggable="true"]');
+out.objectTile = objectTile?.querySelector('.cbTileName')?.textContent ?? null;
 out.objectDrag = objectTile ? dragTileToViewport(objectTile) : null;
 await sleep(900);
-out.afterObject = { records: trackRecords(), meshes: countObjects() };
-out.objectPlaced = out.afterObject.records !== null && out.before.records !== null && out.afterObject.records > out.before.records;
+out.afterObject = records();
+out.objectPlaced = out.afterObject.objects === out.before.objects + 1;
 out.statusAfterObject = q('.uiStatusMessage')?.textContent ?? null;
 await shot('drag-01-object-placed');
 
 // ---------------------------------------------------------------- a track-data point
 
-openFolder('Points and routes');
+if (!await openFolder('Track markers')) return { ...out, error: 'Track markers folder missing' };
 await sleep(600);
-const pointTile = qa('.assetStrip .assetTile[draggable="true"]').find((tile) => tile.textContent.includes('Respawn'));
-out.pointTile = pointTile?.querySelector('strong')?.textContent ?? null;
+const pointTile = qa('.cbTile[data-type="marker"][draggable="true"]').find((tile) => tile.textContent.includes('Respawn'));
+out.pointTile = pointTile?.querySelector('.cbTileName')?.textContent ?? null;
 out.pointDrag = pointTile ? dragTileToViewport(pointTile) : null;
 await sleep(900);
-out.afterPoint = { records: trackRecords() };
-out.pointPlaced = out.afterPoint.records !== null && out.afterObject.records !== null && out.afterPoint.records > out.afterObject.records;
+out.afterPoint = records();
+out.pointPlaced = out.afterPoint.respawns === out.afterObject.respawns + 1;
 out.statusAfterPoint = q('.uiStatusMessage')?.textContent ?? null;
 await shot('drag-02-point-placed');
 
 // ---------------------------------------------------------------- undo puts it back
 
-const undo = qa('.topBarLeft button').find((n) => (n.getAttribute('aria-label') ?? '') === 'Undo');
-out.undoEnabled = undo ? !undo.disabled : null;
-if (undo) undo.click();
+if (!out.objectPlaced || !out.pointPlaced) return { ...out, error: 'Placement failed' };
+const undo = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true }));
+undo();
 await sleep(500);
-if (undo) undo.click();
+out.afterFirstUndo = records();
+undo();
 await sleep(500);
-out.afterUndo = { records: trackRecords() };
-out.undoRestored = out.afterUndo.records === out.before.records;
-
+out.afterUndo = records();
+out.undoRestored = out.objectPlaced && out.pointPlaced &&
+  out.afterFirstUndo.objects === out.afterObject.objects && out.afterFirstUndo.respawns === out.before.respawns &&
+  out.afterUndo.objects === out.before.objects && out.afterUndo.respawns === out.before.respawns;
 return out;

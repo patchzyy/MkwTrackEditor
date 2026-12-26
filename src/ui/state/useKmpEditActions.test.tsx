@@ -14,7 +14,9 @@ import {
   patchKmpGobjSetting,
 } from '../../lib/kmp';
 import { createEmptyKmpFile, readKmpFile, writeKmpFile } from '../../lib/kmpFile';
-import type { TrackDocument } from '../../lib/track';
+import { patchObjectCondition, patchRouteCondition } from '../../lib/rrConditions';
+import { exportTrack, hasRrConditionFile, replaceCourseKmp, setRrConditionFile, type TrackDocument } from '../../lib/track';
+import { parseU8 } from '../../lib/u8';
 import { useEditorHistory, type EditorHistory } from './useEditorHistory';
 import { useKmpEditActions, type KmpEditActions, type KmpEditActionsContext } from './useKmpEditActions';
 import { useSelection, type EditorSelection } from './useSelection';
@@ -65,7 +67,120 @@ beforeEach(() => {
   actions = useKmpEditActions(context);
 });
 
+describe('Retro Rewind track edits', () => {
+  it('exports the condition marker with the edit and undoes both together', () => {
+    const before = trackRef.current!;
+    actions.patchSelectedEntity((doc, entity) => patchObjectCondition(doc, entity, 'mode', 1), 'GOBJ-0', 'enable.cobj');
+    const edited = trackRef.current!;
+    expect(edited.kmp!.entities.find((e) => e.id === 'GOBJ-0')!.presenceFlags! & 0x38).toBe(8);
+    expect(parseU8(exportTrack(edited)).map((file) => file.path)).toContain('./enable.cobj');
+    expect(hasRrConditionFile(edited, 'enable.rgrp')).toBe(false);
+    history.undoEdit();
+    expect(trackRef.current!.kmp!.original).toEqual(before.kmp!.original);
+    expect(hasRrConditionFile(trackRef.current!, 'enable.cobj')).toBe(false);
+    history.redoEdit();
+    expect(hasRrConditionFile(trackRef.current!, 'enable.cobj')).toBe(true);
+  });
+
+  it('keeps existing file contents and ignores unrelated nested files', () => {
+    const track = trackRef.current!;
+    const nested = { type: 'file' as const, path: './files/enable.rgrp', data: new Uint8Array([9]) };
+    const existing = { type: 'file' as const, path: './enable.rgrp', data: new Uint8Array([42]) };
+    const loaded = { ...track, archiveEntries: [...track.archiveEntries, nested, existing] };
+    expect(setRrConditionFile(loaded, 'enable.rgrp', true)).toBe(loaded);
+    const disabled = setRrConditionFile(loaded, 'enable.rgrp', false);
+    expect(disabled.archiveEntries).toEqual([...track.archiveEntries, nested]);
+    expect(hasRrConditionFile(disabled, 'enable.rgrp')).toBe(false);
+    expect(disabled.kmp).toBe(loaded.kmp);
+  });
+
+  it('applies checkpoint music to the selected gates in one undo step', () => {
+    const loaded = trackRef.current!;
+    history.applyEditorChange(replaceCourseKmp(loaded, appendKmpCheckpoint(loaded.kmp!, { x: 900, y: 0, z: 500 })));
+    selection.applySelection(['CKPT-0', 'CKPT-1'], 'CKPT-1');
+    const before = trackRef.current!.kmp!.original;
+    actions.patchCheckpointMusic('jingle', 1);
+    expect(trackRef.current!.kmpFile!.checkpoints.map((c) => c.musicAction)).toEqual([4, 4]);
+    history.undoEdit();
+    expect(trackRef.current!.kmp!.original).toEqual(before);
+  });
+});
+
+describe('routed objects', () => {
+  it.each([
+    { objectId: 0x191, defaults: [600, 40, 120, 0, 0, 0, 0, 0] },
+    { objectId: 0xd1, defaults: [0, 30, 70, 0, 0, 0, 0, 0] },
+    { objectId: 0x65, defaults: [0, 0, 0, 0, 0, 0, 0, 0] },
+  ])('uses the same settings for placement and reset of $objectId and preserves custom values until reset', ({ objectId, defaults }) => {
+    const position = { x: 25, y: 30, z: 70 };
+    actions.addObject(objectId, position);
+    const file = readKmpFile(trackRef.current!.kmp!.original);
+    const object = file.objects[3];
+    expect(object.settings).toEqual(defaults);
+    const custom = [17, 0, 0, 2, 0, 0, 0, 65535];
+    object.settings = custom;
+    object.routeIndex = 0;
+    object.presenceFlags = 1;
+    const loaded = replaceCourseKmp(trackRef.current!, writeKmpFile(file));
+    trackRef.current = loaded;
+    const entity = loaded.kmp!.entities.find((candidate) => candidate.id === 'GOBJ-3')!;
+    expect(entity.objectSettings).toEqual(custom);
+    useKmpEditActions({ ...context, track: loaded }).resetObjectBehavior(entity);
+    expect(trackRef.current!.kmpFile!.objects[3]).toMatchObject({ position, settings: defaults, routeIndex: 0xffff, presenceFlags: 0x3f });
+    history.undoEdit();
+    expect(trackRef.current!.kmpFile!.objects[3].settings).toEqual(custom);
+  });
+
+  it('numbers paths from one in status messages while selecting the underlying route id', () => {
+    actions.createObjectRoute(context.selected!);
+    expect(setStatus).toHaveBeenLastCalledWith('Created movement path 2 for GOBJ-0.');
+    const track = trackRef.current!;
+    const routed = track.kmp!.entities.find((candidate) => candidate.id === 'GOBJ-0')!;
+    const next = useKmpEditActions({ ...context, track });
+    next.selectObjectRoute(routed);
+    expect(selection.selectedIdRef.current).toBe('POTI-1-0');
+    expect(setStatus).toHaveBeenLastCalledWith('Selected movement path 2 for GOBJ-0.');
+    next.addPotiNode(track.kmp!.entities.find((candidate) => candidate.id === 'POTI-1-0')!);
+    expect(setStatus).toHaveBeenLastCalledWith('Added node to object route 2');
+  });
+});
+
 describe('bulk KMP edits', () => {
+  it('edits RR conditions per selected object and undoes the entire selection at once', () => {
+    const file = readKmpFile(trackRef.current!.kmp!.original);
+    file.objects[0].presenceFlags = 0x8035;
+    file.objects[1].presenceFlags = 0x1002;
+    file.objects[0].extendedPresence = 0x052a;
+    file.objects[1].extendedPresence = 0x1631;
+    const before = replaceCourseKmp(trackRef.current!, writeKmpFile(file));
+    trackRef.current = before;
+    actions.patchSelectedEntity((kmp, entity) => patchObjectCondition(kmp, entity, 'startPercent', 50));
+    const changed = trackRef.current!;
+    expect(changed.kmpFile!.objects.map((obj) => [obj.presenceFlags, obj.extendedPresence])).toEqual([[0x8035, 0x322a], [0x102a, 0x3231], [0x3f, 0]]);
+    actions.patchSelectedEntity((kmp, entity) => patchKmpGobjPresenceFlags(kmp, entity, 0x8037, 2));
+    expect(trackRef.current!.kmpFile!.objects.map((obj) => obj.presenceFlags)).toEqual([0x8037, 0x102a, 0x3f]);
+    history.undoEdit();
+    expect(trackRef.current).toBe(changed);
+    history.undoEdit();
+    expect(trackRef.current).toBe(before);
+  });
+
+  it('edits each selected driver group once and restores the original masks on undo', () => {
+    const file = readKmpFile(trackRef.current!.kmp!.original);
+    file.enemyPoints.push(file.enemyPoints[0], file.enemyPoints[0]);
+    file.enemyGroups[0].length = 2;
+    file.enemyGroups[0].linkFlags = 0x4021;
+    file.enemyGroups.push({ start: 2, length: 1, prev: [], next: [], linkFlags: 0x8200 });
+    const before = replaceCourseKmp(trackRef.current!, writeKmpFile(file));
+    trackRef.current = before;
+    selection.applySelection(['ENPT-0', 'ENPT-1', 'ENPT-2', 'GOBJ-0'], 'ENPT-0');
+    actions.patchSelectedEntity((kmp, entity) => patchRouteCondition(kmp, entity, 1 << 1, true));
+    expect(trackRef.current!.kmpFile!.enemyGroups.map((group) => group.linkFlags)).toEqual([0x4023, 0x8202]);
+    expect(trackRef.current!.kmpFile!.objects).toEqual(file.objects);
+    history.undoEdit();
+    expect(trackRef.current).toBe(before);
+  });
+
   it('generates all three intro shots as one undoable edit', () => {
     const before = trackRef.current;
     actions.generateIntroCameraSet([220, 257, 294].map((time, index) => ({
@@ -204,8 +319,7 @@ describe('bulk KMP edits', () => {
     expect(after.routes).toEqual(context.track!.kmpFile!.routes);
   });
 
-  it('deletes a mixed selection in one undo step and restores it', () => {
-    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+  it('deletes a mixed selection in one undo step, without asking, and restores it', () => {
     actions.deleteSelectedEntity();
     const after = trackRef.current!.kmpFile!;
     expect(after.objects.map((object) => object.objectId)).toEqual([0xcb]);
@@ -216,6 +330,37 @@ describe('bulk KMP edits', () => {
     history.undoEdit();
     expect(trackRef.current).toBe(context.track);
     expect(selection.selectedIdsRef.current).toHaveLength(6);
-    vi.unstubAllGlobals();
+  });
+
+  it('turns 3D checkpoints on and off again without changing the CKPT section', () => {
+    const kmp = trackRef.current!.kmp!;
+    const section = kmp.sections.find((candidate) => candidate.name === 'CKPT')!;
+    const bytes = kmp.original.slice();
+    // A flag only the layout remembered when 3D was turned on can bring back.
+    new DataView(bytes.buffer).setUint16(section.offset + 6, 7, false);
+    trackRef.current = { ...trackRef.current!, kmp: parseKmp(bytes), kmpFile: readKmpFile(bytes), archiveEntries: [{ type: 'file', path: './course.kmp', data: bytes }] };
+    actions.setCheckpoints3D(true);
+    expect(trackRef.current!.kmp!.checkpoints3D).toBe(true);
+    actions.setCheckpoints3D(false);
+    expect(trackRef.current!.kmp!.checkpoints3D).toBe(false);
+    expect(trackRef.current!.kmp!.original).toEqual(bytes);
+  });
+
+  it('keeps the layout from before 3D with the undo history, not the last time 3D was turned on', () => {
+    const kmp = trackRef.current!.kmp!;
+    const section = kmp.sections.find((candidate) => candidate.name === 'CKPT')!;
+    const bytes = kmp.original.slice();
+    new DataView(bytes.buffer).setUint16(section.offset + 6, 7, false);
+    trackRef.current = { ...trackRef.current!, kmp: parseKmp(bytes), kmpFile: readKmpFile(bytes), archiveEntries: [{ type: 'file', path: './course.kmp', data: bytes }] };
+    actions.setCheckpoints3D(true);
+    const enabled = trackRef.current!.kmp!.original;
+    // Add a checkpoint, turn 3D off and on again: that layout has two checkpoints.
+    history.applyEditorChange(replaceCourseKmp(trackRef.current!, appendKmpCheckpoint(trackRef.current!.kmp!, { x: 900, y: 0, z: 500 })));
+    actions.setCheckpoints3D(false);
+    actions.setCheckpoints3D(true);
+    for (let i = 0; i < 3; i++) history.undoEdit();
+    expect(trackRef.current!.kmp!.original).toEqual(enabled);
+    actions.setCheckpoints3D(false);
+    expect(trackRef.current!.kmp!.original).toEqual(bytes);
   });
 });

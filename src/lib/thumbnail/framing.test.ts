@@ -3,11 +3,13 @@ import {
   boundsCenter,
   boundsRadius,
   computeStudioFraming,
+  cropToDrawnPixels,
   DEFAULT_FRAMING_OPTIONS,
   expandBoundsByPoint,
   framingViewOffsetDirection,
   isUsableBounds,
   makeEmptyBounds,
+  thumbnailFocusBounds,
   type Bounds3,
   type Vec3Tuple,
 } from './framing';
@@ -141,5 +143,42 @@ describe('computeStudioFraming', () => {
     const wide = computeStudioFraming(bounds, { aspect: 2 });
     expect(wide.distance).toBeLessThan(square.distance);
     assertBoxIsFramed(bounds, { aspect: 2 });
+  });
+});
+
+describe('thumbnailFocusBounds', () => {
+  it('keeps the Mushroom Gorge cap in frame without shrinking it to fit the buried stem', () => {
+    const tree: Bounds3 = { min: [-2038, -18132, -2034], max: [2034, 539, 2038] };
+    const focus = thumbnailFocusBounds('kinokoT1', tree);
+    expect(focus.min[1]).toBeGreaterThan(-3000);
+    expect(focus.min[1]).toBeLessThan(0);
+    expect(focus.max).toEqual(tree.max);
+    expect(thumbnailFocusBounds('pole', tree)).toBe(tree);
+    expect(thumbnailFocusBounds('kinokoT1', focus)).toBe(focus);
+  });
+});
+
+describe('cropToDrawnPixels', () => {
+  it('centres an off-centre model and fills the frame with a margin', () => {
+    const crop = cropToDrawnPixels({ minX: 110, minY: 140, maxX: 209, maxY: 219 }, 256);
+    expect(crop.side).toBe(116);
+    expect(crop.x + crop.side / 2).toBeCloseTo(160, 0);
+    expect(crop.y + crop.side / 2).toBeCloseTo(180, 0);
+    expect(crop.x + crop.side).toBeLessThanOrEqual(256);
+    expect(crop.y + crop.side).toBeLessThanOrEqual(256);
+  });
+
+  it('keeps the whole render when the model already fills it', () => {
+    expect(cropToDrawnPixels({ minX: 0, minY: 10, maxX: 255, maxY: 240 }, 256)).toEqual({ x: 0, y: 0, side: 256 });
+  });
+
+  it('never zooms a tiny model past the limit', () => {
+    expect(cropToDrawnPixels({ minX: 120, minY: 120, maxX: 129, maxY: 129 }, 256).side).toBe(86);
+  });
+
+  it('stays inside the render near an edge', () => {
+    const crop = cropToDrawnPixels({ minX: 0, minY: 0, maxX: 40, maxY: 40 }, 256);
+    expect(crop.x).toBe(0);
+    expect(crop.y).toBe(0);
   });
 });

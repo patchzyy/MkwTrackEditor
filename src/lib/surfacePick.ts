@@ -69,7 +69,7 @@ export type SurfaceHighlight =
 /** The `surfacePicking` prop of `Noclip3DViewport`. */
 export interface SurfacePickingOptions {
   /** A left click without drag. `null` for empty space (or sky, unless `includeSkybox`). */
-  onPick: (pick: SurfacePick | null) => void;
+  onPick: (pick: SurfacePick | null, options?: { additive: boolean; meshHandled?: boolean }) => void;
   /** Pointer moved over a different surface (or off every surface). Throttled to one per frame. */
   onHover?: (pick: SurfacePick | null) => void;
   /** Outlines drawn in the viewport. Use the selected/hover colours of Model mode. */

@@ -19,13 +19,39 @@ export type KmpSectionName =
   | string;
 
 export type { Vec3 } from './kmpFile';
-import type { Vec3 } from './kmpFile';
+import { cameraUsesRoute, type Vec3 } from './kmpFile';
 import {
   gravityRecordsFromEntities,
   planGravityChainExtension,
   planGravityLinksAfterAreaRemoval,
   planGravityLinksAfterAreaSwap,
+  sampleGravity,
 } from './gravityField';
+import {
+  CK3D_ENTRY_SIZE,
+  CK3D_HEADER_SIZE,
+  CK3D_MAX_CHECKPOINTS,
+  checkpointLinkGroups,
+  checkpointMusicPadding,
+  defaultCheckpointGate,
+  effectiveGateHeight,
+  gateBlockHidden,
+  HIDDEN_GATE_BLOCK_WARNING,
+  readCheckpointTrailer,
+  relaidCheckpointSuffix,
+  resolveCheckpointLinks,
+  RR_CHECKPOINT_FLAG,
+  seedCheckpointGate,
+  spliceInsertedCheckpoint,
+  STALE_GATE_BLOCK_WARNING,
+  startsWithGateBlock,
+  withoutActiveGateBlock,
+  WORLD_UP,
+  writeCheckpointTrailer,
+  type CheckpointGate3D,
+  type CheckpointTrailer,
+} from './checkpoint3d';
+import { MAX_PATH_POINTS, relinkCheckpoint } from './kmpGraph';
 
 /**
  * The lossless structured KMP model, the path-graph editing helpers and the validation
@@ -86,13 +112,30 @@ export type {
   KmpBattleFinishPoint,
 } from './kmpFile';
 
+type RouteOwner = 'goomba' | 'traffic' | 'generic';
+
 export interface KmpEntity {
   id: string;
   section: KmpSectionName;
   index: number;
-  checkpoint?: { left: Vec3; right: Vec3; respawnIndex: number; type: number; prev: number; next: number };
+  checkpoint?: {
+    /** In 3D checkpoint mode `y` is the real height; otherwise it is always 0 (vanilla is 2D). */
+    left: Vec3;
+    right: Vec3;
+    respawnIndex: number;
+    type: number;
+    prev: number;
+    next: number;
+    /** Retro Rewind checkpoint-music action byte, when the track carries the RR trailer. */
+    music?: number;
+    /** 3D gate fields; present exactly when the track has 3D checkpoints. */
+    up?: Vec3;
+    heightAbove?: number;
+    heightBelow?: number;
+  };
   pointDeviation?: number;
   pointSettings?: number[];
+  routeGroup?: KmpPathGroup;
   area?: {
     shape: number;
     type: number;
@@ -147,6 +190,7 @@ export interface KmpEntity {
   };
   objectId?: number;
   objectSettings?: number[];
+  extendedPresence?: number;
   presenceFlags?: number;
   position: Vec3;
   rotation?: Vec3;
@@ -154,6 +198,7 @@ export interface KmpEntity {
   routeIndex?: number;
   routePoint?: { routeIndex: number; pointIndex: number };
   poti?: {
+    owner?: RouteOwner;
     routeSetting1: number;
     routeSetting2: number;
     pointSetting1: number;
@@ -170,6 +215,7 @@ export interface KmpPathGroup {
   pointCount: number;
   prevGroups: number[];
   nextGroups: number[];
+  linkFlags: number;
 }
 
 export interface KmpPathGraph {
@@ -212,6 +258,8 @@ export interface KmpDocument {
   pathGraphs: KmpPathGraph[];
   routes: KmpRoute[];
   warnings: string[];
+  /** The track has Retro Rewind 3D checkpoints (a valid CK3D block in CKPT). */
+  checkpoints3D?: boolean;
 }
 
 export type AppendableKmpPointSection = 'KTPT' | 'ENPT' | 'ITPT' | 'JGPT' | 'CNPT' | 'MSPT';
@@ -282,6 +330,8 @@ export function parseKmp(data: Uint8Array): KmpDocument {
     if (absolute >= headerSize && absolute < data.length) offsets.push(absolute);
   }
   offsets.sort((a, b) => a - b);
+  // The game bounds the CKPT trailer by the declared file size as well as the real one.
+  const fileEnd = Math.min(reader.u32(0x04), data.length);
 
   const sections: KmpSection[] = [];
   for (let i = 0; i < offsets.length; i++) {
@@ -295,12 +345,17 @@ export function parseKmp(data: Uint8Array): KmpDocument {
     const payloadEnd = Math.max(payloadStart, Math.min(nextOffset, data.length));
     const payload = new Uint8Array(buffer.slice(payloadStart, payloadEnd));
     const recordSize = inferRecordSize(name, count, payload.length);
-    const entries = parseSectionEntries(reader, name, offset, payloadStart, payload.length, count, recordSize, warnings);
+    const entries = parseSectionEntries(reader, name, offset, payloadStart, payload.length, count, recordSize, warnings, headerData, fileEnd);
     sections.push({ name, count, headerData, offset, data: payload, entries });
   }
 
   const routes = parseRoutes(reader, sections, warnings);
-  const entities = [...sections.flatMap((section) => section.entries), ...routePointEntities(routes)];
+  const records = sections.flatMap((section) => section.entries);
+  const entities = [...records, ...routePointEntities(routes, records)];
+  const checkpointSection = sections.find((section) => section.name === 'CKPT');
+  const checkpointTrailer = checkpointSection ? readSectionCheckpointTrailer(data, checkpointSection) : null;
+  if (checkpointSection && checkpointTrailer && checkpointBlockHidden(data, checkpointSection)) warnings.push(HIDDEN_GATE_BLOCK_WARNING);
+  else if (checkpointTrailer && startsWithGateBlock(checkpointTrailer.rest)) warnings.push(STALE_GATE_BLOCK_WARNING);
   return {
     original: data,
     sections,
@@ -308,6 +363,7 @@ export function parseKmp(data: Uint8Array): KmpDocument {
     pathGraphs: parsePathGraphs(reader, sections, entities, warnings),
     routes,
     warnings,
+    checkpoints3D: !!checkpointTrailer?.gates,
   };
 }
 
@@ -327,9 +383,11 @@ function parseSectionEntries(
   count: number,
   recordSize: number,
   warnings: string[],
+  headerData: number,
+  fileEnd: number,
 ): KmpEntity[] {
   const entries: KmpEntity[] = [];
-  if (section === 'CKPT') return parseCheckpointEntries(reader, payloadStart, payloadLength, count, recordSize);
+  if (section === 'CKPT') return parseCheckpointEntries(reader, payloadStart, payloadLength, count, recordSize, headerData, fileEnd);
   if (section === 'STGI') return parseStageEntries(reader, payloadStart, payloadLength, count, recordSize);
 
   const positionOffset = POSITION_OFFSETS[section];
@@ -412,6 +470,7 @@ function parseSectionEntries(
     }
     if (section === 'GOBJ') {
       entity.objectId = reader.u16(rawOffset);
+      entity.extendedPresence = reader.u16(rawOffset + 2);
       entity.routeIndex = reader.u16(rawOffset + 0x28);
       entity.objectSettings = Array.from({ length: 8 }, (_, settingIndex) => reader.u16(rawOffset + 0x2a + settingIndex * 2));
       entity.presenceFlags = reader.u16(rawOffset + 0x3a);
@@ -423,8 +482,10 @@ function parseSectionEntries(
   return entries;
 }
 
-function parseCheckpointEntries(reader: BinReader, payloadStart: number, payloadLength: number, count: number, recordSize: number): KmpEntity[] {
+function parseCheckpointEntries(reader: BinReader, payloadStart: number, payloadLength: number, count: number, recordSize: number, flag: number, fileEnd: number): KmpEntity[] {
   const entries: KmpEntity[] = [];
+  const tailStart = Math.min(payloadStart + count * recordSize, payloadStart + payloadLength);
+  const trailer = readCheckpointTrailer(new Uint8Array(reader.buffer, tailStart, payloadStart + payloadLength - tailStart), count, flag, fileEnd - tailStart);
   for (let index = 0; index < count; index++) {
     const rawOffset = payloadStart + index * recordSize;
     if (rawOffset + recordSize > payloadStart + payloadLength || rawOffset + 0x14 > reader.buffer.byteLength) break;
@@ -432,6 +493,11 @@ function parseCheckpointEntries(reader: BinReader, payloadStart: number, payload
     const z1 = reader.f32(rawOffset + 4);
     const x2 = reader.f32(rawOffset + 8);
     const z2 = reader.f32(rawOffset + 12);
+    const gate = trailer?.gates?.[index];
+    // The heights the game uses (NaN/inf -> 0), so display and dragging stay sane; the stored
+    // floats are only rewritten when the user changes the height.
+    const y1 = effectiveGateHeight(gate?.leftY ?? 0);
+    const y2 = effectiveGateHeight(gate?.rightY ?? 0);
     entries.push({
       id: `CKPT-${index}`,
       section: 'CKPT',
@@ -439,14 +505,16 @@ function parseCheckpointEntries(reader: BinReader, payloadStart: number, payload
       rawOffset,
       recordSize,
       checkpoint: {
-        left: { x: x1, y: 0, z: z1 },
-        right: { x: x2, y: 0, z: z2 },
+        left: { x: x1, y: y1, z: z1 },
+        right: { x: x2, y: y2, z: z2 },
         respawnIndex: reader.u8(rawOffset + 0x10),
         type: reader.u8(rawOffset + 0x11),
         prev: reader.u8(rawOffset + 0x12),
         next: reader.u8(rawOffset + 0x13),
+        ...(trailer ? { music: trailer.music[index] } : {}),
+        ...(gate ? { up: gate.up, heightAbove: gate.heightAbove, heightBelow: gate.heightBelow } : {}),
       },
-      position: { x: (x1 + x2) / 2, y: 0, z: (z1 + z2) / 2 },
+      position: { x: (x1 + x2) / 2, y: (y1 + y2) / 2, z: (z1 + z2) / 2 },
     });
   }
   return entries;
@@ -527,6 +595,13 @@ export function patchKmpEntityPosition(document: KmpDocument, entity: KmpEntity,
     view.setFloat32(entity.rawOffset + 4, z1 + dz, false);
     view.setFloat32(entity.rawOffset + 8, x2 + dx, false);
     view.setFloat32(entity.rawOffset + 12, z2 + dz, false);
+    const gateOffset = checkpointGateOffset(document, entity.index);
+    const dy = position.y - entity.position.y;
+    // Heights are only written when they change, so stored floats (even NaN) survive flat moves.
+    if (gateOffset !== null && entity.checkpoint && dy !== 0) {
+      view.setFloat32(gateOffset, entity.checkpoint.left.y + dy, false);
+      view.setFloat32(gateOffset + 4, entity.checkpoint.right.y + dy, false);
+    }
     return out;
   }
 
@@ -555,10 +630,157 @@ export function patchKmpCheckpointEndpoint(document: KmpDocument, entity: KmpEnt
   const offset = side === 'left' ? 0x00 : 0x08;
   view.setFloat32(entity.rawOffset + offset, position.x, false);
   view.setFloat32(entity.rawOffset + offset + 4, position.z, false);
+  const gateOffset = checkpointGateOffset(document, entity.index);
+  // Only a changed height is written, so a flat move keeps the stored float (even NaN).
+  if (gateOffset !== null && position.y !== entity.checkpoint?.[side].y) view.setFloat32(gateOffset + (side === 'left' ? 0 : 4), position.y, false);
   return out;
 }
 
-export type KmpCheckpointField = Exclude<keyof NonNullable<KmpEntity['checkpoint']>, 'left' | 'right'>;
+/** Sets 3D gate fields of a checkpoint. No-op unless the track has 3D checkpoints. */
+export function patchKmpCheckpointGate(document: KmpDocument, entity: KmpEntity, patch: Partial<CheckpointGate3D>): Uint8Array {
+  const gateOffset = entity.section === 'CKPT' ? checkpointGateOffset(document, entity.index) : null;
+  if (gateOffset === null) return document.original;
+  const out = new Uint8Array(document.original);
+  const view = new DataView(out.buffer);
+  if (patch.leftY !== undefined) view.setFloat32(gateOffset, patch.leftY, false);
+  if (patch.rightY !== undefined) view.setFloat32(gateOffset + 4, patch.rightY, false);
+  if (patch.up) {
+    view.setFloat32(gateOffset + 8, patch.up.x, false);
+    view.setFloat32(gateOffset + 12, patch.up.y, false);
+    view.setFloat32(gateOffset + 16, patch.up.z, false);
+  }
+  if (patch.heightAbove !== undefined) view.setFloat32(gateOffset + 20, patch.heightAbove, false);
+  if (patch.heightBelow !== undefined) view.setFloat32(gateOffset + 24, patch.heightBelow, false);
+  return out;
+}
+
+/** The gravity field "up" at a point (AREA type 71 fields), or `fallback` ((0, 1, 0)) outside every field. */
+export function kmpGravityUpAt(document: KmpDocument, position: Vec3, fallback: Vec3 = WORLD_UP): Vec3 {
+  return kmpGravityFieldUpAt(document, position) ?? { ...fallback };
+}
+
+/** The gravity field "up" at a point, or null outside every field the game builds. */
+export function kmpGravityFieldUpAt(document: KmpDocument, position: Vec3): Vec3 | null {
+  return sampleGravity(gravityRecordsFromEntities(document.entities), position)?.up ?? null;
+}
+
+/** A CKPT section's count, header flag and the bytes after its entries. */
+export interface KmpCheckpointLayout {
+  count: number;
+  flag: number;
+  tail: Uint8Array;
+}
+
+export function readKmpCheckpointLayout(document: KmpDocument): KmpCheckpointLayout | null {
+  const section = document.sections.find((candidate) => candidate.name === 'CKPT');
+  if (!section) return null;
+  return { count: section.count, flag: section.headerData, tail: section.data.slice(Math.min(section.data.length, section.count * SECTION_RECORD_SIZE.CKPT)) };
+}
+
+/**
+ * Turns Retro Rewind 3D checkpoints on or off for the whole track. Turning them on gives every
+ * checkpoint heights from `groundY` (0 without collision), the gravity-field up at its
+ * midpoint and the default height band; the music bytes, padding and anything after them are
+ * kept. Turning them off drops the CK3D block. Pass the layout read before 3D was turned on
+ * as `restore` and, if nothing but the 3D data changed since, the original flag and bytes come
+ * back exactly. Without it the RR trailer is dropped too when it carries nothing.
+ */
+export function setKmpCheckpoints3D(document: KmpDocument, enabled: boolean, groundY?: (x: number, z: number) => number | null, restore?: KmpCheckpointLayout | null): Uint8Array {
+  const section = document.sections.find((candidate) => candidate.name === 'CKPT');
+  if (!section || enabled === !!document.checkpoints3D) return document.original;
+  if (enabled && (section.count < 1 || section.count > CK3D_MAX_CHECKPOINTS)) {
+    throw new Error(`3D checkpoints need 1 to ${CK3D_MAX_CHECKPOINTS} checkpoints (the game ignores the 3D data otherwise); this track has ${section.count}.`);
+  }
+  const trailer = readSectionCheckpointTrailer(document.original, section);
+  const entriesLength = section.count * SECTION_RECORD_SIZE.CKPT;
+  let flag = RR_CHECKPOINT_FLAG;
+  let tail: Uint8Array;
+  if (enabled) {
+    const checkpoints = document.entities.filter((entity) => entity.section === 'CKPT' && entity.checkpoint).sort((a, b) => a.index - b.index);
+    const gates = checkpoints.map((entity) => {
+      const { left, right } = entity.checkpoint!;
+      const leftY = groundY?.(left.x, left.z) ?? 0;
+      const rightY = groundY?.(right.x, right.z) ?? 0;
+      const up = kmpGravityUpAt(document, { x: (left.x + right.x) / 2, y: (leftY + rightY) / 2, z: (left.z + right.z) / 2 });
+      return defaultCheckpointGate(leftY, rightY, up);
+    });
+    // Without a readable RR trailer the old bytes become an opaque suffix after the block.
+    tail = writeCheckpointTrailer(
+      trailer
+        ? { ...trailer, gates }
+        : { music: new Array<number>(section.count).fill(0), padding: new Uint8Array(0), gates, rest: section.data.slice(entriesLength) },
+    );
+  } else {
+    const current: CheckpointTrailer = { ...trailer!, gates: null };
+    const sameCount = !!restore && restore.count === section.count;
+    const restoredTrailer = sameCount ? readCheckpointTrailer(restore!.tail, restore!.count, restore!.flag) : null;
+    const untouched = current.music.every((value) => value === 0) && current.padding.every((value) => value === 0);
+    if (sameCount && !restoredTrailer && untouched && equalBytes(current.rest, restore!.tail)) {
+      // 3D was turned on for a track without the RR trailer: put its CKPT back exactly.
+      flag = restore!.flag;
+      tail = restore!.tail;
+    } else if (restoredTrailer) {
+      // The track had the RR trailer before: keep it, with its original padding and suffix.
+      tail = writeCheckpointTrailer({ ...current, padding: restoredTrailer.padding });
+    } else {
+      const rest = relaidCheckpointSuffix(current.rest);
+      if (current.music.some((value) => value !== 0) || current.padding.some((value) => value !== 0) || rest.length > 0) {
+        tail = writeCheckpointTrailer({ ...current, rest });
+      } else {
+        flag = 0;
+        tail = new Uint8Array(0);
+      }
+    }
+    // The rewrite fixes the declared file size, so a block the game ignored before (one that
+    // ran past the old declared end) must not end up where the game reads it.
+    tail = withoutActiveGateBlock(tail, section.count, flag);
+  }
+  return replaceCheckpointTail(document, section, tail, flag);
+}
+
+function replaceCheckpointTail(document: KmpDocument, section: KmpSection, tail: Uint8Array, flag: number): Uint8Array {
+  const entriesLength = section.count * SECTION_RECORD_SIZE.CKPT;
+  const payload = new Uint8Array(entriesLength + tail.length);
+  payload.set(section.data.subarray(0, entriesLength), 0);
+  payload.set(tail, entriesLength);
+  const out = replaceKmpSectionPayload(document, 'CKPT', payload, section.count, false);
+  new DataView(out.buffer).setUint16(section.offset + 6, flag, false);
+  return out;
+}
+
+export function patchKmpCheckpointMusic(document: KmpDocument, indices: readonly number[], field: 'action' | 'jingle' | 'byte', value: number): Uint8Array {
+  const section = document.sections.find((candidate) => candidate.name === 'CKPT');
+  if (!section || section.data.length < section.count * SECTION_RECORD_SIZE.CKPT) return document.original;
+  const existing = readSectionCheckpointTrailer(document.original, section);
+  const music = existing?.music ?? new Array<number>(section.count).fill(0);
+  const mask = field === 'action' ? 3 : field === 'jingle' ? 4 : 0xff;
+  const bits = field === 'jingle' ? (value ? 4 : 0) : value & mask;
+  let changed = false;
+  for (const index of indices) {
+    if (!Number.isInteger(index) || index < 0 || index >= section.count || (music[index] & mask) === bits) continue;
+    music[index] = (music[index] & ~mask) | bits;
+    changed = true;
+  }
+  if (!changed) return document.original;
+  if (existing) {
+    // Keep every other byte, including unknown gate versions and nonstandard padding.
+    const out = document.original.slice();
+    out.set(music, section.offset + 8 + section.count * SECTION_RECORD_SIZE.CKPT);
+    return out;
+  }
+  const { tail } = sectionCheckpointTail(document.original, section);
+  // Keep opaque suffixes out of the slot where the game would interpret them as 3D gates.
+  const rest = startsWithGateBlock(tail) ? new Uint8Array(4 + tail.length) : tail;
+  if (rest !== tail) rest.set(tail, 4);
+  const padding = new Uint8Array(checkpointMusicPadding(section.count));
+  return replaceCheckpointTail(document, section, writeCheckpointTrailer({ music, padding, gates: null, rest }), RR_CHECKPOINT_FLAG);
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+export type KmpCheckpointField = 'respawnIndex' | 'type' | 'prev' | 'next';
 
 const CHECKPOINT_FIELD_OFFSETS: Record<KmpCheckpointField, number> = {
   respawnIndex: 0x10,
@@ -846,10 +1068,19 @@ export function patchKmpGobjSetting(document: KmpDocument, entity: KmpEntity, se
   return out;
 }
 
-export function patchKmpGobjPresenceFlags(document: KmpDocument, entity: KmpEntity, value: number): Uint8Array {
+export function patchKmpGobjPresenceFlags(document: KmpDocument, entity: KmpEntity, value: number, mask = 0xffff): Uint8Array {
   if (entity.section !== 'GOBJ' || entity.recordSize < 0x3c) return document.original;
   const out = new Uint8Array(document.original);
-  new DataView(out.buffer).setUint16(entity.rawOffset + 0x3a, value & 0xffff, false);
+  const view = new DataView(out.buffer);
+  const offset = entity.rawOffset + 0x3a;
+  view.setUint16(offset, (view.getUint16(offset) & ~mask) | (value & mask));
+  return out;
+}
+
+export function resetKmpGobjBehavior(document: KmpDocument, entity: KmpEntity): Uint8Array {
+  if (entity.section !== 'GOBJ' || entity.recordSize < 0x3c || entity.objectId === undefined) return document.original;
+  const out = new Uint8Array(document.original);
+  writeGobjBehavior(new DataView(out.buffer, entity.rawOffset, entity.recordSize), entity.objectId);
   return out;
 }
 
@@ -870,7 +1101,10 @@ export function deleteKmpEntity(document: KmpDocument, entity: KmpEntity): Uint8
   if (entity.routePoint) return deleteKmpPotiPoint(document, entity.routePoint.routeIndex, entity.routePoint.pointIndex);
   if (entity.section === 'ENPT') return deleteKmpPathPoint(document, entity, 'ENPT', 'ENPH');
   if (entity.section === 'ITPT') return deleteKmpPathPoint(document, entity, 'ITPT', 'ITPH');
-  if (entity.section === 'CKPT') return deleteKmpPathPoint(document, entity, 'CKPT', 'CKPH');
+  if (entity.section === 'CKPT') {
+    const removed = entity.index;
+    return relinkCheckpoints(document, deleteKmpPathPoint(document, entity, 'CKPT', 'CKPH'), (index) => (index === removed ? null : index > removed ? index - 1 : index));
+  }
   if (entity.section === 'AREA') {
     // Gravity path gates link to other AREAs by index.
     const remaining = parseKmp(deleteKmpFixedRecord(document, 'AREA', entity.index));
@@ -890,6 +1124,11 @@ export function moveKmpEntity(document: KmpDocument, entity: KmpEntity, directio
     const patches = planGravityLinksAfterAreaSwap(gravityRecordsFromEntities(swapped.entities), entity.index, entity.index + direction);
     return patches.length > 0 ? patchKmpAreaFields(swapped, patches) : moved;
   }
+  if (entity.section === 'CKPT' && moved !== document.original) {
+    const a = entity.index;
+    const b = entity.index + direction;
+    return relinkCheckpoints(document, moved, (index) => (index === a ? b : index === b ? a : index));
+  }
   return moved;
 }
 
@@ -905,6 +1144,7 @@ export function splitKmpPathGroup(document: KmpDocument, pointSectionName: 'ENPT
   const remap = (index: number) => (index >= insertIndex ? index + 1 : index);
   const newGroup: KmpPathGroup = {
     section: graph.groupSection,
+    linkFlags: group.linkFlags,
     index: insertIndex,
     startIndex: group.startIndex + localPointIndex + 1,
     pointCount: group.pointCount - localPointIndex - 1,
@@ -922,7 +1162,8 @@ export function splitKmpPathGroup(document: KmpDocument, pointSectionName: 'ENPT
       candidate.nextGroups = candidate.nextGroups.map(remap);
     }
   }
-  return replaceKmpSectionPayload(document, graph.groupSection, buildPathGroupPayload(groups), groups.length);
+  const out = replaceKmpSectionPayload(document, graph.groupSection, buildPathGroupPayload(groups), groups.length);
+  return pointSectionName === 'CKPT' ? relinkCheckpoints(document, out, sameIndex) : out;
 }
 
 export function mergeKmpPathGroupWithNext(document: KmpDocument, pointSectionName: 'ENPT' | 'ITPT' | 'CKPT', groupIndex: number): Uint8Array {
@@ -945,7 +1186,8 @@ export function mergeKmpPathGroupWithNext(document: KmpDocument, pointSectionNam
     candidate.prevGroups = candidate.prevGroups.map((link) => (link === nextIndex ? groupIndex : remap(link))).filter((link, index, links) => link !== candidate.index && links.indexOf(link) === index);
     candidate.nextGroups = candidate.nextGroups.map((link) => (link === nextIndex ? groupIndex : remap(link))).filter((link, index, links) => link !== candidate.index && links.indexOf(link) === index);
   }
-  return replaceKmpSectionPayload(document, graph.groupSection, buildPathGroupPayload(groups), groups.length);
+  const out = replaceKmpSectionPayload(document, graph.groupSection, buildPathGroupPayload(groups), groups.length);
+  return pointSectionName === 'CKPT' ? relinkCheckpoints(document, out, sameIndex) : out;
 }
 
 export function appendKmpGobj(document: KmpDocument, objectId: number, position: Vec3): Uint8Array {
@@ -991,7 +1233,14 @@ export function appendKmpPoint(document: KmpDocument, sectionName: AppendableKmp
 }
 
 export function appendKmpCheckpoint(document: KmpDocument, position: Vec3, width = 1200): Uint8Array {
-  return connectAppendedPathPoint(appendKmpRecord(document, 'CKPT', createCheckpointRecord(position, width)), 'CKPT', 'CKPH');
+  assertCheckpointRoom(document);
+  // On 3D tracks the line is built across the sampled up (seedCheckpointGate), so a checkpoint
+  // dropped on a wall gets a gate the game can use. It goes after the last checkpoint, so it is
+  // seeded from that one and its linked next, the same as inserting after it.
+  const count = document.sections.find((section) => section.name === 'CKPT')?.count ?? 0;
+  const seed = seedNewCheckpoint(document, position, count - 1, 'next', width);
+  const record = seed ? seed.record : createCheckpointRecord(position, width);
+  return relinkCheckpoints(document, connectAppendedPathPoint(appendKmpRecord(document, 'CKPT', record, seed?.gate), 'CKPT', 'CKPH'), sameIndex);
 }
 
 export function appendKmpPotiRoute(document: KmpDocument, position: Vec3): Uint8Array {
@@ -1035,15 +1284,24 @@ export function insertKmpPathPoint(
   const group = graph.groups[groupIndex];
   if (!group) throw new Error(`Cannot add ${pointSectionName}: group ${groupIndex} is missing.`);
   if (group.pointCount >= 0xff) throw new Error(`Cannot add ${pointSectionName}: group ${groupIndex} already has the maximum number of points.`);
+  if (pointSectionName === 'CKPT') assertCheckpointRoom(document);
 
   const clampedAfter = Math.max(-1, Math.min(afterPointIndex, group.pointCount - 1));
   const insertIndex = group.startIndex + clampedAfter + 1;
-  const record =
+  // On 3D tracks the new gate is seeded from the checkpoints it goes between, as linked.
+  const seed =
     pointSectionName === 'CKPT'
+      ? clampedAfter >= 0
+        ? seedNewCheckpoint(document, position, group.startIndex + clampedAfter, 'next', checkpointWidth)
+        : seedNewCheckpoint(document, position, group.startIndex, 'prev', checkpointWidth)
+      : null;
+  const record = seed
+    ? seed.record
+    : pointSectionName === 'CKPT'
       ? createCheckpointRecord(position, checkpointWidth)
       : createKmpPointRecord(pointSectionName, position);
   const insertOffset = pointSection.offset + 8 + insertIndex * record.length;
-  const inserted = insertBytesAfterSectionRecord(document, pointSectionName, pointSection.offset, insertOffset, record);
+  const inserted = insertBytesAfterSectionRecord(document, pointSectionName, pointSection.offset, insertOffset, record, true, seed?.gate);
   const groups = graph.groups.map((candidate) => ({
     ...candidate,
     prevGroups: [...candidate.prevGroups],
@@ -1051,7 +1309,16 @@ export function insertKmpPathPoint(
     startIndex: candidate.index === groupIndex ? candidate.startIndex : candidate.startIndex + (candidate.startIndex >= insertIndex ? 1 : 0),
     pointCount: candidate.index === groupIndex ? candidate.pointCount + 1 : candidate.pointCount,
   }));
-  return replaceKmpSectionPayload(parseKmp(inserted), graph.groupSection, buildPathGroupPayload(groups), groups.length);
+  const out = replaceKmpSectionPayload(parseKmp(inserted), graph.groupSection, buildPathGroupPayload(groups), groups.length);
+  if (pointSectionName !== 'CKPT') return out;
+  const moved = (index: number | null) => (index === null ? null : index >= insertIndex ? index + 1 : index);
+  const relinked = relinkCheckpoints(document, out, moved);
+  // The game link the insert splits (anchor to its linked neighbour) goes through the new checkpoint.
+  const anchor = clampedAfter >= 0 ? group.startIndex + clampedAfter : group.startIndex;
+  const neighbour = linkedCheckpointOf(document, anchor, clampedAfter >= 0 ? 'next' : 'prev');
+  return clampedAfter >= 0
+    ? spliceCheckpointBytes(relinked, moved(anchor), insertIndex, moved(neighbour), 'after')
+    : spliceCheckpointBytes(relinked, moved(neighbour), insertIndex, moved(anchor), 'before');
 }
 
 export function forkKmpPathPoint(
@@ -1066,6 +1333,7 @@ export function forkKmpPathPoint(
   const initialGroup = initialGraph?.groups[groupIndex];
   if (!initialGraph || !initialGroup) throw new Error(`Cannot fork ${pointSectionName}: group ${groupIndex} is missing.`);
   if (localPointIndex < 0 || localPointIndex >= initialGroup.pointCount) throw new Error(`Cannot fork ${pointSectionName}: point ${localPointIndex} is outside group ${groupIndex}.`);
+  if (pointSectionName === 'CKPT') assertCheckpointRoom(document);
 
   let working = document;
   if (localPointIndex < initialGroup.pointCount - 1) working = parseKmp(splitKmpPathGroup(document, pointSectionName, groupIndex, localPointIndex));
@@ -1078,11 +1346,14 @@ export function forkKmpPathPoint(
 
   const pointSection = working.sections.find((candidate) => candidate.name === pointSectionName);
   if (!pointSection) throw new Error(`Cannot fork ${pointSectionName}: point section is missing.`);
-  const record =
-    pointSectionName === 'CKPT'
+  // On 3D tracks the branch's first gate is seeded from the checkpoint it forks off.
+  const seed = pointSectionName === 'CKPT' ? seedNewCheckpoint(working, position, branchGroup.startIndex + branchGroup.pointCount - 1, null, checkpointWidth) : null;
+  const record = seed
+    ? seed.record
+    : pointSectionName === 'CKPT'
       ? createCheckpointRecord(position, checkpointWidth)
       : createKmpPointRecord(pointSectionName, position);
-  const appended = appendKmpRecord(working, pointSectionName, record);
+  const appended = appendKmpRecord(working, pointSectionName, record, seed?.gate);
   const appendedDoc = parseKmp(appended);
   const appendedGraph = appendedDoc.pathGraphs.find((candidate) => candidate.pointSection === pointSectionName);
   const appendedPointSection = appendedDoc.sections.find((candidate) => candidate.name === pointSectionName);
@@ -1101,16 +1372,18 @@ export function forkKmpPathPoint(
   };
   groups.push({
     section: appendedGraph.groupSection,
+    linkFlags: 0,
     index: newGroupIndex,
     startIndex: newPointIndex,
     pointCount: 1,
     prevGroups: [groupIndex],
     nextGroups: [],
   });
-  return replaceKmpSectionPayload(appendedDoc, appendedGraph.groupSection, buildPathGroupPayload(groups), groups.length);
+  const out = replaceKmpSectionPayload(appendedDoc, appendedGraph.groupSection, buildPathGroupPayload(groups), groups.length);
+  return pointSectionName === 'CKPT' ? relinkCheckpoints(working, out, sameIndex) : out;
 }
 
-function appendKmpRecord(document: KmpDocument, sectionName: string, record: Uint8Array): Uint8Array {
+function appendKmpRecord(document: KmpDocument, sectionName: string, record: Uint8Array, checkpointGate?: CheckpointGate3D): Uint8Array {
   const reader = new BinReader(document.original.slice().buffer);
   const sectionCount = reader.u16(0x08);
   const headerSize = reader.u16(0x0a);
@@ -1134,7 +1407,8 @@ function appendKmpRecord(document: KmpDocument, sectionName: string, record: Uin
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] > sectionOffset) view.setUint32(offsetSlots[i], offsets[i] + record.length - headerSize, false);
   }
-  return out;
+  if (sectionName === 'CKPT') return rewriteCheckpointTrailer(document, out, (rows) => [...rows, { music: 0, gate: checkpointGate ?? null }]);
+  return keepGateBlockInactive(document, out);
 }
 
 function createKmpPointRecord(sectionName: AppendableKmpPointSection, position: Vec3): Uint8Array {
@@ -1150,14 +1424,15 @@ function createKmpPointRecord(sectionName: AppendableKmpPointSection, position: 
   return record;
 }
 
-function createCheckpointRecord(position: Vec3, width = 1200): Uint8Array {
+/** A checkpoint `width` across along X at `position`, or with the given `ends`. */
+function createCheckpointRecord(position: Vec3, width = 1200, ends?: { left: Vec3; right: Vec3 }): Uint8Array {
   const record = new Uint8Array(SECTION_RECORD_SIZE.CKPT);
   const view = new DataView(record.buffer);
   const halfWidth = width / 2;
-  view.setFloat32(0x00, position.x - halfWidth, false);
-  view.setFloat32(0x04, position.z, false);
-  view.setFloat32(0x08, position.x + halfWidth, false);
-  view.setFloat32(0x0c, position.z, false);
+  view.setFloat32(0x00, ends ? ends.left.x : position.x - halfWidth, false);
+  view.setFloat32(0x04, ends ? ends.left.z : position.z, false);
+  view.setFloat32(0x08, ends ? ends.right.x : position.x + halfWidth, false);
+  view.setFloat32(0x0c, ends ? ends.right.z : position.z, false);
   view.setUint8(0x10, 0xff);
   view.setUint8(0x11, 0xff);
   view.setUint8(0x12, 0);
@@ -1185,7 +1460,7 @@ function createFirstPathGroup(document: KmpDocument, pointSectionName: 'ENPT' | 
   const groupSection = document.sections.find((section) => section.name === groupSectionName);
   if (!pointSection || !groupSection || pointSection.count === 0 || pointSection.count > 0xff) return document.original;
   const record = new Uint8Array(SECTION_RECORD_SIZE[groupSectionName]);
-  record.fill(0xff);
+  record.fill(0xff, 2, 0x0e);
   record[0] = pointSection.count - 1;
   record[1] = 1;
   return appendKmpRecord(document, groupSectionName, record);
@@ -1217,10 +1492,18 @@ function appendKmpVariableRecord(document: KmpDocument, sectionName: string, rec
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] > sectionOffset) view.setUint32(offsetSlots[i], offsets[i] + record.length - headerSize, false);
   }
-  return out;
+  return keepGateBlockInactive(document, out);
 }
 
-function insertBytesAfterSectionRecord(document: KmpDocument, sectionName: string, sectionOffset: number, insertOffset: number, record: Uint8Array): Uint8Array {
+function insertBytesAfterSectionRecord(
+  document: KmpDocument,
+  sectionName: string,
+  sectionOffset: number,
+  insertOffset: number,
+  record: Uint8Array,
+  incrementCount = false,
+  checkpointGate?: CheckpointGate3D,
+): Uint8Array {
   const reader = new BinReader(document.original.slice().buffer);
   const sectionCount = reader.u16(0x08);
   const headerSize = reader.u16(0x0a);
@@ -1240,10 +1523,15 @@ function insertBytesAfterSectionRecord(document: KmpDocument, sectionName: strin
 
   const view = new DataView(out.buffer);
   view.setUint32(4, out.length, false);
+  if (incrementCount) view.setUint16(sectionOffset + 4, reader.u16(sectionOffset + 4) + 1, false);
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] > sectionOffset) view.setUint32(offsetSlots[i], offsets[i] + record.length - headerSize, false);
   }
-  return out;
+  if (sectionName === 'CKPT') {
+    const index = (insertOffset - sectionOffset - 8) / SECTION_RECORD_SIZE.CKPT;
+    return rewriteCheckpointTrailer(document, out, (rows) => [...rows.slice(0, index), { music: 0, gate: checkpointGate ?? null }, ...rows.slice(index)]);
+  }
+  return keepGateBlockInactive(document, out);
 }
 
 function deleteKmpFixedRecord(document: KmpDocument, sectionName: string, index: number): Uint8Array {
@@ -1252,7 +1540,9 @@ function deleteKmpFixedRecord(document: KmpDocument, sectionName: string, index:
   if (!section || !recordSize) throw new Error(`Cannot delete ${sectionName}: section is missing or unsupported.`);
   if (index < 0 || index >= section.count) throw new Error(`Cannot delete ${sectionName}: record ${index} is missing.`);
   const deleteOffset = section.offset + 8 + index * recordSize;
-  return removeBytesFromSection(document, sectionName, section.offset, deleteOffset, recordSize, true);
+  const out = removeBytesFromSection(document, sectionName, section.offset, deleteOffset, recordSize, true);
+  if (sectionName === 'CKPT') return rewriteCheckpointTrailer(document, out, (rows) => rows.filter((_, row) => row !== index));
+  return out;
 }
 
 function moveKmpFixedRecord(document: KmpDocument, sectionName: string, index: number, direction: -1 | 1): Uint8Array {
@@ -1263,7 +1553,188 @@ function moveKmpFixedRecord(document: KmpDocument, sectionName: string, index: n
   if (index < 0 || index >= section.count || swapIndex < 0 || swapIndex >= section.count) return document.original;
   const a = section.offset + 8 + index * recordSize;
   const b = section.offset + 8 + swapIndex * recordSize;
-  return swapByteRanges(document.original, a, b, recordSize);
+  const out = swapByteRanges(document.original, a, b, recordSize);
+  if (sectionName === 'CKPT') {
+    return rewriteCheckpointTrailer(document, out, (rows) => {
+      const next = [...rows];
+      [next[index], next[swapIndex]] = [next[swapIndex], next[index]];
+      return next;
+    });
+  }
+  return out;
+}
+
+interface CheckpointTrailerRow {
+  music: number;
+  gate: CheckpointGate3D | null;
+}
+
+/** The bytes after a CKPT section's entries in `data`, and how much of them the game can see (up to the declared file size). */
+function sectionCheckpointTail(data: Uint8Array, section: KmpSection): { tail: Uint8Array; visible: number } {
+  const entriesLength = Math.min(section.data.length, section.count * SECTION_RECORD_SIZE.CKPT);
+  const fileEnd = Math.min(new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(4, false), data.length);
+  return { tail: section.data.subarray(entriesLength), visible: fileEnd - (section.offset + 8 + entriesLength) };
+}
+
+/** The RR trailer of a CKPT section in `data`, bounded like the game by the declared file size. */
+function readSectionCheckpointTrailer(data: Uint8Array, section: KmpSection): CheckpointTrailer | null {
+  const { tail, visible } = sectionCheckpointTail(data, section);
+  return readCheckpointTrailer(tail, section.count, section.headerData, visible);
+}
+
+/** The CKPT section carries a CK3D block the game ignores only because it runs past the declared file end. */
+function checkpointBlockHidden(data: Uint8Array, section: KmpSection): boolean {
+  const { tail, visible } = sectionCheckpointTail(data, section);
+  return gateBlockHidden(tail, section.count, section.headerData, visible);
+}
+
+/**
+ * CKPT links are bytes and 0xFF means "none", so a 256th checkpoint (index 255) can't be
+ * linked to; at a group boundary its rebuilt link reads as 0xFF and the game follows CKPH.
+ */
+function assertCheckpointRoom(document: KmpDocument): void {
+  const section = document.sections.find((candidate) => candidate.name === 'CKPT');
+  if (section && section.count >= MAX_PATH_POINTS) {
+    throw new Error(`Cannot add a checkpoint: a track can have at most ${MAX_PATH_POINTS} checkpoints (checkpoint links are bytes and 0xFF means none).`);
+  }
+}
+
+const sameIndex = (index: number) => index;
+
+/**
+ * Rewrites the checkpoints' raw prev/next bytes after an edit that adds, removes or reorders
+ * checkpoints or moves group boundaries (`bytes` is `before` edited; `remap` takes a
+ * checkpoint's index in `before` to its index in `bytes`, null when it was removed). Standard
+ * links are recomputed from the CKPH groups (the rule setCheckpointGraph uses); explicit ones,
+ * which the game follows, keep pointing at the same checkpoint (relinkCheckpoint).
+ */
+function relinkCheckpoints(before: KmpDocument, bytes: Uint8Array, remap: (index: number) => number | null): Uint8Array {
+  const document = parseKmp(bytes);
+  const groupsOf = (doc: KmpDocument) =>
+    (doc.pathGraphs.find((candidate) => candidate.pointSection === 'CKPT')?.groups ?? []).map((group) => ({ start: group.startIndex, length: group.pointCount }));
+  const oldGroups = groupsOf(before);
+  const newGroups = groupsOf(document);
+  const oldCount = before.sections.find((candidate) => candidate.name === 'CKPT')?.count ?? 0;
+  const moved = (index: number) => (index >= 0 && index < oldCount ? remap(index) : null);
+  const previous = new Map<number, KmpEntity>();
+  for (const entity of before.entities) {
+    if (entity.section !== 'CKPT' || !entity.checkpoint) continue;
+    const to = moved(entity.index);
+    if (to !== null) previous.set(to, entity);
+  }
+  const out = new Uint8Array(bytes);
+  for (const entity of document.entities) {
+    if (entity.section !== 'CKPT' || !entity.checkpoint) continue;
+    const old = previous.get(entity.index);
+    const links = relinkCheckpoint(old?.checkpoint ?? entity.checkpoint, old ? old.index : null, entity.index, oldGroups, newGroups, moved);
+    out[entity.rawOffset + 0x12] = links.prev;
+    out[entity.rawOffset + 0x13] = links.next;
+  }
+  return out;
+}
+
+/** The checkpoint `index` links to that way, as the game resolves the links, or null. */
+function linkedCheckpointOf(document: KmpDocument, index: number, link: 'next' | 'prev'): number | null {
+  const checkpoints = document.entities.filter((entity) => entity.section === 'CKPT' && entity.checkpoint);
+  const source = checkpoints.find((entity) => entity.index === index);
+  return source ? resolveCheckpointLinks(index, source.checkpoint!, checkpoints.length, checkpointLinkGroups(document))[link] : null;
+}
+
+/** Writes spliceInsertedCheckpoint's link bytes into `bytes` (indices are in `bytes`). */
+function spliceCheckpointBytes(bytes: Uint8Array, from: number | null, inserted: number, to: number | null, where: 'before' | 'after'): Uint8Array {
+  const document = parseKmp(bytes);
+  const checkpoints = document.entities.filter((entity) => entity.section === 'CKPT' && entity.checkpoint).sort((a, b) => a.index - b.index);
+  const links = spliceInsertedCheckpoint(
+    checkpoints.map((entity) => entity.checkpoint!),
+    checkpointLinkGroups(document),
+    from,
+    inserted,
+    to,
+    where,
+  );
+  const out = new Uint8Array(bytes);
+  checkpoints.forEach((entity, i) => {
+    out[entity.rawOffset + 0x12] = links[i].prev;
+    out[entity.rawOffset + 0x13] = links[i].next;
+  });
+  return out;
+}
+
+/**
+ * On 3D tracks, a new checkpoint at `position` seeded (seedCheckpointGate) from checkpoint
+ * `index` and, with `link`, the checkpoint the game links it to that way: the two the new one
+ * goes between, in driving order. Null on 2D tracks.
+ */
+function seedNewCheckpoint(document: KmpDocument, position: Vec3, index: number, link: 'next' | 'prev' | null, width: number): { record: Uint8Array; gate: CheckpointGate3D } | null {
+  if (!document.checkpoints3D) return null;
+  const checkpoints = document.entities.filter((entity) => entity.section === 'CKPT' && entity.checkpoint);
+  const byIndex = new Map(checkpoints.map((entity) => [entity.index, entity]));
+  const source = byIndex.get(index);
+  const linked = source && link ? resolveCheckpointLinks(index, source.checkpoint!, checkpoints.length, checkpointLinkGroups(document))[link] : null;
+  const other = linked === null ? undefined : byIndex.get(linked);
+  const ordered = link === 'prev' ? [other, source] : [source, other];
+  const sources = ordered.flatMap((entity) => {
+    const cp = entity?.checkpoint;
+    return cp?.up && cp.heightAbove !== undefined && cp.heightBelow !== undefined ? [{ left: cp.left, right: cp.right, up: cp.up, heightAbove: cp.heightAbove, heightBelow: cp.heightBelow }] : [];
+  });
+  const seed = seedCheckpointGate(position, sources, kmpGravityFieldUpAt(document, position), width);
+  return { record: createCheckpointRecord(position, width, seed), gate: seed.gate };
+}
+
+/**
+ * Raw edits write the real file size. A CK3D block the game ignores only because it runs past
+ * the old declared size would then turn active, so it is dropped (parseKmp warns about it).
+ */
+function keepGateBlockInactive(before: KmpDocument, out: Uint8Array): Uint8Array {
+  const original = before.original;
+  if (before.checkpoints3D || new DataView(original.buffer, original.byteOffset, original.byteLength).getUint32(4, false) >= original.length) return out;
+  const after = parseKmp(out);
+  const section = after.sections.find((candidate) => candidate.name === 'CKPT');
+  if (!after.checkpoints3D || !section) return out;
+  const entriesLength = section.count * SECTION_RECORD_SIZE.CKPT;
+  const tail = withoutActiveGateBlock(section.data.subarray(entriesLength), section.count, section.headerData);
+  const payload = new Uint8Array(entriesLength + tail.length);
+  payload.set(section.data.subarray(0, entriesLength), 0);
+  payload.set(tail, entriesLength);
+  return replaceKmpSectionPayload(after, 'CKPT', payload, section.count);
+}
+
+/** Absolute offset of checkpoint `index`'s CK3D entry, or null when the track is 2D. */
+function checkpointGateOffset(document: KmpDocument, index: number): number | null {
+  if (!document.checkpoints3D) return null;
+  const section = document.sections.find((candidate) => candidate.name === 'CKPT');
+  if (!section || index < 0 || index >= section.count) return null;
+  const tail = section.offset + 8 + section.count * SECTION_RECORD_SIZE.CKPT;
+  return tail + section.count + checkpointMusicPadding(section.count) + CK3D_HEADER_SIZE + index * CK3D_ENTRY_SIZE;
+}
+
+/**
+ * The Retro Rewind trailer after the CKPT entries holds one row (music byte, 3D gate) per
+ * checkpoint, in checkpoint order. `bytes` is `before` with CKPT records added, removed or
+ * swapped; `edit` applies the same change to the rows, and the trailer is rebuilt to match:
+ * zero padding, and a stale CK3D block in the opaque suffix is dropped (it could turn active
+ * at its new place). Tracks without the trailer come back unchanged.
+ */
+function rewriteCheckpointTrailer(before: KmpDocument, bytes: Uint8Array, edit: (rows: CheckpointTrailerRow[]) => CheckpointTrailerRow[]): Uint8Array {
+  const beforeSection = before.sections.find((candidate) => candidate.name === 'CKPT');
+  const trailer = beforeSection ? readSectionCheckpointTrailer(before.original, beforeSection) : null;
+  if (!trailer) return bytes;
+  const rows = edit(trailer.music.map((music, i) => ({ music, gate: trailer.gates?.[i] ?? null })));
+  const after = parseKmp(bytes);
+  const section = after.sections.find((candidate) => candidate.name === 'CKPT');
+  if (!section || rows.length !== section.count) throw new Error('Cannot edit CKPT: the checkpoint music/3D data went out of sync.');
+  const tail = writeCheckpointTrailer({
+    music: rows.map((row) => row.music),
+    padding: new Uint8Array(checkpointMusicPadding(rows.length)),
+    // A block for no checkpoints is one the game ignores.
+    gates: trailer.gates && rows.length > 0 ? rows.map((row) => row.gate ?? defaultCheckpointGate(0, 0)) : null,
+    rest: relaidCheckpointSuffix(trailer.rest),
+  });
+  const entriesLength = section.count * SECTION_RECORD_SIZE.CKPT;
+  const payload = new Uint8Array(entriesLength + tail.length);
+  payload.set(section.data.subarray(0, entriesLength), 0);
+  payload.set(tail, entriesLength);
+  return replaceKmpSectionPayload(after, 'CKPT', payload, section.count);
 }
 
 function deleteKmpPathPoint(document: KmpDocument, entity: KmpEntity, pointSectionName: 'ENPT' | 'ITPT' | 'CKPT', groupSectionName: 'ENPH' | 'ITPH' | 'CKPH'): Uint8Array {
@@ -1280,14 +1751,12 @@ function deleteKmpPathPoint(document: KmpDocument, entity: KmpEntity, pointSecti
     .filter((group) => group.pointCount > 0 && group.startIndex >= 0 && group.startIndex + group.pointCount <= (withoutPoint.sections.find((section) => section.name === pointSectionName)?.count ?? 0));
   const remap = new Map<number, number>();
   keptGroups.forEach((group, index) => remap.set(group.index, index));
-  const payload = new Uint8Array(keptGroups.length * 0x10);
-  for (let i = 0; i < keptGroups.length; i++) {
-    const group = keptGroups[i];
-    payload[i * 0x10] = group.startIndex;
-    payload[i * 0x10 + 1] = group.pointCount;
-    writeGroupLinks(payload, i * 0x10 + 2, group.prevGroups.map((link) => remap.get(link)).filter((link): link is number => link !== undefined), keptGroups.length);
-    writeGroupLinks(payload, i * 0x10 + 8, group.nextGroups.map((link) => remap.get(link)).filter((link): link is number => link !== undefined), keptGroups.length);
-  }
+  const remapLinks = (links: number[]) => links.map((link) => remap.get(link)).filter((link): link is number => link !== undefined);
+  const payload = buildPathGroupPayload(keptGroups.map((group) => ({
+    ...group,
+    prevGroups: remapLinks(group.prevGroups),
+    nextGroups: remapLinks(group.nextGroups),
+  })));
   return replaceKmpSectionPayload(withoutPoint, groupSectionName, payload, keptGroups.length);
 }
 
@@ -1334,10 +1803,10 @@ function removeBytesFromSection(document: KmpDocument, sectionName: string, sect
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] > sectionOffset) view.setUint32(offsetSlots[i], offsets[i] - byteLength - headerSize, false);
   }
-  return out;
+  return keepGateBlockInactive(document, out);
 }
 
-function replaceKmpSectionPayload(document: KmpDocument, sectionName: string, payload: Uint8Array, count: number): Uint8Array {
+function replaceKmpSectionPayload(document: KmpDocument, sectionName: string, payload: Uint8Array, count: number, guardGateBlock = true): Uint8Array {
   const section = document.sections.find((candidate) => candidate.name === sectionName);
   if (!section) throw new Error(`Cannot replace ${sectionName}: section is missing.`);
   const reader = new BinReader(document.original.slice().buffer);
@@ -1363,7 +1832,7 @@ function replaceKmpSectionPayload(document: KmpDocument, sectionName: string, pa
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] > section.offset) view.setUint32(offsetSlots[i], offsets[i] + delta - headerSize, false);
   }
-  return out;
+  return guardGateBlock ? keepGateBlockInactive(document, out) : out;
 }
 
 function swapByteRanges(data: Uint8Array, a: number, b: number, byteLength: number): Uint8Array {
@@ -1400,7 +1869,8 @@ function parsePathGraph(
   groupSection: KmpPathGraph['groupSection'],
   warnings: string[],
 ): KmpPathGraph | null {
-  const pointCount = entities.filter((entity) => entity.section === pointSection).length;
+  const points = entities.filter((entity) => entity.section === pointSection);
+  const pointCount = points.length;
   const section = sections.find((candidate) => candidate.name === groupSection);
   if (!section || section.count === 0) return null;
 
@@ -1408,7 +1878,7 @@ function parsePathGraph(
   const edges: KmpPathGraph['edges'] = [];
   for (let index = 0; index < section.count; index++) {
     const offset = section.offset + 8 + index * 0x10;
-    if (offset + 0x10 > reader.buffer.byteLength) break;
+    if ((index + 1) * 0x10 > section.data.length) break;
     const group: KmpPathGroup = {
       section: groupSection,
       index,
@@ -1416,6 +1886,7 @@ function parsePathGraph(
       pointCount: reader.u8(offset + 1),
       prevGroups: readGroupLinks(reader, offset + 2, section.count),
       nextGroups: readGroupLinks(reader, offset + 8, section.count),
+      linkFlags: reader.u16(offset + 0x0e),
     };
     groups.push(group);
 
@@ -1424,7 +1895,10 @@ function parsePathGraph(
       warnings.push(`${groupSection} group ${index} references points outside ${pointSection}.`);
       continue;
     }
-    for (let point = group.startIndex; point < endExclusive - 1; point++) edges.push({ from: point, to: point + 1, kind: 'sequence' });
+    for (let point = group.startIndex; point < endExclusive; point++) {
+      if (pointSection !== 'CKPT') points[point].routeGroup = group;
+      if (point + 1 < endExclusive) edges.push({ from: point, to: point + 1, kind: 'sequence' });
+    }
   }
 
   for (const group of groups) {
@@ -1467,12 +1941,14 @@ function writeGroupLinks(dst: Uint8Array, offset: number, links: number[], group
 
 function buildPathGroupPayload(groups: KmpPathGroup[]): Uint8Array {
   const payload = new Uint8Array(groups.length * 0x10);
+  const view = new DataView(payload.buffer);
   for (let i = 0; i < groups.length; i++) {
     const group = groups[i];
     payload[i * 0x10] = group.startIndex & 0xff;
     payload[i * 0x10 + 1] = group.pointCount & 0xff;
     writeGroupLinks(payload, i * 0x10 + 2, group.prevGroups, groups.length);
     writeGroupLinks(payload, i * 0x10 + 8, group.nextGroups, groups.length);
+    view.setUint16(i * 0x10 + 0x0e, group.linkFlags, false);
   }
   return payload;
 }
@@ -1510,16 +1986,30 @@ function parseRoutes(reader: BinReader, sections: KmpSection[], warnings: string
   return routes;
 }
 
-function routePointEntities(routes: KmpRoute[]): KmpEntity[] {
+export function isMoonviewVehicle(objectId: number): boolean {
+  return objectId === 0xd0 || objectId === 0xd1 || objectId === 0xde || objectId === 0xf3;
+}
+
+function routePointEntities(routes: KmpRoute[], records: KmpEntity[]): KmpEntity[] {
+  const owners = new Map<number, RouteOwner>();
+  for (const { objectId, routeIndex, camera, area } of records) {
+    if (camera && cameraUsesRoute(camera.type) && camera.routeIndex !== 0xff) owners.set(camera.routeIndex, 'generic');
+    if (area?.type === 3 && area.routeIndex !== 0xff) owners.set(area.routeIndex, 'generic');
+    if (objectId === undefined || routeIndex === undefined || routeIndex === 0xffff) continue;
+    const owner = objectId === 0x191 ? 'goomba' : isMoonviewVehicle(objectId) ? 'traffic' : 'generic';
+    const previous = owners.get(routeIndex);
+    owners.set(routeIndex, previous && previous !== owner ? 'generic' : owner);
+  }
   let globalIndex = 0;
   return routes.flatMap((route) =>
-    route.points.map((point) => ({
+    route.points.map<KmpEntity>((point) => ({
       id: `POTI-${route.index}-${point.pointIndex}`,
       section: 'POTI',
       index: globalIndex++,
       position: point.position,
       routePoint: { routeIndex: route.index, pointIndex: point.pointIndex },
       poti: {
+        owner: owners.get(route.index) ?? 'generic',
         routeSetting1: route.setting1,
         routeSetting2: route.setting2,
         pointSetting1: point.setting1,
@@ -1545,10 +2035,16 @@ function createGobjRecord(objectId: number, position: Vec3): Uint8Array {
   view.setFloat32(0x1c, 1, false);
   view.setFloat32(0x20, 1, false);
   view.setFloat32(0x24, 1, false);
-  view.setUint16(0x28, 0xffff, false);
-  for (let i = 0; i < 8; i++) view.setUint16(0x2a + i * 2, 0, false);
-  view.setUint16(0x3a, 0x003f, false);
+  writeGobjBehavior(view, objectId);
   return out;
+}
+
+function writeGobjBehavior(view: DataView, objectId: number) {
+  // GCN Mario Circuit and Moonview Highway.
+  const settings = objectId === 0x191 ? [600, 40, 120] : isMoonviewVehicle(objectId) ? [0, 30, 70] : [];
+  view.setUint16(0x28, 0xffff, false);
+  for (let i = 0; i < 8; i++) view.setUint16(0x2a + i * 2, settings[i] ?? 0, false);
+  view.setUint16(0x3a, 0x003f, false);
 }
 
 function createAreaRecord(position: Vec3): Uint8Array {

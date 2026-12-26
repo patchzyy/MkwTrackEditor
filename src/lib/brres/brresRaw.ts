@@ -15,7 +15,7 @@
 // to declare string fields (`stringRefs`) for sub-files it rewrites or invents — in practice
 // the MDL0 the editor bakes into, and any texture it imports.
 
-import { readCString, readStringPool, type BrresStringPool } from './stringPool';
+import { internString, readCString, readStringPool, type BrresStringPool } from './stringPool';
 import { readResDic, resDicSize, writeResDic } from './resDic';
 
 export interface BrresStringRef {
@@ -108,9 +108,13 @@ export function readBrresRaw(file: Uint8Array): BrresRaw {
   const rootSectionSize = view.getUint32(rootOffset + 0x04);
   const padBefore = new Map<BrresSubFileRaw, Uint8Array>();
   let cursor = rootOffset + rootSectionSize;
+  // Legacy archives store names after the root dictionaries. Retain that space so
+  // moving their names to the trailing pool doesn't change any resource alignment.
+  const tablesEnd = BRRES_HEADER_SIZE + computeRootSectionSize(groups);
   for (const subFile of layout) {
     if (subFile.sourceOffset < cursor) throw new Error(`BRRES: "${subFile.name}" overlaps the previous sub-file.`);
-    padBefore.set(subFile, file.slice(cursor, subFile.sourceOffset));
+    const padStart = subFile === layout[0] ? Math.min(cursor, tablesEnd) : cursor;
+    padBefore.set(subFile, file.slice(padStart, subFile.sourceOffset));
     cursor = subFile.sourceOffset + subFile.data.length;
   }
 
@@ -134,6 +138,13 @@ function computeRootSectionSize(groups: readonly BrresGroupRaw[]): number {
 export function writeBrres(raw: BrresRaw): Uint8Array {
   const rootOffset = BRRES_HEADER_SIZE;
   const rootSectionSize = computeRootSectionSize(raw.groups);
+  for (const group of raw.groups) {
+    internString(raw.pool, group.name);
+    for (const entry of group.entries) {
+      internString(raw.pool, entry.name);
+      for (const ref of entry.stringRefs ?? []) internString(raw.pool, ref.value);
+    }
+  }
 
   // Lay out: header, root section, sub-files (with their original padding), string pool.
   const placement = new Map<BrresSubFileRaw, number>();

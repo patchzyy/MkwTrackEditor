@@ -21,61 +21,85 @@
 /* ============================================================ 1. design tokens */
 
 :root {
+  /*
+   * Palette: Unreal Engine 5's editor. Neutral greys with no blue tint, one blue accent,
+   * orange for what is selected in the viewport. Names predate the palette; values are UE5.
+   */
+
   /* Surfaces, darkest to lightest. */
-  --surface-0: #0a0d12;
-  --surface-1: #10141a;
-  --surface-2: #151a21;
-  --surface-3: #1c222b;
-  --surface-4: #242c37;
-  --surface-input: #0d1117;
-  --surface-hover: rgb(255 255 255 / 5%);
-  --surface-raised: rgb(255 255 255 / 8%);
-  --surface-overlay: rgb(16 20 27 / 88%);
-  --surface-menu: #171d25;
-  --surface-tooltip: #1b222b;
+  --surface-0: #151515; /* window background and the gutters between docks */
+  --surface-1: #242424; /* dock panels */
+  --surface-2: #2f2f2f; /* panel headers, toolbars, tiles */
+  --surface-3: #383838; /* buttons, dropdowns, raised controls */
+  --surface-4: #4a4a4a; /* hovered buttons, chips, badges */
+  --surface-input: #0f0f0f; /* text and number fields, thumbnail wells */
+  --surface-recessed: #1a1a1a; /* sunken areas inside a panel (lists, previews, graph canvas) */
+  --surface-hover: rgb(255 255 255 / 6%); /* hover wash over any surface */
+  --surface-raised: rgb(255 255 255 / 10%); /* pressed / active wash */
+  --surface-overlay: rgb(24 24 24 / 92%); /* floating chrome over the viewport */
+  --scrim: rgb(0 0 0 / 55%); /* dims the app behind dialogs and loading cards */
+  --surface-menu: #262626; /* menus and popovers */
+  --surface-tooltip: #1a1a1a; /* tooltips */
+
+  /* Dock chrome. */
+  --tab-strip: #151515; /* the dark strip behind a dock's tabs */
+  --tab-active: #242424; /* the selected tab, same as the panel so it reads as one piece */
+  --tab-hover: #2f2f2f; /* an unselected tab under the pointer */
+  --toolbar: #242424; /* the main toolbar row and in-panel toolbars */
+  --menubar: #151515; /* the File / Edit / View row */
+  --gutter: #0a0a0a; /* 1px separators between docks */
 
   /* Borders. Always 1px and always solid, so they stay crisp on HiDPI. */
-  --border-subtle: #1a2029;
-  --border: #232a34;
-  --border-strong: #2f3844;
-  --border-hover: #46536580;
-  --border-overlay: rgb(255 255 255 / 11%);
+  --border-subtle: #1c1c1c; /* row separators inside a panel */
+  --border: #101010; /* panel edges, header bottoms */
+  --border-strong: #3d3d3d; /* control outlines */
+  --border-hover: #575757; /* control outline under the pointer */
+  --border-overlay: rgb(255 255 255 / 9%); /* edges of floating chrome */
 
   /* Text. */
-  --text: #e8edf5;
-  --text-secondary: #c4ccd9;
-  --text-muted: #93a0b1;
-  --text-dim: #6d7889;
-  --text-disabled: #556070;
+  --text-strong: #ffffff; /* emphasis: selected rows, active tabs, titles */
+  --text: #c0c0c0; /* body text and values */
+  --text-secondary: #b0b0b0;
+  --text-muted: #8c8c8c; /* captions, secondary labels */
+  --text-dim: #6c6c6c; /* metadata, placeholders */
+  --text-disabled: #525252;
 
-  /* Accent / selection. */
-  --accent: #47a3ff;
-  --accent-strong: #6ab6ff;
-  --accent-text: #a9d4ff;
-  --accent-soft: rgb(71 163 255 / 16%);
-  --accent-border: rgb(71 163 255 / 55%);
-  --selection: rgb(71 163 255 / 24%);
-  --selection-border: rgb(71 163 255 / 62%);
+  /* Accent: selection, focus and primary actions. */
+  --accent: #0070e0;
+  --accent-strong: #0e86ff; /* hover */
+  --accent-press: #0050a0; /* pressed */
+  --accent-text: #4aa3ff; /* accent-coloured text on a dark surface */
+  --accent-soft: rgb(0 112 224 / 20%);
+  --accent-border: rgb(14 134 255 / 70%);
+  --selection: #0058b0; /* selected row in a focused list */
+  --selection-text: #ffffff; /* text on --selection */
+  --selection-border: #0e86ff;
+  --selection-inactive: #3f3f3f; /* selected row when its panel is not focused */
+  --selection-viewport: #f5a623; /* what is selected in the 3D viewport (Unreal orange) */
+
+  /* Play (the playtest button). */
+  --play: #3fbf3f;
+  --play-hover: #5ad35a;
 
   /* Semantic. */
-  --danger: #ff6b6b;
-  --danger-text: #ffb8b8;
-  --danger-soft: rgb(255 107 107 / 13%);
-  --danger-soft-strong: rgb(255 107 107 / 22%);
-  --danger-border: rgb(255 107 107 / 45%);
-  --warning: #efb02f;
-  --warning-text: #ffdc9a;
-  --warning-soft: rgb(239 176 47 / 13%);
-  --warning-border: rgb(239 176 47 / 42%);
-  --success: #4ac98c;
-  --success-text: #a6e8c5;
-  --success-soft: rgb(74 201 140 / 13%);
-  --success-border: rgb(74 201 140 / 42%);
+  --danger: #ef3535;
+  --danger-text: #ff8f8f;
+  --danger-soft: rgb(239 53 53 / 14%);
+  --danger-soft-strong: rgb(239 53 53 / 26%);
+  --danger-border: rgb(239 53 53 / 50%);
+  --warning: #ffb800;
+  --warning-text: #ffd466;
+  --warning-soft: rgb(255 184 0 / 12%);
+  --warning-border: rgb(255 184 0 / 42%);
+  --success: #3fbf6a;
+  --success-text: #8fe0a8;
+  --success-soft: rgb(63 191 106 / 13%);
+  --success-border: rgb(63 191 106 / 42%);
 
   /* Transform axes, shared by the gizmo hint and the vector inputs. */
-  --axis-x: #ff6b7a;
-  --axis-y: #7fd95f;
-  --axis-z: #5aa9ff;
+  --axis-x: #d9342b;
+  --axis-y: #6ab42a;
+  --axis-z: #2f7fe8;
 
   /* Spacing scale. */
   --space-1: 2px;
@@ -88,42 +112,42 @@
   --space-8: 48px;
 
   /* Type scale. The editor is deliberately compact. */
+  --font-size-2xs: 10px; /* badges, key caps, menu section headings */
   --font-size-xs: 11px;
   --font-size-sm: 12px;
   --font-size-md: 13px;
   --font-size-lg: 15px;
   --font-family:
-    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    'Roboto Variable', Roboto, 'Segoe UI', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'Roboto Mono', ui-monospace, monospace; /* ids, hex, offsets */
 
-  /* Radii. */
-  --radius-sm: 3px;
-  --radius-md: 5px;
-  --radius-lg: 7px;
-  --radius-xl: 12px;
+  /* Radii. Unreal is nearly square. */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 4px;
   --radius-pill: 999px;
 
-  /* Elevation. */
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 30%);
-  --shadow-2: 0 4px 14px rgb(0 0 0 / 38%);
-  --shadow-3:
-    0 14px 34px rgb(0 0 0 / 45%),
-    0 2px 6px rgb(0 0 0 / 30%);
+  /* Elevation. Flat; only menus, popovers and dialogs cast a shadow. */
+  --shadow-1: 0 1px 1px rgb(0 0 0 / 25%);
+  --shadow-2: 0 4px 12px rgb(0 0 0 / 50%);
+  --shadow-3: 0 8px 28px rgb(0 0 0 / 60%);
 
   /* Control metrics. */
-  --control-height: 28px;
-  --control-height-sm: 24px;
+  --control-height: 26px;
+  --control-height-sm: 22px;
   --topbar-height: 44px;
-  --panel-header-height: 30px;
+  --panel-header-height: 28px;
   --status-bar-height: 24px;
 
   /* Motion. */
-  --dur-fast: 110ms;
-  --dur-base: 180ms;
+  --dur-fast: 90ms;
+  --dur-base: 160ms;
   --ease: cubic-bezier(0.32, 0.72, 0.35, 1);
 
   /* Focus. */
-  --focus-ring-color: var(--accent);
-  --focus-ring: 2px solid var(--focus-ring-color);
+  --focus-ring-color: var(--accent-strong);
+  --focus-ring: 1px solid var(--focus-ring-color);
 
   color: var(--text);
   background: var(--surface-0);
@@ -166,7 +190,7 @@ h1,
 h2,
 h3,
 h4 {
-  font-weight: 650;
+  font-weight: 600;
 }
 
 :focus {
@@ -179,15 +203,32 @@ h4 {
   border-radius: var(--radius-sm);
 }
 
-/* Thin, unobtrusive scrollbars everywhere. */
+::selection {
+  color: var(--text-strong);
+  background: var(--accent);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+input,
+select,
+textarea {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thin dark scrollbars with a rounded thumb, as in Unreal's panels. */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: var(--surface-4) transparent;
 }
 
 *::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 *::-webkit-scrollbar-track {
@@ -195,14 +236,14 @@ h4 {
 }
 
 *::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   border-radius: var(--radius-pill);
-  background: var(--border-strong);
+  background: var(--surface-4);
   background-clip: padding-box;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--text-disabled);
+  background: var(--border-hover);
   background-clip: padding-box;
 }
 
@@ -223,157 +264,8 @@ h4 {
 
 /* ============================================================ 3. shell */
 
-.appShell {
-  display: grid;
-  grid-template-rows: var(--topbar-height) minmax(0, 1fr) var(--status-bar-height);
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--surface-0);
-}
-
-/* Whole-window highlight while files are dragged over the editor. */
-.appShell.isDragTarget::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: 600;
-  border: 2px dashed var(--accent-border);
-  background: rgb(71 163 255 / 8%);
-  pointer-events: none;
-}
-
-/* ------------------------------------------------------------ top bar */
-
-.topBar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 0 var(--space-3);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-}
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex: 0 0 auto;
-  padding-right: var(--space-2);
-  color: var(--text);
-}
-
-.brandMark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-md);
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.brandName {
-  font-size: var(--font-size-md);
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-}
-
-.topBarLeft,
-.topBarCenter,
-.topBarRight {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.topBarLeft {
-  flex: 1 1 0;
-}
-
-.topBarCenter {
-  flex: 0 0 auto;
-  justify-content: center;
-}
-
-.topBarRight {
-  flex: 1 1 0;
-  justify-content: flex-end;
-}
-
-.topBarDivider {
-  width: 1px;
-  height: 20px;
-  flex: 0 0 auto;
-  background: var(--border);
-}
-
-.topBarTrackName {
-  min-width: 0;
-  max-width: 22ch;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* "Edited, not exported yet": a small amber dot beside the track name and on Export. */
-.topBarUnsavedDot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 6px;
-  border-radius: 50%;
-  background: var(--warning);
-  vertical-align: middle;
-}
-
-.topBarTrackName.hasUnsavedChanges {
-  color: var(--text-secondary);
-}
-
-/* Legacy status slot: the message now lives in the bottom status bar. */
-/* ------------------------------------------------------------ docks */
-
-.shellBody {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--inspector-width, 340px);
-  grid-template-rows: minmax(0, 1fr) auto;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--surface-0);
-}
-
-/* A mode's full-window workspace (Create mode's home) over the docks; the viewport stays mounted. */
-.shellWorkspace {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  display: flex;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--surface-0);
-}
-
-.workspace {
-  position: relative;
-  display: grid;
-  grid-column: 1;
-  grid-row: 1;
-  grid-template-columns: var(--place-assets-width, 272px) minmax(0, 1fr);
-  min-height: 0;
-  overflow: hidden;
-}
-
 /* Drag handles. Wide hit area, thin visible line, double-click resets the dock. */
-.sidebarResizeHandle,
-.dockHandle {
+.sidebarResizeHandle {
   position: absolute;
   top: 0;
   bottom: 0;
@@ -383,8 +275,7 @@ h4 {
   touch-action: none;
 }
 
-.sidebarResizeHandle::before,
-.dockHandle::before {
+.sidebarResizeHandle::before {
   content: '';
   position: absolute;
   top: 0;
@@ -397,19 +288,9 @@ h4 {
 }
 
 .sidebarResizeHandle:hover::before,
-.sidebarResizeHandle.isActive::before,
-.dockHandle:hover::before,
-.dockHandle.isActive::before {
+.sidebarResizeHandle.isActive::before {
   width: 2px;
   background: var(--accent);
-}
-
-.dockHandleLeft {
-  left: calc(var(--place-assets-width, 272px) - 4px);
-}
-
-.sidebarResizeHandleRight {
-  right: 0;
 }
 
 .sidebarResizeHandleLeft {
@@ -444,18 +325,15 @@ h4 {
 
 .panelHeader h2,
 .placeAssetsHeader h2,
-.paneHeader h2,
 .inspector h2,
 .browserHeader strong {
   margin: 0;
   min-width: 0;
   overflow: hidden;
-  color: var(--text);
-  font-size: var(--font-size-xs);
-  font-weight: 650;
-  letter-spacing: 0.055em;
+  color: var(--text-strong);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
   text-overflow: ellipsis;
-  text-transform: uppercase;
   white-space: nowrap;
 }
 
@@ -516,12 +394,6 @@ h4 {
   cursor: grabbing;
 }
 
-.placeAssetTile .objectPreview {
-  width: 100%;
-  min-width: 0;
-  height: 56px;
-}
-
 .placeAssetTile strong {
   min-width: 0;
   overflow: hidden;
@@ -530,30 +402,6 @@ h4 {
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/*
- * Collapsed docks. `PanelRail` renders the slim icon strip; the dock keeps its grid slot so
- * collapsing one never reflows the viewport contents.
- */
-.workspace > .uiPanelRail {
-  grid-column: 1;
-  grid-row: 1;
-  border-right: 1px solid var(--border);
-  background: var(--surface-1);
-}
-
-.shellBody > .uiPanelRail {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-  border-left: 1px solid var(--border);
-  background: var(--surface-1);
-}
-
-/* ------------------------------------------------------------ status bar host */
-
-.appShell > .uiStatusBar {
-  grid-row: 3;
 }
 
 /* ============================================================ 4. viewport */
@@ -574,7 +422,7 @@ h4 {
 }
 
 .noclipCanvas {
-  background: #05070a;
+  background: var(--surface-input);
 }
 
 /*
@@ -594,32 +442,10 @@ h4 {
   display: none;
 }
 
-.viewportToolbar,
 .selectionHud,
-.dropHint,
-.rendererStatus,
-.viewportAxisHint {
+.rendererStatus {
   position: absolute;
   z-index: 2;
-}
-
-.viewportToolbar {
-  display: flex;
-  flex-wrap: wrap;
-  top: var(--space-4);
-  left: var(--space-4);
-  align-items: center;
-  gap: var(--space-2);
-  max-width: calc(100% - 2 * var(--space-4));
-  padding: 4px;
-  border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-lg);
-  color: var(--text-secondary);
-  background: var(--surface-overlay);
-  box-shadow: var(--shadow-2);
-  backdrop-filter: blur(10px);
-  font-size: var(--font-size-sm);
-  pointer-events: auto;
 }
 
 .viewportTopRightStack {
@@ -632,18 +458,6 @@ h4 {
   gap: var(--space-3);
 }
 
-/* Floating overlay panels (route visibility, fill-between, mode overlays). */
-.routeVisibilityHud {
-  position: relative;
-  pointer-events: auto;
-}
-
-.routeVisibilityButton {
-  background: var(--surface-overlay);
-  backdrop-filter: blur(10px);
-}
-
-.routeVisibilityPanel,
 .viewportOverlayPanel {
   display: grid;
   gap: var(--space-3);
@@ -652,26 +466,17 @@ h4 {
   overflow: auto;
   padding: var(--space-3);
   border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   color: var(--text-secondary);
   background: var(--surface-overlay);
-  box-shadow: var(--shadow-3);
-  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-2);
   pointer-events: auto;
 }
 
-.routeVisibilityPanel {
-  width: 232px;
-  margin-top: var(--space-3);
-}
-
-.routeVisibilityPanel strong,
 .viewportOverlayHeader strong {
-  color: var(--text);
-  font-size: var(--font-size-xs);
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  color: var(--text-strong);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
 }
 
 .viewportOverlayHeader {
@@ -686,21 +491,6 @@ h4 {
   color: var(--text-muted);
   font-size: var(--font-size-sm);
   line-height: 1.45;
-}
-
-/* The "Refresh track" card under a mode's viewport overlay. */
-.viewportRefreshPanel {
-  gap: var(--space-2);
-  justify-items: start;
-}
-
-.viewportRefreshPanel .uiRefreshButton {
-  width: 100%;
-  justify-content: center;
-}
-
-.viewportRefreshPanel .viewportOverlayHint {
-  font-size: var(--font-size-xs);
 }
 
 @keyframes uiRefreshSpin {
@@ -748,58 +538,6 @@ h4 {
   gap: var(--space-2);
 }
 
-.routePanelSection {
-  display: grid;
-  gap: var(--space-2);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-overlay);
-}
-
-.routeVisibilityEmpty {
-  color: var(--text-dim);
-  font-size: var(--font-size-sm);
-}
-
-.routeVisibilityRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-height: 20px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.routeVisibilityRow input {
-  margin: 0;
-}
-
-.routeModeButtons {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
-}
-
-.routeModeButton {
-  height: var(--control-height-sm);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  background: var(--surface-3);
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-
-.routeModeButton:hover {
-  border-color: var(--border-hover);
-  background: var(--surface-4);
-}
-
-.routeModeButton.active {
-  border-color: var(--accent-border);
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
 /* Selection pill, bottom-left. */
 .selectionHud {
   left: var(--space-4);
@@ -809,38 +547,12 @@ h4 {
   gap: var(--space-3);
   max-width: min(420px, calc(100% - 2 * var(--space-4)));
   padding: 5px var(--space-3);
-  border: 1px solid var(--selection-border);
-  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-overlay);
+  border-radius: var(--radius-md);
   background: var(--surface-overlay);
-  box-shadow: var(--shadow-2);
-  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-1);
   font-size: var(--font-size-sm);
   pointer-events: none;
-}
-
-.selectionHudDot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.selectionHudName {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.selectionHudMeta {
-  flex: 0 0 auto;
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  white-space: nowrap;
 }
 
 /* Renderer status pill, bottom-centre-left of the selection pill. */
@@ -851,19 +563,12 @@ h4 {
   overflow: hidden;
   padding: 3px var(--space-3);
   border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   color: var(--text-dim);
   background: var(--surface-overlay);
-  backdrop-filter: blur(10px);
   font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
-}
-
-.viewportAxisHint {
-  right: var(--space-4);
-  bottom: var(--space-4);
   pointer-events: none;
 }
 
@@ -876,7 +581,7 @@ h4 {
   display: grid;
   place-items: center;
   padding: var(--space-6);
-  background: radial-gradient(120% 120% at 50% 0%, rgb(12 16 24 / 60%), rgb(5 7 10 / 88%));
+  background: var(--surface-0);
   pointer-events: auto;
 }
 
@@ -887,11 +592,9 @@ h4 {
   max-height: 100%;
   overflow: auto;
   padding: var(--space-6);
-  border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-xl);
-  background: var(--surface-overlay);
-  box-shadow: var(--shadow-3);
-  backdrop-filter: blur(14px);
+  border: 1px solid var(--gutter);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
 }
 
 .uiWelcomeMark {
@@ -900,70 +603,15 @@ h4 {
   width: 40px;
   height: 40px;
   border-radius: var(--radius-lg);
-  color: var(--accent-text);
-  background: var(--accent-soft);
+  color: var(--text-strong);
+  background: var(--surface-3);
 }
 
 .uiWelcomeTitle {
   margin: 0;
-  color: var(--text);
+  color: var(--text-strong);
   font-size: var(--font-size-lg);
-  font-weight: 650;
-}
-
-.uiWelcomeLead {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  line-height: 1.5;
-}
-
-.uiWelcomeSteps {
-  display: grid;
-  gap: var(--space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.uiWelcomeStep {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-}
-
-.uiWelcomeStepIcon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--text-muted);
-  background: var(--surface-input);
-}
-
-.uiWelcomeStepText {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
-}
-
-.uiWelcomeStepText strong {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.uiWelcomeStepText code {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--surface-input);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.95em;
+  font-weight: 500;
 }
 
 .uiWelcomeActions {
@@ -980,39 +628,18 @@ h4 {
 
 .uiWelcomeHint kbd {
   padding: 0 5px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
 }
 
 .marqueeSelection {
   position: absolute;
   z-index: 2;
   border: 1px solid var(--selection-border);
-  background: rgb(71 163 255 / 12%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border-overlay);
   pointer-events: none;
-}
-
-/* Empty viewport: the drop zone. */
-.dropHint {
-  top: 50%;
-  left: 50%;
-  width: min(460px, calc(100% - 32px));
-  padding: var(--space-6);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-xl);
-  background: rgb(21 26 33 / 72%);
-  backdrop-filter: blur(4px);
-  text-align: center;
-  transform: translate(-50%, -50%);
-  pointer-events: auto;
-}
-
-.dropHint .uiEmptyStateIcon {
-  border-color: var(--accent-border);
-  color: var(--accent);
-  background: var(--accent-soft);
 }
 
 /* ============================================================ 5. inspector */
@@ -1048,23 +675,6 @@ h4 {
   flex: 1 1 0;
 }
 
-.paneHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex: 0 0 auto;
-  min-height: var(--panel-header-height);
-  padding: 0 var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-1);
-}
-
-.paneMeta {
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-}
-
 .paneBody {
   flex: 1 1 auto;
   min-height: 0;
@@ -1076,11 +686,9 @@ h4 {
   margin: var(--space-5) 0 var(--space-3);
   padding-top: var(--space-4);
   border-top: 1px solid var(--border-subtle);
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
 }
 
 .paneBody > h2:first-child {
@@ -1125,7 +733,7 @@ h4 {
   gap: var(--space-2);
   height: var(--control-height);
   padding: 0 var(--space-3);
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   color: var(--text);
   background: var(--surface-3);
@@ -1142,32 +750,30 @@ h4 {
 }
 
 .button:hover:not(:disabled) {
-  border-color: var(--border-hover);
+  color: var(--text-strong);
   background: var(--surface-4);
 }
 
 .button.active {
-  border-color: var(--accent-border);
-  color: var(--accent-text);
+  color: var(--text-strong);
   background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .button.primary {
-  border-color: var(--accent-border);
-  color: #061422;
+  color: var(--text-strong);
   background: var(--accent);
   font-weight: 600;
+}
+
+.button.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
 }
 
 .button:disabled {
   color: var(--text-disabled);
   cursor: not-allowed;
   opacity: 0.6;
-}
-
-.buttonIconOnly {
-  width: var(--control-height);
-  padding: 0;
 }
 
 /* Legacy segmented group; the primitive adds `uiSegmented` on top of this class. */
@@ -1209,37 +815,32 @@ h4 {
   margin-top: 0;
 }
 
-.propertyGrid label,
-.advancedDetailsBody label,
+.propertyGrid label:not(.uiField),
 .propRow {
   display: grid;
   grid-template-columns: minmax(84px, 40%) minmax(0, 1fr);
   align-items: center;
   gap: 0 var(--space-3);
   min-height: 28px;
-  padding: 3px var(--space-3);
+  padding: 2px var(--space-2) 2px var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-muted);
+  color: var(--text);
   font-size: var(--font-size-sm);
   line-height: 1.3;
-  transition: background-color var(--dur-fast, 120ms) var(--ease, ease);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
-.propertyGrid label:hover,
-.advancedDetailsBody label:hover,
+.propertyGrid label:not(.uiField):hover,
 .propRow:hover {
   background: var(--surface-hover);
 }
 
-.propertyGrid label:last-child,
-.advancedDetailsBody label:last-child {
+.propertyGrid label:not(.uiField):last-child {
   border-bottom: 0;
 }
 
 .propertyGrid label.is-filtered,
-.advancedDetailsBody label.is-filtered,
 .uiField.is-filtered,
-.cameraField.is-filtered,
 .propRow.is-filtered {
   display: none;
 }
@@ -1249,10 +850,8 @@ h4 {
  * take the whole row and put their label above: beside a label column each column is far too
  * narrow for a five-digit track coordinate.
  */
-.propertyGrid label:has(.vectorInputs),
-.propertyGrid label:has(.settingInputs),
-.advancedDetailsBody label:has(.vectorInputs),
-.advancedDetailsBody label:has(.settingInputs),
+.propertyGrid label:not(.uiField):has(.vectorInputs),
+.propertyGrid label:not(.uiField):has(.settingInputs),
 .propRow.isWide {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2) 0;
@@ -1260,25 +859,18 @@ h4 {
   padding-bottom: 6px;
 }
 
-.propertyGrid label:not(.propRow):has(.vectorInputs) > *,
-.propertyGrid label:not(.propRow):has(.settingInputs) > *,
-.advancedDetailsBody label:not(.propRow):has(.vectorInputs) > *,
-.advancedDetailsBody label:not(.propRow):has(.settingInputs) > *,
+.propertyGrid label:not(.propRow, .uiField):has(.vectorInputs) > *,
+.propertyGrid label:not(.propRow, .uiField):has(.settingInputs) > *,
 .propRow.isWide > * {
   grid-column: 1;
 }
 
 /* Everything after the label text sits in the control column, however many pieces there are. */
-.propertyGrid label:not(.propRow) > div,
-.propertyGrid label:not(.propRow) > span,
-.propertyGrid label:not(.propRow) > input,
-.propertyGrid label:not(.propRow) > select,
-.propertyGrid label:not(.propRow) > button,
-.advancedDetailsBody label:not(.propRow) > div,
-.advancedDetailsBody label:not(.propRow) > span,
-.advancedDetailsBody label:not(.propRow) > input,
-.advancedDetailsBody label:not(.propRow) > select,
-.advancedDetailsBody label:not(.propRow) > button {
+.propertyGrid label:not(.propRow, .uiField) > div,
+.propertyGrid label:not(.propRow, .uiField) > span,
+.propertyGrid label:not(.propRow, .uiField) > input,
+.propertyGrid label:not(.propRow, .uiField) > select,
+.propertyGrid label:not(.propRow, .uiField) > button {
   grid-column: 2;
 }
 
@@ -1287,60 +879,6 @@ h4 {
   color: var(--text);
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
-}
-
-.advancedDetails {
-  margin: 0 0 var(--space-5);
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-  background: transparent;
-}
-
-.advancedDetails summary {
-  padding: var(--space-3) 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  list-style: none;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-
-.advancedDetails summary::-webkit-details-marker {
-  display: none;
-}
-
-.advancedDetails summary:hover {
-  color: var(--text);
-}
-
-.advancedDetailsBody {
-  display: grid;
-  gap: 0;
-  padding: 0 0 var(--space-3);
-}
-
-.actionRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.actionRow span {
-  flex: 1;
-}
-
-.actionStack {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.toggleGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
 }
 
 .objectPicker {
@@ -1364,12 +902,6 @@ h4 {
   gap: var(--space-2);
 }
 
-.postEffectEditor {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
-}
-
 .colorField {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 72px;
@@ -1377,31 +909,29 @@ h4 {
 }
 
 /* Bare inputs inside property grids (mode panels still use these directly). */
-.propertyGrid input:not([type='checkbox']):not([type='color']),
-.propertyGrid select,
-.advancedDetailsBody input:not([type='checkbox']):not([type='color']),
-.advancedDetailsBody select,
-.objectPickerSearch,
-.routeInput {
+.propertyGrid input:not([type='checkbox'], [type='color'], .uiNumberField),
+.propertyGrid select:not(.uiSelectField),
+.objectPickerSearch {
   min-width: 0;
   height: var(--control-height-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 0 6px;
   color: var(--text);
   background: var(--surface-input);
   font-size: var(--font-size-sm);
 }
 
-.propertyGrid input:focus,
-.propertyGrid select:focus,
-.advancedDetailsBody input:focus,
-.advancedDetailsBody select:focus,
-.objectPickerSearch:focus,
-.routeInput:focus {
+.propertyGrid input:not([type='checkbox'], [type='color'], .uiNumberField):hover,
+.objectPickerSearch:hover {
+  border-color: var(--border-hover);
+}
+
+.propertyGrid input:not(.uiNumberField):focus,
+.propertyGrid select:not(.uiSelectField):focus,
+.objectPickerSearch:focus {
   border-color: var(--accent);
   outline: none;
-  box-shadow: 0 0 0 1px var(--accent-border);
 }
 
 .propertyGrid input[type='color'] {
@@ -1429,96 +959,6 @@ h4 {
   border-color: var(--border-hover);
   color: var(--text);
   background: var(--surface-4);
-}
-
-.toggleButton {
-  text-align: left;
-}
-
-.toggleButton.isActive {
-  border-color: var(--accent-border);
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
-.routeInput {
-  width: 100%;
-}
-
-/* Validation. */
-.validationList {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.validationSummary {
-  display: flex;
-  gap: var(--space-2);
-  margin-bottom: var(--space-3);
-}
-
-.validationBadge {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-  background: var(--surface-2);
-  font-size: var(--font-size-xs);
-  line-height: 1.3;
-}
-
-.validationBadge.error {
-  border-color: var(--danger-border);
-  color: var(--danger-text);
-  background: var(--danger-soft);
-}
-
-.validationBadge.warning {
-  border-color: var(--warning-border);
-  color: var(--warning-text);
-  background: var(--warning-soft);
-}
-
-.validationIssue {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  line-height: 1.4;
-}
-
-.validationCopy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.validationCopy strong {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-}
-
-.validationCopy span {
-  color: inherit;
-  opacity: 0.85;
-  overflow-wrap: anywhere;
-}
-
-.validationList .error {
-  border-color: var(--danger-border);
-  color: var(--danger-text);
-  background: var(--danger-soft);
-}
-
-.validationList .warning {
-  border-color: var(--warning-border);
-  color: var(--warning-text);
-  background: var(--warning-soft);
 }
 
 /* ============================================================ 6. content browser */
@@ -1606,48 +1046,6 @@ h4 {
   white-space: nowrap;
 }
 
-.browserHeaderActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-left: auto;
-}
-
-.browserSearch {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 220px;
-}
-
-.browserSearch svg {
-  position: absolute;
-  left: var(--space-2);
-  color: var(--text-dim);
-  pointer-events: none;
-}
-
-.browserSearchInput {
-  width: 100%;
-  height: var(--control-height-sm);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 0 26px 0 25px;
-  color: var(--text);
-  background: var(--surface-input);
-  font-size: var(--font-size-sm);
-}
-
-.browserSearchInput::-webkit-search-cancel-button {
-  display: none;
-}
-
-.browserSearchInput:focus {
-  border-color: var(--accent);
-  outline: none;
-  box-shadow: 0 0 0 1px var(--accent-border);
-}
-
 .browserSearchClear {
   position: absolute;
   right: 3px;
@@ -1668,126 +1066,6 @@ h4 {
   background: var(--surface-3);
 }
 
-.browserTileSize {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-dim);
-}
-
-.browserTileSize input[type='range'] {
-  width: 88px;
-  height: 16px;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-/* Body: folder tree, tile grid, details pane. */
-.browserBody {
-  display: grid;
-  grid-template-columns: 186px minmax(0, 1fr) 232px;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.browserFolders {
-  min-height: 0;
-  padding: var(--space-2);
-  border-right: 1px solid var(--border-subtle);
-  background: var(--surface-2);
-}
-
-.assetStrip {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--tile-size, 132px), 1fr));
-  gap: var(--space-3);
-  align-content: start;
-  min-height: 0;
-  overflow: auto;
-  padding: var(--space-3);
-}
-
-.assetTile {
-  display: grid;
-  grid-template-rows: auto auto auto;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  background: var(--surface-2);
-  cursor: grab;
-  text-align: left;
-  transition:
-    border-color var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
-}
-
-.assetTile:hover {
-  border-color: var(--border-hover);
-  background: var(--surface-3);
-}
-
-.assetTile:active {
-  cursor: grabbing;
-}
-
-.assetTile.selected {
-  border-color: var(--selection-border);
-  background: var(--selection);
-}
-
-.assetTile.disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-/*
- * Thumbnails are rendered square (128x128) by `src/lib/thumbnail`, so the slot is square
- * too: `object-fit: contain` into a wide slot letterboxes the model and leaves visible bars,
- * which is what made the old previews read as grey blobs.
- */
-.assetTile .thumbnail {
-  height: auto;
-  aspect-ratio: 1;
-}
-
-/* Hover zoom on the thumbnail only, so the tile itself never moves. */
-.assetTile .objectPreview img {
-  transition: transform var(--dur-base) var(--ease);
-}
-
-.assetTile:hover .objectPreview img {
-  transform: scale(1.12);
-}
-
-.assetTile strong,
-.assetTile span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.assetTile strong {
-  color: var(--text);
-  font-size: var(--font-size-xs);
-  font-weight: 550;
-}
-
-.assetTile span {
-  color: var(--text-dim);
-  font-size: 10.5px;
-}
-
-.browserEmpty {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: var(--text-dim);
-  font-size: var(--font-size-sm);
-}
-
 /* Thumbnails. */
 .thumbnail {
   display: grid;
@@ -1796,174 +1074,20 @@ h4 {
   overflow: hidden;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: linear-gradient(140deg, rgb(71 163 255 / 16%), transparent 60%), var(--surface-input);
+  background: var(--surface-input);
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 500;
 }
 
 .thumbnail.brres {
-  border-color: rgb(74 201 140 / 35%);
-  background: linear-gradient(140deg, rgb(74 201 140 / 16%), transparent 60%), var(--surface-input);
-}
-
-.thumbnail.kmp {
-  border-color: rgb(239 176 47 / 35%);
-  background: linear-gradient(140deg, rgb(239 176 47 / 16%), transparent 60%), var(--surface-input);
-}
-
-.objectPreview {
-  position: relative;
-  align-items: stretch;
-  justify-items: stretch;
-  overflow: hidden;
-  border-color: var(--border);
+  border-color: var(--success-border);
   background: var(--surface-input);
 }
 
-.objectPreview img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  object-fit: contain;
-  background: transparent;
-}
-
-.objectPreview[data-state='missing'] {
-  border-color: rgb(239 176 47 / 28%);
-  background: linear-gradient(140deg, rgb(239 176 47 / 12%), transparent 55%), var(--surface-input);
-}
-
-.previewModel {
-  position: absolute;
-  z-index: 1;
-  left: var(--space-2);
-  right: var(--space-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.previewModel {
-  bottom: 4px;
-  color: var(--text-dim);
-  font-size: 9.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.previewStack {
-  position: absolute;
-  inset: 30% 22% 32%;
-  transform: skewX(-16deg);
-}
-
-.previewStack i {
-  position: absolute;
-  display: block;
-  border: 1px solid rgb(255 255 255 / 18%);
-  border-radius: 2px;
-  background: rgb(71 163 255 / 28%);
-  box-shadow: var(--shadow-1);
-}
-
-.previewStack i:nth-child(1) {
-  inset: 40% 45% 0 0;
-}
-
-.previewStack i:nth-child(2) {
-  inset: 20% 22% 20% 22%;
-  background: rgb(122 190 255 / 32%);
-}
-
-.previewStack i:nth-child(3) {
-  inset: 0 0 40% 45%;
-  background: rgb(74 201 140 / 26%);
-}
-
-/* Details pane: what the focused tile actually is, in words. */
-.browserDetails {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding: var(--space-3);
-  border-left: 1px solid var(--border-subtle);
-  background: var(--surface-2);
-}
-
-.thumbnailLarge {
-  flex: 0 0 auto;
-  align-self: center;
-  width: 100%;
-  max-width: 148px;
-  height: auto;
-  aspect-ratio: 1;
-}
-
-.browserDetailsTitle {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--font-size-md);
-  font-weight: 600;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-}
-
-.browserDetailsCaption {
-  margin: -4px 0 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-}
-
-.browserDetailsFacts {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-}
-
-.browserDetailsFact {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.browserDetailsFact dt {
-  color: var(--text-dim);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.browserDetailsFact dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-}
-
-.browserDetailsHint {
-  margin: auto 0 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-subtle);
-  color: var(--accent-text);
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-}
-
-.browserDetailsHint--muted {
-  color: var(--text-dim);
+.thumbnail.kmp {
+  border-color: var(--warning-border);
+  background: var(--surface-input);
 }
 
 /* Collapsed content browser: only the header strip remains. */
@@ -1971,46 +1095,9 @@ h4 {
   height: var(--panel-header-height);
 }
 
-.collapsed .browserBody {
-  display: none;
-}
-
 /* ============================================================ 7. responsive */
 
-@media (max-width: 1280px) {
-  .browserBody {
-    grid-template-columns: 172px minmax(0, 1fr) 200px;
-  }
-}
-
-@media (max-width: 1100px) {
-  .browserDetails {
-    display: none;
-  }
-
-  .browserBody {
-    grid-template-columns: 172px minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 980px) {
-  .topBarTrackName,
-  .brandName {
-    display: none;
-  }
-}
-
 @media (max-width: 860px) {
-  .shellBody {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) minmax(240px, 34vh) auto;
-  }
-
-  .workspace {
-    grid-column: 1;
-    grid-row: 1;
-    grid-template-columns: 1fr;
-  }
 
   .inspector {
     grid-column: 1;
@@ -2024,16 +1111,7 @@ h4 {
     grid-row: 3;
   }
 
-  .sidebarResizeHandle,
-  .dockHandle {
-    display: none;
-  }
-
-  .browserBody {
-    grid-template-columns: 130px minmax(0, 1fr);
-  }
-
-  .browserDetails {
+  .sidebarResizeHandle {
     display: none;
   }
 }
@@ -2041,96 +1119,4 @@ h4 {
 /* My Assets: dropping .brres files anywhere on the content browser adds them to the library. */
 .contentBrowser {
   position: relative;
-}
-
-.contentBrowser.dropping .browserBody {
-  outline: 2px dashed var(--accent);
-  outline-offset: -6px;
-}
-
-.browserDropOverlay {
-  position: absolute;
-  inset: var(--panel-header-height) 0 0;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  color: var(--accent-text);
-  background: color-mix(in srgb, var(--surface-1) 78%, transparent);
-  font-size: var(--font-size-sm);
-  pointer-events: none;
-}
-
-.browserEmpty--library {
-  align-self: center;
-}
-
-.browserDetailsActions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.browserDetailsButtons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.browserRename {
-  display: grid;
-  gap: 2px;
-}
-
-.browserRename span {
-  color: var(--text-dim);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.browserRenameInput {
-  min-width: 0;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  background: var(--surface-input);
-  font: inherit;
-  font-size: var(--font-size-xs);
-}
-
-.browserRenameInput:focus {
-  border-color: var(--accent);
-  outline: none;
-}
-
-.browserDetailsModels {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.browserDetailsModelRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.browserDetailsModelRow span {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }

@@ -1,4 +1,4 @@
-// Labels, hints and per-type field relevance for the camera inspector.
+// Labels, hints and per-type field relevance for camera Details.
 //
 // Pure data + small predicates so the inspector components stay declarative and so the wording
 // can be checked by tests. Nothing here mentions a KMP section code.
@@ -47,7 +47,7 @@ export function getCameraFieldRelevance(type: number): CameraFieldRelevance {
 export function getViewStartLabel(type: number): string {
   if (type === 3) return 'Offset from the player';
   if (type === 1) return 'Camera position';
-  return 'Looks at (start)';
+  return 'Looks at';
 }
 
 export function getViewStartHint(type: number): string {
@@ -64,17 +64,36 @@ export interface CameraTypeOption {
   usage: CameraTypeInfo['usage'];
 }
 
-/** Dropdown entries for the type picker, grouped by when the game plays them. */
+/** What each camera type is for, in the words the role picker and the Details header use. */
+const CAMERA_ROLES: Record<number, { label: string; description: string }> = {
+  0: { label: 'Finish line', description: 'Watches the player cross the finish line from its look-at offset.' },
+  1: { label: 'Fixed, watches the player', description: 'A replay camera that stays put and turns to follow the player.' },
+  2: { label: 'On a route, watches the player', description: 'A replay camera that slides along its route while turning to follow the player.' },
+  3: { label: 'Follows the kart', description: 'A replay camera that rides along behind the player.' },
+  4: { label: 'Opening shot, fixed', description: 'A shot of the opening flyover: stays put and pans from one point to another.' },
+  5: { label: 'Opening shot, moving', description: 'A shot of the opening flyover: pans between two points and moves along its route if it has one.' },
+  6: { label: 'Opening shot on a route', description: 'A shot of the opening flyover that travels along its route while it pans.' },
+  7: { label: 'Mini game (unused)', description: 'Not used by the game.' },
+  8: { label: 'Mission success (unused)', description: 'Not used by the game.' },
+  9: { label: 'Unknown (unused)', description: 'Not used by the game.' },
+};
+
+/** The role a camera plays, for the Details header. */
+export function getCameraRole(type: number): { label: string; description: string } {
+  return CAMERA_ROLES[type] ?? { label: `Camera type ${type}`, description: 'A camera type this editor does not know.' };
+}
+
+/** Dropdown entries for the role picker, grouped by when the game plays them. */
 export const CAMERA_TYPE_OPTIONS: CameraTypeOption[] = CAMERA_TYPES.map((info) => ({
   value: info.id,
-  label: `${info.label}`,
-  description: info.description,
+  label: getCameraRole(info.id).label,
+  description: getCameraRole(info.id).description,
   usage: info.usage,
 }));
 
 export const CAMERA_USAGE_GROUP_LABELS: Record<CameraTypeInfo['usage'], string> = {
-  opening: 'Opening pan (played before the race)',
-  replay: 'Replay / spectator',
+  opening: 'Opening flyover',
+  replay: 'Replays',
   goal: 'Finish line',
   unused: 'Not used by the game',
 };

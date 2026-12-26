@@ -1,7 +1,7 @@
 import { buildU8, parseU8, parseU8WithLayout, type U8Entry, type U8Layout } from './u8';
 import { decodeYaz0, encodeYaz0, isYaz0 } from './yaz0';
 import { GRAVITY_AREA_TYPE } from './gravityField';
-import { parseKmp, type KmpDocument, type KmpEntity } from './kmp';
+import { parseKmp, type KmpCheckpointLayout, type KmpDocument, type KmpEntity } from './kmp';
 import { readKmpFile, type KmpFile } from './kmpFile';
 import { validateKmpFile, validateTrackFiles, type ObjectResourceLookup, type TrackIssue } from './kmpValidation';
 import { parseKcl, type KclMesh } from './kcl';
@@ -37,6 +37,12 @@ export interface TrackDocument {
    * synchronous and does not have to reach back into the content browser.
    */
   meshImportSources?: Record<string, Uint8Array>;
+  /**
+   * The CKPT layout from before 3D checkpoints were turned on, so turning them off puts the
+   * original flag and bytes back (see setKmpCheckpoints3D). Kept on the document so undo/redo
+   * pairs it with the KMP bytes it belongs to.
+   */
+  checkpointLayoutBefore3D?: KmpCheckpointLayout;
 }
 
 /** Where in the archive the geometry the Model mode edits lives. */
@@ -163,6 +169,24 @@ export function replaceArchiveFile(track: TrackDocument, path: string, data: Uin
         )
       : [...track.archiveEntries, { type: 'file', path: normalizedPath, data }],
   };
+}
+
+export type RrConditionFile = 'enable.cobj' | 'enable.rgrp';
+
+export function hasRrConditionFile(track: TrackDocument, file: RrConditionFile): boolean {
+  return track.archiveEntries.some((entry) => entry.type === 'file' && normalizeArchivePath(entry.path) === file);
+}
+
+/** Retro Rewind checks for these files beside course.kmp before reading the condition bits. */
+export function setRrConditionFile(track: TrackDocument, file: RrConditionFile, enabled: boolean): TrackDocument {
+  if (enabled === hasRrConditionFile(track, file)) return track;
+  if (!enabled) return {
+    ...track,
+    archiveEntries: track.archiveEntries.filter((entry) => entry.type !== 'file' || normalizeArchivePath(entry.path) !== file),
+  };
+  const course = track.archiveEntries.find((entry) => entry.type === 'file' && normalizeArchivePath(entry.path) === 'course.kmp');
+  const path = course ? course.path.replace(/course\.kmp$/i, file) : `./${file}`;
+  return replaceArchiveFile(track, path, new Uint8Array([1]));
 }
 
 export interface ExportTrackOptions {
@@ -482,10 +506,10 @@ const ROUTE_REQUIRED_OBJECT_NAMES = new Map<number, string>([
   [0x010, 'sound_lift'],
   [0x015, 'sound_Mii'],
   [0x072, 'sunDS'],
-  [0x099, 'f_itembox'],
-  [0x0b6, 'MashBalloonGC'],
-  [0x0c3, 'CarA1'],
-  [0x0cc, 'basabasa'],
+  [0x0c9, 'f_itembox'],
+  [0x0ca, 'MashBalloonGC'],
+  [0x0cc, 'CarA1'],
+  [0x0cd, 'basabasa'],
   [0x0ce, 'HeyhoShipGBA'],
   [0x0cf, 'koopaBall'],
   [0x0d0, 'kart_truck'],
@@ -512,7 +536,8 @@ const ROUTE_REQUIRED_OBJECT_NAMES = new Map<number, string>([
   [0x0ec, 'cruiserR'],
   [0x0ed, 'bird'],
   [0x0ee, 'sin_itembox'],
-  [0x190, 'heyho2'],
+  [0x0f3, 'K_bomb_car1'],
+  [0x149, 'heyho2'],
   [0x191, 'kuribo'],
   [0x192, 'choropu'],
   [0x193, 'cow'],
@@ -520,9 +545,9 @@ const ROUTE_REQUIRED_OBJECT_NAMES = new Map<number, string>([
   [0x199, 'sanbo'],
   [0x19b, 'TruckWagon'],
   [0x19c, 'heyho'],
-  [0x1f5, 'DKship64'],
-  [0x253, 'venice_gondola'],
-  [0x257, 'RM_ring1'],
+  [0x200, 'DKship64'],
+  [0x20b, 'venice_gondola'],
+  [0x211, 'RM_ring1'],
 ]);
 
 export function validateTrack(track: TrackDocument, options: ValidateTrackOptions = {}): TrackIssue[] {

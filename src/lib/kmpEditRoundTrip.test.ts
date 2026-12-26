@@ -75,7 +75,7 @@ function applyEditorEdits(file: KmpFile): KmpFile {
 
   // Make the first object visible everywhere, exactly like the validation quick fix does.
   if (next.objects.length > 0) {
-    next = { ...next, objects: next.objects.map((object, index) => (index === 0 ? { ...object, presenceFlags: (object.presenceFlags & ~0x3f) | 0x3f } : object)) };
+    next = { ...next, objects: next.objects.map((object, index) => (index === 0 ? { ...object, presenceFlags: object.presenceFlags | 0x07 } : object)) };
   }
   return next;
 }

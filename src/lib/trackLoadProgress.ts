@@ -66,22 +66,20 @@ function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
-/**
- * Hands control back to the browser so it can paint.
- *
- * Not `scheduler.yield()`, and not a bare `requestAnimationFrame`: awaiting a promise resolved
- * *inside* a rAF callback resumes as a microtask still inside that callback, so the work after
- * the await runs before the frame is painted and the page stays frozen. Waiting for a frame and
- * then for a task after it is what actually lets a paint through.
- */
+/** Resume after paint, with a deadline for windows where frames are suspended. */
 export async function yieldToHost(): Promise<void> {
   await new Promise<void>((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        setTimeout(resolve, 0);
-      });
+    if (typeof requestAnimationFrame !== 'function' || globalThis.document?.hidden) {
+      setTimeout(resolve, 0);
       return;
     }
-    setTimeout(resolve, 0);
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(deadline);
+      setTimeout(resolve, 0);
+    });
+    const deadline = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve();
+    }, 50);
   });
 }

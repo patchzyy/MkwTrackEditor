@@ -1,8 +1,8 @@
-// Inspector for gravity field AREAs (type 71). The raw AREA bytes double as gravity settings
+// Details for gravity field AREAs (type 71). The raw AREA bytes double as gravity settings
 // (mode in routeIndex, volume / next gate in enemyIndex, flags at 0x2E), so this replaces the
 // generic AREA rows with purpose-built controls. Edits that span a whole path chain are applied
 // as one undo step.
-import { ArrowLeft, ArrowRight, Plus } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Plus, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
   GravityFlag,
@@ -29,7 +29,9 @@ import {
   type GravityAreaPatch,
   type GravityAreaRecord,
 } from '../../lib/gravityField';
-import { Button, NumberInput, SegmentedControl, Select } from '../components';
+import { Button, NumberInput, Select, Tooltip } from '../components';
+import { ActionsRow, NumberRow, SegmentRow } from '../inspector/fields/rows';
+import { DetailsCategory, PropertyRow } from '../inspector/PropertySheet';
 import './gravity.css';
 
 const STRENGTH_SLIDER_MAX = 300;
@@ -166,73 +168,119 @@ export function GravityFieldSection({
 
   return (
     <div className="gravityField" style={{ ['--gravity-color' as string]: color, ['--gravity-soft' as string]: rgb(mode, 0.14) }}>
-      <div className="gravityField__group">
-        <span className="gravityField__title">Field mode</span>
-        <div className="gravityField__modes" role="radiogroup" aria-label="Field mode">
-          {gravityModeOptions.map((option) => {
-            const active = option.value === mode;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={`gravityModeCard${active ? ' is-active' : ''}`}
-                style={{ ['--gravity-card' as string]: rgb(option.value) }}
-                title={option.description}
-                onClick={() => !active && onApplyPatches(planGravityModeChange(record, option.value))}
-              >
-                <ModeGlyph mode={option.value} />
-                <span>{option.label}</span>
-              </button>
-            );
-          })}
-        </div>
-        <p className="inspectorNote">{modeOption.description}</p>
-      </div>
-
-      {!isGate && (
-        <div className="gravityField__group">
-          <span className="gravityField__title">Volume</span>
-          <SegmentedControl
+      <DetailsCategory name="Gravity field">
+        <PropertyRow label="Pulls" help={modeOption.description} wide>
+          <span className="gravityField__modes" role="radiogroup" aria-label="Field mode">
+            {gravityModeOptions.map((option) => {
+              const active = option.value === mode;
+              return (
+                <Tooltip key={option.value} label={option.description} side="bottom">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`gravityModeCard${active ? ' is-active' : ''}`}
+                    style={{ ['--gravity-card' as string]: rgb(option.value) }}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      if (!active) onApplyPatches(planGravityModeChange(record, option.value));
+                    }}
+                  >
+                    <ModeGlyph mode={option.value} />
+                    <span>{option.label}</span>
+                  </button>
+                </Tooltip>
+              );
+            })}
+          </span>
+        </PropertyRow>
+        {!isGate && (
+          <SegmentRow
             label="Volume"
-            size="sm"
+            help="How far the field reaches."
             value={String(getGravityVolume(record))}
             options={gravityVolumeOptions.map((option) => ({ value: String(option.value), label: option.label, tooltip: option.description }))}
             onChange={(value) => onApplyPatches(planGravityVolumeChange(record, Number(value)))}
           />
-        </div>
-      )}
+        )}
+        <PropertyRow
+          label="Strength"
+          help="100% is normal gravity."
+          onReset={record.setting1 === 0 ? undefined : () => onApplyPatches([{ index: record.index, field: 'setting1', value: 0 }])}
+        >
+          <span className="gravityStrength">
+            <input
+              type="range"
+              aria-label="Gravity strength"
+              min={0}
+              max={STRENGTH_SLIDER_MAX}
+              step={5}
+              value={Math.min(STRENGTH_SLIDER_MAX, percent)}
+              onChange={(event) => setStrength(Number(event.currentTarget.value))}
+            />
+            <NumberInput label="Gravity strength percent" value={Math.round(percent * 10) / 10} min={0} max={1000} step={5} unit="%" onChange={setStrength} />
+          </span>
+        </PropertyRow>
+        <NumberRow
+          label="Blend in"
+          unit="frames"
+          help={`How long gravity takes to turn when a kart enters. ${record.setting2 === 0 ? 'Default: ' : ''}${(getGravityTransitionFrames(record.setting2) / 60).toFixed(2)} s.`}
+          value={record.setting2}
+          min={0}
+          max={600}
+          integer
+          defaultValue={0}
+          onChange={(value) => onApplyPatches([{ index: record.index, field: 'setting2', value: Math.max(0, Math.min(600, Math.round(value))) }])}
+        />
+        <SegmentRow
+          label="Resets"
+          help={(gravityResetOptions[resetOn ? 1 : 0]).description + chainNote}
+          value={resetOn ? 'exit' : 'land'}
+          options={gravityResetOptions.map((option) => ({ value: option.value ? 'exit' : 'land', label: option.label, tooltip: option.description }))}
+          onChange={(value) => onApplyPatches(planGravityFlagChange(records, record, GravityFlag.ResetOnExit, value === 'exit'))}
+        />
+        <SegmentRow
+          label="Camera"
+          help={(gravityCameraOptions[cameraUpright ? 1 : 0]).description + chainNote}
+          value={cameraUpright ? 'upright' : 'follow'}
+          options={gravityCameraOptions.map((option) => ({ value: option.value ? 'upright' : 'follow', label: option.label, tooltip: option.description }))}
+          onChange={(value) => onApplyPatches(planGravityFlagChange(records, record, GravityFlag.CameraWorldUp, value === 'upright'))}
+        />
+        {issues.map((issue, i) => (
+          <p className="detailsWarning" key={`gravity-issue-${i}`}>
+            <TriangleAlert size={12} aria-hidden="true" />
+            <span>
+              {issue.index === record.index ? '' : `Gravity field ${issue.index + 1}: `}
+              {issue.message}
+            </span>
+          </p>
+        ))}
+      </DetailsCategory>
 
       {isGate && (
-        <div className="gravityField__group">
-          <span className="gravityField__title">
-            Gate chain
-            <span className="gravityField__badge">{chain.length === 1 ? 'unlinked' : `gate ${position + 1} of ${ordered.length}`}</span>
-          </span>
+        <DetailsCategory name="Gate chain" badge={chain.length === 1 ? 'unlinked' : `gate ${position + 1} of ${ordered.length}`}>
           {ordered.length > 1 && (
-            <div className="gravityChain" aria-label="Gates in this chain">
-              {ordered.map((index, i) => (
-                <button
-                  key={index}
-                  type="button"
-                  className={`gravityChain__gate${index === record.index ? ' is-current' : ''}`}
-                  title={`Gravity field ${index + 1}`}
-                  onClick={() => index !== record.index && onSelectArea?.(index)}
-                >
-                  {i + 1}
-                </button>
-              ))}
-            </div>
+            <PropertyRow label="Gates">
+              <span className="gravityChain" aria-label="Gates in this chain">
+                {ordered.map((index, i) => (
+                  <button
+                    key={index}
+                    type="button"
+                    aria-label={`Gravity field ${index + 1}`}
+                    className={`gravityChain__gate${index === record.index ? ' is-current' : ''}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      if (index !== record.index) onSelectArea?.(index);
+                    }}
+                  >
+                    {i + 1}
+                  </button>
+                ))}
+              </span>
+            </PropertyRow>
           )}
-          <label className="gravityField__row">
-            <span>Next gate</span>
-            <Select
-              label="Next gate"
-              size="sm"
-              value={next >= 0 ? next : GRAVITY_PATH_END}
-              onChange={(value) => onApplyPatches(planGravityNextGate(records, record, Number(value)))}
-            >
+          <PropertyRow label="Next gate">
+            <Select label="Next gate" value={next >= 0 ? next : GRAVITY_PATH_END} onChange={(value) => onApplyPatches(planGravityNextGate(records, record, Number(value)))}>
               <option value={GRAVITY_PATH_END}>End of chain</option>
               {record.enemyIndex !== GRAVITY_PATH_END && next < 0 && <option value={record.enemyIndex}>Area {record.enemyIndex + 1} (not a gate)</option>}
               {gateOptions.map(({ index }) => (
@@ -241,88 +289,20 @@ export function GravityFieldSection({
                 </option>
               ))}
             </Select>
-          </label>
-          <div className="gravityField__actions">
-            <Button size="sm" variant="ghost" icon={<ArrowLeft size={14} />} disabled={previous < 0} disabledReason="This is the first gate" onClick={() => previous >= 0 && onSelectArea?.(previous)}>
+          </PropertyRow>
+          <ActionsRow>
+            <Button size="sm" icon={<ArrowLeft size={13} />} disabled={previous < 0} disabledReason="This is the first gate" onClick={() => previous >= 0 && onSelectArea?.(previous)}>
               Previous
             </Button>
-            <Button size="sm" variant="ghost" icon={<ArrowRight size={14} />} disabled={next < 0} disabledReason="This is the last gate" onClick={() => next >= 0 && onSelectArea?.(next)}>
+            <Button size="sm" icon={<ArrowRight size={13} />} disabled={next < 0} disabledReason="This is the last gate" onClick={() => next >= 0 && onSelectArea?.(next)}>
               Next
             </Button>
-            <Button size="sm" icon={<Plus size={14} />} disabled={!onExtendChain} tooltip="Add a gate after this one, further along the chain" onClick={onExtendChain}>
+            <Button size="sm" icon={<Plus size={13} />} disabled={!onExtendChain} tooltip="Add a gate after this one" onClick={onExtendChain}>
               Add gate
             </Button>
-          </div>
-        </div>
+          </ActionsRow>
+        </DetailsCategory>
       )}
-
-      <div className="gravityField__group">
-        <span className="gravityField__title">
-          Strength
-          <span className="gravityField__badge">{record.setting1 === 0 ? 'normal' : `${record.setting1} / 1300`}</span>
-        </span>
-        <div className="gravityStrength">
-          <input
-            type="range"
-            aria-label="Gravity strength"
-            min={0}
-            max={STRENGTH_SLIDER_MAX}
-            step={5}
-            value={Math.min(STRENGTH_SLIDER_MAX, percent)}
-            onChange={(event) => setStrength(Number(event.currentTarget.value))}
-          />
-          <NumberInput label="Gravity strength percent" value={Math.round(percent * 10) / 10} min={0} max={1000} step={5} unit="%" onChange={setStrength} />
-        </div>
-      </div>
-
-      <label className="gravityField__row">
-        <span>Transition</span>
-        <NumberInput
-          label="Transition frames"
-          value={record.setting2}
-          min={0}
-          max={600}
-          step={1}
-          unit="f"
-          onChange={(value) => onApplyPatches([{ index: record.index, field: 'setting2', value: Math.max(0, Math.min(600, Math.round(value))) }])}
-        />
-        <span className="gravityField__hint">
-          {record.setting2 === 0 ? 'default, ' : ''}
-          {(getGravityTransitionFrames(record.setting2) / 60).toFixed(2)} s blend on entering
-        </span>
-      </label>
-
-      <div className="gravityField__group">
-        <span className="gravityField__title">Gravity resets</span>
-        <SegmentedControl
-          label="Gravity resets"
-          size="sm"
-          value={resetOn ? 'exit' : 'land'}
-          options={gravityResetOptions.map((option) => ({ value: option.value ? 'exit' : 'land', label: option.label, tooltip: option.description }))}
-          onChange={(value) => onApplyPatches(planGravityFlagChange(records, record, GravityFlag.ResetOnExit, value === 'exit'))}
-        />
-        <p className="inspectorNote">{(gravityResetOptions[resetOn ? 1 : 0]).description + chainNote}</p>
-      </div>
-
-      <div className="gravityField__group">
-        <span className="gravityField__title">Camera</span>
-        <SegmentedControl
-          label="Camera"
-          size="sm"
-          value={cameraUpright ? 'upright' : 'follow'}
-          options={gravityCameraOptions.map((option) => ({ value: option.value ? 'upright' : 'follow', label: option.label, tooltip: option.description }))}
-          onChange={(value) => onApplyPatches(planGravityFlagChange(records, record, GravityFlag.CameraWorldUp, value === 'upright'))}
-        />
-        <p className="inspectorNote">{(gravityCameraOptions[cameraUpright ? 1 : 0]).description + chainNote}</p>
-      </div>
-
-      {issues.map((issue, i) => (
-        <p className="inspectorNote is-warning" key={`gravity-issue-${i}`}>
-          {issue.index === record.index ? '' : `Gravity field ${issue.index + 1}: `}
-          {issue.message}
-        </p>
-      ))}
-      <p className="inspectorNote">Higher overlap priority (Advanced) wins where gravity fields overlap.</p>
     </div>
   );
 }

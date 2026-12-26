@@ -20,10 +20,12 @@ ObjectHeyho::ObjectHeyho(const System::MapdataGeoObj &params)
     // The object should speed up as we approach the low point and slow down as we leave it
     // We form an acceleration constant so multiplying with (pos - center) gives v^2
     // This way, we can inversely correlate height difference with speed
-    ASSERT(m_apex - m_midpoint.y > std::numeric_limits<f32>::epsilon());
     f32 maxVel = static_cast<f32>(static_cast<s16>(params.setting(0)));
     m_maxVelSq = maxVel * maxVel;
-    m_accel = m_maxVelSq / (m_apex - m_midpoint.y);
+    // KINOKO-PATCH(mkw-track-editor): retail divides by the drop even when the route is flat and
+    // ends up with an infinite acceleration. A flat route just runs at full speed.
+    f32 drop = m_apex - m_midpoint.y;
+    m_accel = drop > std::numeric_limits<f32>::epsilon() ? m_maxVelSq / drop : 0.0f;
 }
 
 /// @addr{0x806CEB24}

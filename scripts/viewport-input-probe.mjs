@@ -110,7 +110,7 @@ function finish(code) {
 const BUTTON_MASK = { none: 0, left: 1, right: 2, middle: 4 };
 let heldButtons = 0;
 
-async function dispatchMouse(type, x, y, { button = 'none', clickCount = 0, buttons } = {}) {
+async function dispatchMouse(type, x, y, { button = 'none', clickCount = 0, buttons, modifiers = 0 } = {}) {
   await send('Input.dispatchMouseEvent', {
     type,
     x: Math.round(x),
@@ -118,6 +118,7 @@ async function dispatchMouse(type, x, y, { button = 'none', clickCount = 0, butt
     button,
     buttons: buttons ?? heldButtons,
     clickCount,
+    modifiers,
     pointerType: 'mouse',
   });
 }
@@ -130,15 +131,16 @@ const mouse = {
   async down(x, y, options = {}) {
     const button = options.button ?? 'left';
     // A real press is preceded by a move, exactly like a user's hand.
-    await dispatchMouse('mouseMoved', x, y, { button: 'none' });
+    const modifiers = options.modifiers ?? 0;
+    await dispatchMouse('mouseMoved', x, y, { button: 'none', modifiers });
     heldButtons |= BUTTON_MASK[button];
-    await dispatchMouse('mousePressed', x, y, { button, clickCount: 1 });
+    await dispatchMouse('mousePressed', x, y, { button, clickCount: 1, modifiers });
     await sleep(options.settle ?? 30);
   },
   async up(x, y, options = {}) {
     const button = options.button ?? 'left';
     heldButtons &= ~BUTTON_MASK[button];
-    await dispatchMouse('mouseReleased', x, y, { button, clickCount: 1 });
+    await dispatchMouse('mouseReleased', x, y, { button, clickCount: 1, modifiers: options.modifiers ?? 0 });
     await sleep(options.settle ?? 30);
   },
   async click(x, y, options = {}) {
@@ -149,14 +151,15 @@ const mouse = {
   async drag(from, to, options = {}) {
     const steps = options.steps ?? 10;
     const button = options.button ?? 'left';
-    await mouse.down(from[0], from[1], { button });
+    const modifiers = options.modifiers ?? 0;
+    await mouse.down(from[0], from[1], { button, modifiers });
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      await dispatchMouse('mouseMoved', from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t, { button });
+      await dispatchMouse('mouseMoved', from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t, { button, modifiers });
       await sleep(options.stepDelay ?? 24);
     }
     if (options.release === false) return;
-    await mouse.up(to[0], to[1], { button });
+    await mouse.up(to[0], to[1], { button, modifiers });
   },
   async wheel(x, y, deltaY) {
     await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Math.round(x), y: Math.round(y), deltaX: 0, deltaY, pointerType: 'mouse' });

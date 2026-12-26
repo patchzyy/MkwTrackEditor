@@ -1,4 +1,4 @@
-// Probe body for scripts/camera-ui-probe.mjs: proves a component edit in Model mode moves only
+// Probe body for scripts/camera-ui-probe.mjs: proves a component edit in the viewport moves only
 // the component it targets, on screen and in the geometry.
 //
 //   node scripts/camera-ui-probe.mjs "http://127.0.0.1:5192/?track=/dev-tracks/Z0.szs" scripts/probe-component-split.js
@@ -46,15 +46,8 @@ const round = (v) => Math.round(v * 100) / 100;
 const boundsKey = (b) => (b ? [b.min, b.max].map((p) => [round(p.x), round(p.y), round(p.z)].join(',')).join('|') + `#${b.triangleCount}` : 'none');
 
 // Park the free camera on the track's opening shot so the geometry is actually in view.
-clickText('Camera');
-await sleep(1200);
-qa('.cameraRow')[0]?.click();
-await sleep(900);
-out.framed = clickText('Look from camera', '.inspector button');
-await sleep(1500);
-
-clickText('Model');
-await sleep(2500);
+const { frameOpeningShot } = await import('/scripts/editor-probe-helpers.js');
+out.framed = await frameOpeningShot(mkw);
 mkw.setMeshGranularity('component');
 await sleep(300);
 

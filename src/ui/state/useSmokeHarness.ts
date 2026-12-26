@@ -55,7 +55,7 @@ export function useSmokeHarness({
         commonLoadStatus,
         rendererStatus,
         loaded: track !== null,
-        rendered: rendererStatus.toLowerCase().includes('sigma'),
+        rendered: document.querySelector('.rendererStatus[data-ready="true"]') !== null,
         hasCommonArchiveLoaded: commonArchive !== null,
         commonObjectCount: commonArchive?.objFlow.entries.length ?? 0,
         commonSummaryCount: Object.keys(commonBrresSummaries).length,
@@ -67,11 +67,10 @@ export function useSmokeHarness({
         hasSmokeSelectedGobjSnapped: document.querySelector('[data-smoke-selected-gobj-snapped="yes"]') !== null,
         hasSmokeMouseLook: document.querySelector('[data-smoke-mouselook="yes"]') !== null,
         hasSmokeUndoRedo: smokeUndoRedoWorked === 'yes',
-        hasAvailableObjectResource: document.querySelector('.thumbnail.objectPreview[data-state="available"]') !== null,
-        hasObjectThumbnailImage:
-          document.querySelector('.thumbnail.objectPreview[data-state="available"][data-preview="image"] img[src^="data:image/png;base64,"]') !== null,
-        hasInspectorToggle: document.querySelector('[aria-label="Hide inspector"], [aria-label="Show inspector"]') !== null,
-        hasContentBrowserToggle: document.querySelector('[aria-label="Collapse content browser"], [aria-label="Expand content browser"]') !== null,
+        hasAvailableObjectResource: document.querySelector('.cbTile[data-type="object"] .cbThumb:is([data-state="pending"], [data-state="image"])') !== null,
+        hasObjectThumbnailImage: document.querySelector('.cbTile[data-type="object"] .cbThumb[data-state="image"] img[src^="data:image/png;base64,"]') !== null,
+        hasInspectorToggle: document.querySelector('button[aria-label="Hide the side panels"]') !== null,
+        hasContentBrowserToggle: document.querySelector('button[role="tab"][data-drawer-tab="content"]') !== null,
       };
       const ready =
         report.loaded &&
@@ -106,39 +105,24 @@ export function useSmokeHarness({
     };
   }, [smokeCallbackUrl, status, commonLoadStatus, track, commonArchive, commonBrresSummaries, courseAssetDb, smokeUndoRedoWorked]);
 
+  // The undo/redo self-test edits the track, so it only runs for the automated smoke run that
+  // reports it, never for someone just viewing a `?smokeTrack=` page.
   useEffect(() => {
-    if (!smokeMode || smokeUndoRedoStartedRef.current || !track?.kmp || !selected || selected.section !== 'GOBJ') return;
+    if (!smokeMode || !smokeCallbackUrl || smokeUndoRedoStartedRef.current || !track?.kmp || !selected || selected.section !== 'GOBJ') return;
     const beforeCount = countSectionEntities(track.kmp.entities, 'GOBJ');
     if (beforeCount === 0) return;
     smokeUndoRedoStartedRef.current = true;
-    setSmokeUndoRedoWorked('pending');
+    // History updates trackRef synchronously. A track change would cancel a scheduled frame.
+    const objectCount = () => countSectionEntities(trackRef.current?.kmp?.entities ?? [], 'GOBJ');
     copySelectedEntity();
     duplicateSelectedEntity();
-
-    const frame1 = window.requestAnimationFrame(() => {
-      const afterDuplicateCount = countSectionEntities(trackRef.current?.kmp?.entities ?? [], 'GOBJ');
-      if (afterDuplicateCount !== beforeCount + 1) {
-        setSmokeUndoRedoWorked('no');
-        return;
-      }
-      undoEdit();
-      const frame2 = window.requestAnimationFrame(() => {
-        const afterUndoCount = countSectionEntities(trackRef.current?.kmp?.entities ?? [], 'GOBJ');
-        if (afterUndoCount !== beforeCount) {
-          setSmokeUndoRedoWorked('no');
-          return;
-        }
-        redoEdit();
-        const frame3 = window.requestAnimationFrame(() => {
-          const afterRedoCount = countSectionEntities(trackRef.current?.kmp?.entities ?? [], 'GOBJ');
-          setSmokeUndoRedoWorked(afterRedoCount === beforeCount + 1 ? 'yes' : 'no');
-        });
-        return () => window.cancelAnimationFrame(frame3);
-      });
-      return () => window.cancelAnimationFrame(frame2);
-    });
-
-    return () => window.cancelAnimationFrame(frame1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [smokeMode, selected, track]);
+    if (objectCount() !== beforeCount + 1) {
+      setSmokeUndoRedoWorked('no');
+      return;
+    }
+    undoEdit();
+    const restored = objectCount() === beforeCount;
+    redoEdit();
+    setSmokeUndoRedoWorked(restored && objectCount() === beforeCount + 1 ? 'yes' : 'no');
+  }, [smokeMode, smokeCallbackUrl, selected, track, trackRef, copySelectedEntity, duplicateSelectedEntity, undoEdit, redoEdit]);
 }

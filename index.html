@@ -3,8 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#151515" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Edit Mario Kart Wii tracks in the browser: objects, routes, checkpoints, cameras and materials." />
     <link rel="icon" type="image/png" href="%BASE_URL%favicon.png" />
     <title>MKW Track Editor</title>
+    <!-- Paint the window colour before the stylesheet loads, so there is no white flash. -->
+    <style>
+      html,
+      body {
+        background: #151515;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

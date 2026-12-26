@@ -31,9 +31,13 @@ export function KbdSequence({ shortcut }: { shortcut?: string | null }) {
  * Hover/focus tooltip. Positioned with fixed coordinates in a portal so panels with
  * `overflow: hidden` cannot clip it. Falls back to the native `title` when the tooltip is
  * disabled, and always mirrors the label into `aria-describedby`.
+ *
+ * With a `description` it is Unreal's two-part tooltip: `label` as the title line, the
+ * description as a muted body under it.
  */
 export function Tooltip({
   label,
+  description,
   shortcut,
   side = 'bottom',
   disabled = false,
@@ -41,6 +45,7 @@ export function Tooltip({
   className,
 }: {
   label: ReactNode;
+  description?: ReactNode;
   shortcut?: string | null;
   side?: TooltipSide;
   disabled?: boolean;
@@ -60,7 +65,7 @@ export function Tooltip({
 
   const place = useCallback(() => {
     const anchor = anchorRef.current;
-    if (!anchor) return;
+    if (!anchor || anchor.querySelector('[aria-haspopup][aria-expanded="true"]')) return;
     const rect = anchor.getBoundingClientRect();
     const top =
       side === 'top' ? rect.top - GAP : side === 'bottom' ? rect.bottom + GAP : rect.top + rect.height / 2;
@@ -100,6 +105,7 @@ export function Tooltip({
   }, [close, position]);
 
   const plainLabel = typeof label === 'string' ? (shortcut ? `${label} (${shortcut})` : label) : undefined;
+  const hasDescription = description !== undefined && description !== null && description !== '';
 
   return (
     <span
@@ -110,7 +116,10 @@ export function Tooltip({
         open(false);
       }}
       onPointerLeave={close}
-      onFocusCapture={() => open(true)}
+      onPointerDownCapture={close}
+      onFocusCapture={(event) => {
+        if (event.target.matches(':focus-visible')) open(true);
+      }}
       onBlurCapture={close}
       aria-describedby={position ? tooltipId : undefined}
       title={disabled ? plainLabel : undefined}
@@ -122,12 +131,24 @@ export function Tooltip({
           <span
             id={tooltipId}
             role="tooltip"
-            className="uiTooltip"
+            className={hasDescription ? 'uiTooltip uiTooltip--rich' : 'uiTooltip'}
             data-side={side}
             style={{ top: `${position.top}px`, left: `${position.left}px` }}
           >
-            <span className="uiTooltipLabel">{label}</span>
-            <KbdSequence shortcut={shortcut} />
+            {hasDescription ? (
+              <>
+                <span className="uiTooltipTitle">
+                  <span className="uiTooltipLabel">{label}</span>
+                  <KbdSequence shortcut={shortcut} />
+                </span>
+                <span className="uiTooltipBody">{description}</span>
+              </>
+            ) : (
+              <>
+                <span className="uiTooltipLabel">{label}</span>
+                <KbdSequence shortcut={shortcut} />
+              </>
+            )}
           </span>,
           document.body,
         )}

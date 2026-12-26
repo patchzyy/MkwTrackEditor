@@ -5,22 +5,28 @@ function classNames(...values: Array<string | false | null | undefined>): string
 }
 
 /**
- * Horizontal strip of controls. `floating` gives the translucent, blurred look used for the
- * overlays that sit on top of the 3D viewport.
+ * Horizontal strip of controls.
+ *
+ * - `variant="inline"` (default): just a row, no chrome.
+ * - `variant="bar"`: Unreal's main toolbar row, a full-width strip of icon + label buttons.
+ * - `variant="floating"` (or `floating`): the dark chrome that sits over the 3D viewport.
  */
 export function Toolbar({
   label,
   floating = false,
+  variant,
   className,
   children,
 }: {
   label: string;
   floating?: boolean;
+  variant?: 'inline' | 'bar' | 'floating';
   className?: string;
   children: ReactNode;
 }) {
+  const resolved = variant ?? (floating ? 'floating' : 'inline');
   return (
-    <div className={classNames('uiToolbar', floating && 'uiToolbar--floating', className)} role="toolbar" aria-label={label}>
+    <div className={classNames('uiToolbar', resolved !== 'inline' && `uiToolbar--${resolved}`, className)} role="toolbar" aria-label={label}>
       {children}
     </div>
   );

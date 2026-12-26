@@ -1,25 +1,26 @@
-import { AlertTriangle, ChevronRight, Palette, Plus, Waypoints } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import type { GxMaterialDoc, GxMaterialRef, GxMaterialSummary, GxTextureSummary, MaterialIssue } from '../../lib/gxMaterial';
+import { AlertTriangle, ArrowLeft, ChevronRight, Copy, Palette, Plus, RotateCcw, Waypoints } from 'lucide-react';
+import { useMemo } from 'react';
+import type { CompiledShader, GxMaterialAnimDoc, GxMaterialDoc, GxMaterialRef, GxMaterialSummary, GxTextureSummary, MaterialIssue } from '../../lib/gxMaterial';
 import type { VisualTextureInfo } from '../visual/visualArchive';
-import { Button, EmptyState } from '../components';
+import { Button } from '../components';
 import { InspectorHeader } from '../inspector/InspectorHeader';
-import { DetailsCategory } from '../inspector/PropertySheet';
+import { materialLabel } from '../assetLabels';
+import { DetailsCategory, DetailsEmpty, DetailsSheet } from '../inspector/PropertySheet';
 import { TexturePreview } from '../visual/TexturePreview';
+import type { GraphNodeChange } from './AnimationNodeDetails';
 import { GraphNodeDetails } from './GraphNodeDetails';
 import { NODE_SUMMARY, nodeCaption, nodeTitle, type EditorGraphNode, type EditorShaderGraph } from './graphModel';
-import { addLayer, MAX_SAMPLERS } from './materialDoc';
-import { TextureLayerDetails, TextureList } from './sections/LayersSection';
-import { NodeMaterialField } from './sections/NodeMaterialField';
-import { ShadingSection } from './sections/ShadingSection';
-import { SimpleColorsSection } from './sections/SimpleColorsSection';
-import { SurfaceSection } from './sections/SurfaceSection';
-import { TransparencySection } from './sections/TransparencySection';
-import { describeMaterial } from './materialSimple';
+import type { MaterialEdit } from './looks';
+import { addLayer, MAX_SAMPLERS, patchSampler } from './materialDoc';
+import { nodeViews } from './nodes/views';
+import { AppearanceCategory, BlockedLine, LookCategory, MaterialAdvancedCategory, materialFacts, TexturesCategory } from './SimpleMaterialSections';
 import { useArchiveTextures } from './useArchiveTextures';
+import { useSimpleMaterial } from './useSimpleMaterial';
 import './details.css';
 
 export type MaterialDocChange = (next: GxMaterialDoc, options?: { transient?: boolean; status?: string }) => void;
+
+export type ImportLayer = (texture: ImportedTexture, index: number) => boolean;
 
 export interface ImportedTexture {
   name: string;
@@ -32,11 +33,11 @@ export interface ImportedTexture {
 
 export interface MaterialInspectorProps {
   materialRef: GxMaterialRef | null;
+  displayName?: string;
   doc: GxMaterialDoc | null;
   /**
    * What is wrong with `doc` right now (`collectMaterialIssues`). Retail materials really do ship
-   * with defects — a stage sampling a texture slot the material has no layer for — so these are
-   * shown, not blocked; `applyMaterial` only refuses the ones the edit introduced.
+   * with defects, so these are listed under Advanced, not blocked.
    */
   issues: readonly MaterialIssue[];
   summary: GxMaterialSummary | null;
@@ -45,185 +46,134 @@ export interface MaterialInspectorProps {
   archiveBytes: Uint8Array | null;
   meshCount: number;
   onChange: MaterialDocChange;
-  onImportTexture: (texture: ImportedTexture) => boolean;
+  onImportTexture?: (texture: ImportedTexture) => boolean;
   hasTrack: boolean;
-  /** The shader graph on screen. Without one the panel only ever shows the material overview. */
+  /** The shader graph on screen. Without one the material's steps are read back into a graph here. */
   graph?: EditorShaderGraph | null;
-  /** What is selected in the graph; drives which details are shown. */
+  /** The material's animations, so a look can tell a moving material and write its motion. */
+  animations?: GxMaterialAnimDoc | null;
+  /** What is selected in the graph; one node shows that node's details. */
   selectedNodeIds?: readonly string[];
   /** Selects these nodes in the graph (and frames them). An empty list goes back to the material. */
   onSelectNodes?: (nodeIds: string[]) => void;
-  /** Replaces one node in the graph, as one undoable graph edit. */
-  onChangeNode?: (next: EditorGraphNode) => void;
+  /** Replaces one node in the graph, as one undoable graph edit (a drag sends transient versions first). */
+  onChangeNode?: GraphNodeChange;
+  /** Replaces the whole graph, as one undoable edit. */
+  onChangeGraph?: (next: EditorShaderGraph) => void;
+  /** The latest compile, for what the compiler chose and its messages. */
+  compiled?: CompiledShader | null;
+  /**
+   * Writes a compound edit (a look, a tint splice, an added scroll) as one undo step: new textures
+   * into the archive, then the graph, then the material and its animations. Without it the edit
+   * is written through `onImportTexture`, `onChangeGraph` and `onChange`, which may record several.
+   */
+  onEdit?: (edit: MaterialEdit) => boolean | void;
+  /** Opens the shader graph on this material. */
+  onEditShaderGraph?: () => void;
+  /** Writes an image over a texture in place (same size, format and mips). */
+  onReplaceTexture?: (textureName: string, file: File) => Promise<boolean> | boolean;
+  /** Saves a texture as a PNG. */
+  onSaveTexture?: (textureName: string) => void;
+  /** Bumped when texture pixels change, so the thumbnails redraw. */
+  textureRevision?: number;
+  /** "Reset to original" in the header menu: the material as it was when the file was opened. */
+  onResetMaterial?: () => void;
+  /** "Copy look to other materials" in the header menu. */
+  onCopyLook?: () => void;
 }
 
 /**
- * The right-hand **Details** panel for the selected material, shaped like Unreal's material
- * editor: it shows whatever is selected in the shader graph.
+ * The Details panel for a material, simple first: a header saying what it is, the Look gallery,
+ * one card per texture, Appearance (tint, blend, two-sided, lit and the look's own controls), and
+ * one collapsed Advanced category with every hardware-level section. With the shader graph open, a
+ * selected node shows that node's details instead, with a way back to the material.
  *
- * - **Nothing selected** (or the Material output node): the material itself — its name, what it
- *   looks like in one line, a compact list of its textures, and the simple Transparency /
- *   Lighting / Colours / Surface sections.
- * - **A texture node**: that one texture — a big preview, replace and export, tiling, sampling,
- *   placement — then the node's own fields.
- * - **Any other node**: the material value it stands for, when it stands for one (a Colour node's
- *   colour, a Vertex colour node's lighting), then the node's own fields.
- * - **Several nodes**: how many, and a way to pick one.
- *
- * Every section is **simple by default, advanced on demand**: it leads with the choices an author
- * actually makes, in words, and keeps the hardware state behind an `AdvancedBlock` that remembers
- * whether it was open. The mapping from a friendly control to the fields underneath lives in
- * `materialSimple.ts`, with tests — including the one that matters most, that reading a value
- * and writing it straight back changes nothing at all.
- *
- * Every control writes a whole new `GxMaterialDoc` through `onChange` (or a whole new node through
- * `onChangeNode`); nothing here knows what a byte is.
+ * Every control writes a whole new `GxMaterialDoc` (or one `MaterialEdit`); nothing here knows
+ * what a byte is.
  */
-export function MaterialInspector({
-  materialRef,
-  doc,
-  issues,
-  summary,
-  textures,
-  archivePath,
-  archiveBytes,
-  meshCount,
-  onChange,
-  onImportTexture,
-  hasTrack,
-  graph = null,
-  selectedNodeIds = [],
-  onSelectNodes,
-  onChangeNode,
-}: MaterialInspectorProps) {
+export function MaterialInspector(props: MaterialInspectorProps) {
+  const {
+    materialRef,
+    doc,
+    textures,
+    archivePath,
+    archiveBytes,
+    onChange,
+    onImportTexture,
+    hasTrack,
+    graph = null,
+    selectedNodeIds = [],
+    onSelectNodes,
+    onChangeNode,
+    onChangeGraph,
+    compiled = null,
+  } = props;
   const textureInfos = useArchiveTextures(archiveBytes, textures);
-  // A texture opened from the list when no node in the graph samples it — there is nothing to
-  // select, but its settings still have to be reachable.
-  const [openLayer, setOpenLayer] = useState<number | null>(null);
-  const materialKey = materialRef ? `${materialRef.archivePath}|${materialRef.modelName}|${materialRef.materialName}` : '';
-  const selectionKey = selectedNodeIds.join(',');
-  useEffect(() => setOpenLayer(null), [materialKey, selectionKey]);
 
-  if (!hasTrack) {
-    return (
-      <div className="materialInspector">
-        <EmptyState
-          icon={<Palette size={22} />}
-          title="No track loaded"
-          description="Open a .szs course archive, then click something in the viewport."
-        />
-      </div>
-    );
+  if (!hasTrack || !materialRef || !doc) {
+    return <DetailsEmpty icon={<Palette size={14} />}>{hasTrack ? 'No material selected' : 'No file open'}</DetailsEmpty>;
   }
 
-  if (!materialRef || !doc) {
-    return (
-      <div className="materialInspector">
-        <EmptyState
-          icon={<Palette size={22} />}
-          title="No material selected"
-          description="Click anything in the viewport to edit its textures, colours and shader."
-        />
-      </div>
-    );
-  }
-
+  const importLayer: ImportLayer = (texture, index) => {
+    const next = patchSampler(doc, index, { texture: texture.name });
+    const status = `Layer ${index + 1} is now ${texture.name}.`;
+    if (props.onEdit) return props.onEdit({ doc: next, newTextures: [texture], status }) !== false;
+    if (!onImportTexture?.(texture)) return false;
+    onChange(next, { status });
+    return true;
+  };
   const selectedNodes = graph ? graph.nodes.filter((node) => selectedNodeIds.includes(node.id)) : [];
   const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
   // The output node *is* the material, so selecting it shows the material, as in Unreal.
   const focusNode = single && single.type !== 'output' ? single : null;
+  const backToMaterial = onSelectNodes ? () => onSelectNodes([]) : undefined;
+  const displayName = props.displayName ?? materialLabel(doc.name, doc.samplers.map((sampler) => sampler.texture), props.summary?.index ?? 0);
 
-  const openTexture = (index: number) => {
-    const node = graph?.nodes.find((candidate) => candidate.type === 'texture' && candidate.sampler === index);
-    if (node && onSelectNodes) onSelectNodes([node.id]);
-    else setOpenLayer(index);
-  };
-  const backToMaterial = () => {
-    setOpenLayer(null);
-    if (selectedNodeIds.length > 0) onSelectNodes?.([]);
-  };
-
-  const crumb = focusNode
-    ? nodeHeading(focusNode, doc)
-    : selectedNodes.length > 1
-      ? `${selectedNodes.length} nodes`
-      : openLayer !== null && doc.samplers[openLayer]
-        ? `Texture ${openLayer + 1} · ${doc.samplers[openLayer].texture || 'none'}`
-        : null;
-
-  let body;
   if (focusNode) {
-    body = (
-      <NodeDetails
-        node={focusNode}
-        graph={graph}
-        doc={doc}
-        textureInfos={textureInfos}
-        archivePath={archivePath}
-        archiveBytes={archiveBytes}
-        onChange={onChange}
-        onImportTexture={onImportTexture}
-        onChangeNode={onChangeNode}
-      />
-    );
-  } else if (selectedNodes.length > 1) {
-    body = <MultiSelection nodes={selectedNodes} doc={doc} onSelectNodes={onSelectNodes} />;
-  } else if (openLayer !== null && doc.samplers[openLayer]) {
-    body = (
-      <TextureLayerDetails
-        index={openLayer}
-        doc={doc}
-        textures={textureInfos}
-        archivePath={archivePath}
-        archiveBytes={archiveBytes}
-        onChange={onChange}
-        onImportTexture={onImportTexture}
-      />
-    );
-  } else {
-    body = (
-      <MaterialOverview
-        materialRef={materialRef}
-        doc={doc}
-        issues={issues}
-        summary={summary}
-        textureInfos={textureInfos}
-        archivePath={archivePath}
-        archiveBytes={archiveBytes}
-        meshCount={meshCount}
-        onChange={onChange}
-        onOpenTexture={openTexture}
-        hasGraph={graph !== null && onSelectNodes !== undefined}
-      />
+    return (
+      <DetailsSheet className="materialInspector" header={<BackBar name={displayName} onBack={backToMaterial} />}>
+        <NodeDetails
+          node={focusNode}
+          graph={graph}
+          doc={doc}
+          textureInfos={textureInfos}
+          archivePath={archivePath}
+          archiveBytes={archiveBytes}
+          onChange={onChange}
+          onImportTexture={importLayer}
+          onReplaceTexture={props.onReplaceTexture}
+          onChangeNode={onChangeNode}
+          onChangeGraph={onChangeGraph}
+          onSelectNodes={onSelectNodes}
+          compiled={compiled}
+        />
+      </DetailsSheet>
     );
   }
+  if (selectedNodes.length > 1) {
+    return (
+      <DetailsSheet className="materialInspector" header={<BackBar name={displayName} onBack={backToMaterial} />}>
+        <MultiSelection nodes={selectedNodes} doc={doc} onSelectNodes={onSelectNodes} />
+      </DetailsSheet>
+    );
+  }
+  return <MaterialOverview {...props} displayName={displayName} importLayer={importLayer} doc={doc} materialRef={materialRef} textureInfos={textureInfos} />;
+}
 
+/** "← body": back from a node to the material it belongs to. */
+function BackBar({ name, onBack }: { name: string; onBack?: () => void }) {
   return (
-    <div className="materialInspector detailsPanel">
-      {crumb !== null && (
-        <nav className="detailsCrumbs" aria-label="Details path">
-          <button type="button" className="detailsCrumb" title="Back to the material's settings" onClick={backToMaterial}>
-            {doc.name}
-          </button>
-          <ChevronRight size={12} aria-hidden="true" />
-          <span className="detailsCrumb is-current" aria-current="page">
-            {crumb}
-          </span>
-        </nav>
-      )}
-      {body}
+    <div className="materialBackBar">
+      <Button size="sm" variant="ghost" icon={<ArrowLeft size={13} />} disabled={!onBack} onClick={onBack} tooltip="Back to the material">
+        {name}
+      </Button>
     </div>
   );
 }
 
-/** "Texture 1 · road_tex", "Colour 2", "Multiply" — what the node is, in the graph's own words. */
-function nodeHeading(node: EditorGraphNode, doc: GxMaterialDoc): string {
-  const caption = nodeCaption(node, doc);
-  return caption ? `${nodeTitle(node)} · ${caption}` : nodeTitle(node);
-}
-
 function MaterialOverview({
-  materialRef,
+  importLayer,
+  displayName,
   doc,
   issues,
   summary,
@@ -232,94 +182,84 @@ function MaterialOverview({
   archiveBytes,
   meshCount,
   onChange,
-  onOpenTexture,
-  hasGraph,
-}: {
-  materialRef: GxMaterialRef;
-  doc: GxMaterialDoc;
-  issues: readonly MaterialIssue[];
-  summary: GxMaterialSummary | null;
-  textureInfos: VisualTextureInfo[];
-  archivePath: string;
-  archiveBytes: Uint8Array | null;
-  meshCount: number;
-  onChange: MaterialDocChange;
-  onOpenTexture: (index: number) => void;
-  hasGraph: boolean;
-}) {
+  onImportTexture,
+  graph = null,
+  animations = null,
+  onChangeGraph,
+  onEdit,
+  onEditShaderGraph,
+  onReplaceTexture,
+  onSaveTexture,
+  textureRevision = 0,
+  onResetMaterial,
+  onCopyLook,
+}: MaterialInspectorProps & { importLayer: ImportLayer; materialRef: GxMaterialRef; doc: GxMaterialDoc; textureInfos: VisualTextureInfo[] }) {
+  const textureNames = useMemo(() => textureInfos.map((texture) => texture.name), [textureInfos]);
+  const material = useSimpleMaterial({
+    doc,
+    graph,
+    animations,
+    archivePath,
+    archiveBytes,
+    textureNames,
+    onEdit,
+    onChange,
+    onChangeGraph,
+    onImportTexture,
+  });
+  const main = textureInfos.find((entry) => entry.name === doc.samplers[0]?.texture) ?? null;
+  const menu = [
+    ...(onResetMaterial ? [{ id: 'reset', label: 'Reset to original', icon: <RotateCcw size={14} />, onSelect: onResetMaterial }] : []),
+    ...(onCopyLook ? [{ id: 'copy', label: 'Copy look to other materials', icon: <Copy size={14} />, onSelect: onCopyLook }] : []),
+  ];
   return (
-    <>
-      <InspectorHeader
-        title={
-          <input
-            className="materialNameInput"
-            type="text"
-            value={doc.name}
-            aria-label="Material name"
-            title="Renaming rewrites every reference to this material in the model."
-            onChange={(event) => onChange({ ...doc, name: event.currentTarget.value }, { transient: true })}
-            onBlur={(event) => onChange({ ...doc, name: event.currentTarget.value }, { status: `Renamed the material to ${event.currentTarget.value}.` })}
-          />
-        }
-        typeName={describeMaterial(doc).replace(/.$/, '')}
-        badge={meshCount > 1 ? `${meshCount} meshes` : undefined}
-        description={
-          meshCount > 1
-            ? `This material paints ${meshCount} meshes of ${materialRef.modelName}. Changing it changes all of them.${hasGraph ? ' Click a node in the shader graph to see just its settings here.' : ''}`
-            : hasGraph
-              ? 'Click a node in the shader graph to see just its settings here.'
-              : undefined
-        }
-        media={
-          <TexturePreview
-            archivePath={archivePath}
-            archiveBytes={archiveBytes}
-            texture={textureInfos.find((entry) => entry.name === doc.samplers[0]?.texture) ?? null}
-            revision={0}
-          />
-        }
-        sections={[]}
-      />
-
-      {issues.length > 0 && (
-        <div className="materialIssues" role="status">
-          <AlertTriangle size={13} aria-hidden="true" />
-          <ul>
-            {issues.map((issue) => (
-              <li key={issue.code}>{issue.message}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <DetailsCategory name="Textures" badge={doc.samplers.length}>
-        <TextureList
-          doc={doc}
-          textures={textureInfos}
-          archivePath={archivePath}
-          archiveBytes={archiveBytes}
-          onChange={onChange}
-          onOpenLayer={onOpenTexture}
+    <DetailsSheet
+      className="materialInspector"
+      header={
+        <InspectorHeader
+          title={doc.name}
+          displayName={displayName}
+          onRename={(name) => onChange({ ...doc, name }, { status: `Renamed the material to ${name}.` })}
+          typeName={materialFacts(doc, material.ctx?.graph ?? null)}
+          badge={meshCount > 1 ? `${meshCount} meshes` : undefined}
+          description={material.current ? `${material.current.title} look. ${material.current.description}` : undefined}
+          media={main ? <TexturePreview archivePath={archivePath} archiveBytes={archiveBytes} texture={main} revision={textureRevision} /> : <Palette size={18} aria-hidden="true" />}
+          sections={[{ id: 'material', items: menu }]}
         />
-      </DetailsCategory>
-
-      <DetailsCategory name="Transparency">
-        <TransparencySection doc={doc} onChange={onChange} />
-      </DetailsCategory>
-
-      <DetailsCategory name="Lighting">
-        <ShadingSection doc={doc} onChange={onChange} />
-      </DetailsCategory>
-
-      <DetailsCategory name="Colours">
-        <SimpleColorsSection doc={doc} onChange={onChange} />
-      </DetailsCategory>
-
-      <DetailsCategory name="Surface">
-        <SurfaceSection doc={doc} summary={summary} onChange={onChange} />
-      </DetailsCategory>
-    </>
+      }
+    >
+      <BlockedLine material={material} onEditShaderGraph={onEditShaderGraph} />
+      <LookCategory material={material} onEditShaderGraph={onEditShaderGraph} />
+      <TexturesCategory
+        material={material}
+        doc={doc}
+        textures={textureInfos}
+        archivePath={archivePath}
+        archiveBytes={archiveBytes}
+        onChange={onChange}
+        onReplaceTexture={onReplaceTexture}
+        onSaveTexture={onSaveTexture}
+        textureRevision={textureRevision}
+      />
+      <AppearanceCategory material={material} doc={doc} textures={textureInfos} onChange={onChange} />
+      <MaterialAdvancedCategory
+        doc={doc}
+        graph={material.ctx?.graph ?? null}
+        issues={issues}
+        summary={summary}
+        textures={textureInfos}
+        onChange={onChange}
+        onImportTexture={importLayer}
+        onChangeGraph={graph ? onChangeGraph : undefined}
+      />
+    </DetailsSheet>
   );
+}
+
+/** "Texture 1 · road_tex", "Colour 2", "Multiply": what the node is, in the graph's own words. */
+function nodeHeading(node: EditorGraphNode, doc: GxMaterialDoc): string {
+  const caption = nodeCaption(node, doc);
+  return caption ? `${nodeTitle(node, null, doc)} · ${caption}` : nodeTitle(node, null, doc);
 }
 
 function NodeDetails({
@@ -331,7 +271,11 @@ function NodeDetails({
   archiveBytes,
   onChange,
   onImportTexture,
+  onReplaceTexture,
   onChangeNode,
+  onChangeGraph,
+  onSelectNodes,
+  compiled,
 }: {
   node: EditorGraphNode;
   graph: EditorShaderGraph | null;
@@ -340,32 +284,56 @@ function NodeDetails({
   archivePath: string;
   archiveBytes: Uint8Array | null;
   onChange: MaterialDocChange;
-  onImportTexture: (texture: ImportedTexture) => boolean;
-  onChangeNode?: (next: EditorGraphNode) => void;
+  onImportTexture: ImportLayer;
+  onReplaceTexture?: MaterialInspectorProps['onReplaceTexture'];
+  onChangeNode?: GraphNodeChange;
+  onChangeGraph?: (next: EditorShaderGraph) => void;
+  onSelectNodes?: (nodeIds: string[]) => void;
+  compiled: CompiledShader | null;
 }) {
-  const textureIndex = node.type === 'texture' ? node.sampler : null;
+  const textureIndex = node.type === 'texture' || node.type === 'flipbook' ? node.sampler : null;
   const missingLayer = textureIndex !== null && !doc.samplers[textureIndex];
+  const messages = (compiled?.diagnostics ?? []).filter((diagnostic) => diagnostic.nodeId === node.id);
+  // Whole categories the node type draws for itself (a texture's image, a colour's swatch, a
+  // scroll's speed): the node registry's `Sections`, from the type's area file.
+  const Sections = nodeViews(node.type)?.Sections;
 
   return (
     <>
       <InspectorHeader
-        title={nodeTitle(node)}
+        title={nodeTitle(node, graph, doc)}
         typeName={nodeCaption(node, doc) || undefined}
         description={NODE_SUMMARY[node.type]}
         media={<Waypoints size={18} aria-hidden="true" />}
         sections={[]}
       />
 
-      {textureIndex !== null && !missingLayer && (
-        <TextureLayerDetails
-          key={textureIndex}
-          index={textureIndex}
+      {messages.length > 0 && (
+        <div className="materialIssues" role="status">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <ul>
+            {messages.map((diagnostic, index) => (
+              <li key={index}>{diagnostic.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {Sections && !missingLayer && (
+        <Sections
+          node={node}
+          graph={graph}
           doc={doc}
+          compiled={compiled}
           textures={textureInfos}
           archivePath={archivePath}
           archiveBytes={archiveBytes}
-          onChange={onChange}
+          onChangeDoc={onChange}
           onImportTexture={onImportTexture}
+          onReplaceTexture={onReplaceTexture}
+          onChangeNode={onChangeNode}
+          onChangeGraph={onChangeGraph}
+          onSelectNodes={onSelectNodes}
         />
       )}
       {textureIndex !== null && missingLayer && (
@@ -385,8 +353,6 @@ function NodeDetails({
           </Button>
         </div>
       )}
-
-      <NodeMaterialField node={node} doc={doc} onChange={onChange} />
 
       {graph && onChangeNode && (
         <DetailsCategory name="Node">
@@ -410,8 +376,7 @@ function MultiSelection({
     <div className="detailsMulti">
       <InspectorHeader
         title={`${nodes.length} nodes selected`}
-        typeName="Pick one to see its settings"
-        description="Click an empty spot in the graph to see the whole material again."
+        typeName="Pick one"
         media={<Waypoints size={18} aria-hidden="true" />}
         sections={[]}
       />

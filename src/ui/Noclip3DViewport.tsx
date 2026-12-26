@@ -1,7 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode } from 'react';
-import { CloudFog, CloudSun, Eye, EyeOff, Move3D, RotateCcw, Scale3D } from 'lucide-react';
 import { mat4, vec3, vec4 } from 'gl-matrix';
 import { BlenderCameraController, readNavigationPreset, saveNavigationPreset, type NavigationPreset } from './viewport/blenderNavigation';
+import { ViewportToolbar } from './viewport/ViewportToolbar';
+import {
+  ORTHO_VIEW_ANGLES,
+  ROTATION_SNAP_DEGREES,
+  cameraSpeedValue,
+  effectiveLighting,
+  readCameraSpeed,
+  readSnapGrid,
+  readViewportSetting,
+  saveViewportSetting,
+  sceneViewMode,
+  snapChangedAxes,
+  snapValue,
+  type ViewportProjection,
+  type SceneViewMode,
+} from './viewport/viewportSettings';
 import ArrayBufferSlice from '../../vendor/noclip.website/src/ArrayBufferSlice';
 import { CameraUpdateResult, FPSCameraController, OrthoCameraController, type Camera, type CameraController } from '../../vendor/noclip.website/src/Camera';
 import { DataShare } from '../../vendor/noclip.website/src/DataShare';
@@ -11,6 +26,7 @@ import type { Destroyable, SceneContext } from '../../vendor/noclip.website/src/
 import { InitErrorCode, initializeViewerWebGL2, resizeCanvas, type SceneGfx, type Viewer } from '../../vendor/noclip.website/src/viewer';
 import { createSceneFromU8Buffer } from '../../vendor/noclip.website/src/rres/scenes';
 import { buildPublicAssetUrl } from '../lib/assetPaths';
+import { markerKindForSection, type EditorLineKind, type EditorMarkerKind } from '../../vendor/noclip.website/src/MarioKartWii/EditorOverlayStyle';
 import {
   meshTransformFromGizmoPose,
   syncBrresViewportTransformSelectionPreview,
@@ -21,21 +37,8 @@ import {
   type ViewportTransformSelection,
 } from '../lib/brresRenderAdapter';
 import { buildU8 } from '../lib/u8';
-import type { CreateCameraApi, CreateFrameOptions, CreateHit, CreatePointerEvent, CreatePointerResult, CreateRay, CreateViewProps } from '../lib/create/types';
-import { CreateTopViewController } from './viewport/createTopView';
 import { toSurfacePick } from './viewport/surfacePicking';
-import { sameSurface, toRendererHighlightRequests, type SurfacePick, type SurfacePickingOptions, type SurfaceRendererScene } from '../lib/surfacePick';
-import {
-  CREATE_RENDER_SCALE,
-  computeFrameView,
-  canvasPointToRay,
-  type CameraBasis,
-  diffPreviewModels,
-  pickOverlayHandle,
-  projectToCanvas,
-  resolveHit,
-  type AppliedPreviewModel,
-} from './viewport/createView';
+import { sameSurface, toRendererHighlightRequests, type RendererSurfacePick, type SurfacePick, type SurfacePickingOptions, type SurfaceRendererScene } from '../lib/surfacePick';
 import { gfxDeviceGetImpl_GL } from '../../vendor/noclip.website/src/gfx/platform/GfxPlatformWebGL2';
 import {
   GRAVITY_AREA_TYPE,
@@ -50,21 +53,25 @@ import {
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { sceneFraction, yieldToHost, type TrackLoadProgress } from '../lib/trackLoadProgress';
 import { PLAYTEST_STEP_MS, planFixedSteps } from '../lib/playtest/playtestLoop';
-import type { PlaytestCameraState, PlaytestKartState, PlaytestRaceState } from '../lib/playtest/types';
+import { createPlaytestKartVisualState, type PlaytestCameraState, type PlaytestKartState, type PlaytestKartVisualState, type PlaytestRaceState, type PlaytestRuntime } from '../lib/playtest/types';
+import { PlaytestKartAnimator, type PlaytestKartPose } from '../lib/playtest/kartAnimation';
 import { PlaytestCameraController } from './playtest/playtestCamera';
 import type { PlaytestViewportSession } from './playtest/usePlaytestSession';
 import type { VisualRendererScene } from './visual/visualScene';
 import type { AppendableKmpSection, KmpDocument, KmpEntity, KmpRouteInsertTarget, Vec3 } from '../lib/kmp';
 import { raycastDown, raycastMesh, snapPointToTriangleFeature } from '../lib/kcl';
+import { checkpointRoadHeights } from './viewport/checkpointGround';
+import { checkpointGateCorners, checkpointGateForward, checkpointInsertLinks, resolveCheckpointLinks } from '../lib/checkpoint3d';
+import { useRrFeatures } from './rrFeatures';
+import type { FloorProbe } from '../lib/routeMotion/floor';
 import { LIBRARY_ASSET_DRAG_TYPE } from '../lib/assetLibrary';
+import { MATERIAL_DRAG_TYPE, TEXTURE_DRAG_TYPE } from './contentBrowser/browserEntries';
 import type { TrackDocument } from '../lib/track';
 import { describeEntity } from '../lib/track';
 import {
   createIdentityMeshTransform,
   meshTargetKey,
-  narrowMeshGranularity,
   retargetMeshGranularity,
-  widenMeshGranularity,
   type EditorMeshTarget,
   type ImportedMesh,
   type MeshEdit,
@@ -87,11 +94,11 @@ import {
   type SceneOverlayCameraGizmo,
 } from './viewport/cameraOverlay';
 import { advancePreviewFrames, computePreviewCameraMatrix, toCameraFovY } from './viewport/cameraPlayback';
+import { boxAround, boxSphere, fitDistance, mergeBoxes, planFrame, type FrameBox } from './viewport/framing';
 import {
   KMP_VISIBILITY_KEYS,
   createVisibilityState,
   pathGroupColorRgb,
-  sectionForEntityId,
   type KmpVisibilityKey,
   type KmpVisibilityState,
 } from './kmp/kmpSections';
@@ -110,10 +117,12 @@ import {
   beginGesture,
   cameraLookDelta,
   cameraModeForButton,
+  capturesOnPress,
   cursorForGesture,
   endsOnLostPointerCapture,
   isAdditiveSelection as isAdditiveSelectionModifier,
   isCollisionSnap as isCollisionSnapModifier,
+  isContextClick,
   movedBeyondSlop,
   readModifiers,
   shouldCommitOnEnd,
@@ -141,16 +150,36 @@ interface Noclip3DViewportProps {
   transformSelections?: ViewportTransformSelection[];
   showKmpEditorOverlay?: boolean;
   /**
-   * Which editor mode the app is in. `'kmp'` keeps today's behaviour.
-   * `'camera'` turns on the CAME gizmos and their picking; `'model'` turns on mesh
-   * picking/transforming and hides the KMP overlays; `'visual'` hides the KMP overlays.
+   * Game view (Unreal's `G`): the track exactly as the game draws it. Every editor-only visual
+   * (markers, route lines, checkpoint gates, area boxes, camera icons, gizmos, selection and hover
+   * highlights, collision) is hidden and none of it can be picked. Meshes stay clickable.
    */
-  mode?: EditorMode;
+  gameView?: boolean;
+  /** Per-item Outliner eye: these KMP entities draw nothing and cannot be picked. */
+  hiddenEntityIds?: ReadonlySet<string> | readonly string[] | null;
   /**
-   * Create mode (`mode="create"`): preview models, the design overlay, the pointer pipeline and
-   * the camera API. See "Create mode" in docs/viewport-api.md.
+   * A plain right-click (no drag) in the viewport. Never captures or locks the pointer; a
+   * right-drag stays a camera look.
    */
-  createView?: CreateViewProps | null;
+  onContextMenu?: (hit: ViewportContextHit, position: { clientX: number; clientY: number }) => void;
+  /** `'path'` draw tool: every plain left click on the track adds a point (collision-snapped). */
+  onDrawPathPoint?: (position: Vec3) => void;
+  /**
+   * Show ▾ preview toggles (viewport only, never saved). Controlled when given; the owner then
+   * applies them to the scene. The World tab holds the saved fog and depth-of-field values.
+   */
+  skyboxVisible?: boolean;
+  onChangeSkyboxVisible?: (visible: boolean) => void;
+  fogPreview?: boolean;
+  onChangeFogPreview?: (enabled: boolean) => void;
+  dofMode?: DofMode;
+  onChangeDofMode?: (mode: DofMode) => void;
+  /** Whether the track has fog / depth of field at all, so Show can say there is none. */
+  fogAvailable?: boolean;
+  dofAvailable?: boolean;
+  /** Lit ▾ menu. Uncontrolled when omitted. */
+  litMode?: LitMode;
+  onChangeLitMode?: (mode: LitMode) => void;
   /** Drives the in-viewport CAME playback. `null` restores the free camera. */
   cameraPreview?: CameraPreviewRequest | null;
   /** Keeps the free camera aimed at this point while positioning intro camera captures. */
@@ -178,8 +207,9 @@ interface Noclip3DViewportProps {
    * the viewport keeps its own; clicks in the viewport report through `onSelectMesh` either way.
    */
   meshSelection?: EditorMeshTarget[];
-  onSelectMesh?: (target: EditorMeshTarget | null, options?: { additive?: boolean; targets?: EditorMeshTarget[] }) => void;
+  onSelectMesh?: (target: EditorMeshTarget | null, options?: { additive?: boolean; targets?: EditorMeshTarget[]; placedIds?: string[] }) => void;
   onTransformMesh?: (target: EditorMeshTarget, transform: MeshTransform) => void;
+  onTransformPlaced?: (id: string, transform: MeshTransform) => void;
   onChangeMeshGranularity?: (granularity: MeshSelectionGranularity) => void;
   /**
    * Visual mode: fired with the loaded Mario Kart Wii renderer after every scene (re)load, and
@@ -245,6 +275,12 @@ interface Noclip3DViewportProps {
   onAddObject?: (objectId: number, position: Vec3) => void;
   /** A custom model from My Assets dropped on the track; the id is the library asset id. */
   onPlaceLibraryAsset?: (assetId: string, position: Vec3) => void;
+  /**
+   * A Content Browser material or texture dropped on a surface. `payload` is the drag's JSON
+   * (`MaterialDragPayload` / `TextureDragPayload`); the surface under the cursor is highlighted
+   * while the drag is over it.
+   */
+  onDropOnSurface?: (drop: { kind: 'material' | 'texture'; payload: string; pick: SurfacePick }) => void;
   onAddKmpPoint?: (section: AppendableKmpSection, position: Vec3) => void;
   onInsertRoutePoint?: (target: KmpRouteInsertTarget, position: Vec3) => void;
   onInteractionStart?: () => void;
@@ -273,16 +309,41 @@ interface Noclip3DViewportProps {
   onDrawCheckpoint?: (start: Vec3, end: Vec3) => void;
   /** Called when the user finishes a draw gesture, so the shell can leave draw mode. */
   onDrawToolFinished?: () => void;
-  /** Entity to frame the camera on. Bump `token` to re-frame the same entity. */
-  frameRequest?: { entityId: string; token: number } | null;
+  /** The toolbar's Select (Q) button: leave any armed draw tool. Falls back to `onDrawToolFinished`. */
+  onSelectTool?: () => void;
+  /**
+   * Focus: frames these things (any mix) so they fill the view, from a direction where nothing is
+   * in the way. Bump `token` to frame the same things again.
+   */
+  frameRequest?: FrameRequest | null;
+}
+
+export interface FrameRequest {
+  token: number;
+  entityIds?: readonly string[];
+  meshes?: readonly EditorMeshTarget[];
+  placedIds?: readonly string[];
 }
 
 export type PathLinkSection = 'ENPT' | 'ITPT' | 'CKPT';
-export type DrawTool = 'none' | 'checkpoint';
+export type DrawTool = 'none' | 'checkpoint' | 'path';
 
 export type TransformTool = 'translate' | 'rotate' | 'scale';
-export type ViewMode = 'normal' | 'dev' | 'topdown' | 'ortho';
-export type EditorMode = 'kmp' | 'camera' | 'model' | 'visual' | 'create';
+/**
+ * Projection. `'normal'` is the perspective view; `'topdown'`, `'front'` and `'side'` are
+ * orthographic. `'ortho'` is the angled orthographic view.
+ */
+export type ViewMode = ViewportProjection;
+/** Lit ▾: the game's look, lighting off, wireframe, or the collision mesh instead of the model. */
+export type LitMode = 'lit' | 'unlit' | 'wireframe' | 'collision';
+
+/** What a plain right-click landed on. */
+export type ViewportContextHit =
+  | { kind: 'entity'; id: string }
+  | { kind: 'placed'; id: string }
+  | { kind: 'mesh'; target: EditorMeshTarget; position?: Vec3 }
+  | { kind: 'surface'; pick: SurfacePick }
+  | { kind: 'none'; position?: Vec3 };
 export interface CameraPreviewRequest {
   /** CAME entity id (`CAME-<n>`) or the raw CAME index. */
   cameraId: string;
@@ -331,12 +392,15 @@ interface SceneOverlayPoint {
   id: string;
   section: string;
   position: Vec3;
-  markerText?: string;
+  /** Marker shape and colour; the scene falls back to one per `section`. */
+  kind?: EditorMarkerKind;
+  /** Facing for the directional markers (start, respawn, cannon, camera), game space. */
+  facing?: Vec3;
+  /** GOBJ index: an object whose model is on screen shows the model instead of a marker. */
+  objectIndex?: number;
   specialColor?: 'bulletBillCantStop';
   /** Per-point RGB override (0..1); used to colour path points by their group. */
   color?: [number, number, number];
-  /** Marker radius override, for handles that must read larger than a point. */
-  radius?: number;
   selected: boolean;
   hovered: boolean;
   invalid: boolean;
@@ -346,8 +410,12 @@ interface SceneOverlayLine {
   id: string;
   section: string;
   routeKey?: string;
+  kind?: EditorLineKind;
   color?: [number, number, number];
   alpha?: number;
+  /** Overrides the line kind's mid-segment direction arrow. */
+  arrow?: boolean;
+  selected?: boolean;
   a: Vec3;
   b: Vec3;
 }
@@ -397,6 +465,10 @@ interface SceneOverlayCheckpointWall {
   left: Vec3;
   right: Vec3;
   topY: number;
+  /** Gate quad: left-bottom, right-bottom, right-top, left-top. */
+  corners?: [Vec3, Vec3, Vec3, Vec3];
+  variant?: 'normal' | 'key' | 'lap';
+  hovered?: boolean;
   selected: boolean;
   invalid: boolean;
 }
@@ -448,16 +520,6 @@ interface SceneOverlayRouteDeviationSegment {
   hovered: boolean;
 }
 
-interface SceneOverlayRouteDeviationCap {
-  id: string;
-  section: string;
-  color?: [number, number, number];
-  position: Vec3;
-  radius: number;
-  selected: boolean;
-  hovered: boolean;
-}
-
 interface SceneOverlayData {
   tool: TransformTool;
   points: SceneOverlayPoint[];
@@ -473,14 +535,17 @@ interface SceneOverlayData {
   startSlots: SceneOverlayStartSlot[];
   fillBetweenPreview: SceneOverlayFillBetweenPreview[];
   routeDeviationSegments: SceneOverlayRouteDeviationSegment[];
-  routeDeviationCaps: SceneOverlayRouteDeviationCap[];
   cameraGizmos: SceneOverlayCameraGizmo[];
   cameraChainLinks: SceneOverlayCameraChainLink[];
-  /** Gravity fields (AREA type 11): volumes, gate chains and animated flow, in game units. */
+  /** Gravity fields (AREA type 71): volumes, gate chains and animated flow, in game units. */
   gravity: GravityOverlay;
 }
 
 const emptyGravityOverlay: GravityOverlay = { lines: [], triangles: [], flows: [], labels: [] };
+
+function emptySceneOverlayData(tool: TransformTool): SceneOverlayData {
+  return { tool, points: [], lines: [], centerHandle: null, axes: [], planes: [], checkpointEndpoints: [], collisionTriangles: [], checkpointWalls: [], areaVolumes: [], objectBounds: [], startSlots: [], fillBetweenPreview: [], routeDeviationSegments: [], cameraGizmos: [], cameraChainLinks: [], gravity: emptyGravityOverlay };
+}
 
 /** Gravity overlay for every gravity AREA, following the live drag preview. */
 function buildViewportGravityOverlay(
@@ -488,6 +553,7 @@ function buildViewportGravityOverlay(
   previewTransform: EntityTransformPreview | null,
   selectedIds: ReadonlySet<string>,
   hoveredId: string | null,
+  hiddenIds: ReadonlySet<string> | null,
 ): GravityOverlay {
   if (!kmp.entities.some((entity) => entity.section === 'AREA' && entity.area?.type === GRAVITY_AREA_TYPE)) return emptyGravityOverlay;
   const overrides = new Map<number, GravityTransformOverride>();
@@ -502,16 +568,20 @@ function buildViewportGravityOverlay(
     if (selectedIds.has(entity.id)) selected.add(entity.index);
     if (entity.id === hoveredId) hovered = entity.index;
   }
-  return buildGravityOverlay(gravityRecordsFromEntities(kmp.entities, overrides), { selected, hovered });
+  const entities = hiddenIds ? kmp.entities.filter((entity) => !hiddenIds.has(entity.id)) : kmp.entities;
+  return buildGravityOverlay(gravityRecordsFromEntities(entities, overrides), { selected, hovered });
 }
 
 /** Extra KMP-mode overlay content: group colouring, checkpoint quads and the two drag modes. */
 interface KmpOverlayOptions {
+  rrFeatures?: boolean;
   pathGroupColors?: boolean;
   showCheckpointQuads?: boolean;
   pathLinkSection?: PathLinkSection | null;
   pathLinkDrag?: PathLinkDragState | null;
   checkpointDraw?: CheckpointDrawState | null;
+  /** Per-item Outliner eye: these entities draw nothing and cannot be picked. */
+  hiddenIds?: ReadonlySet<string> | null;
 }
 
 interface RouteInsertPreview {
@@ -522,6 +592,17 @@ interface RouteInsertPreview {
 interface RouteInsertCandidate {
   position: Vec3;
   target: KmpRouteInsertTarget;
+}
+
+/** Geometry under the cursor, nearest first (see `pickWorldAtClient`). */
+type WorldHit =
+  | { kind: 'object'; entity: KmpEntity; surface: SurfacePick }
+  | { kind: 'mesh'; pick: EditorMeshPickPayload; target: EditorMeshTarget; surface: SurfacePick | null }
+  | { kind: 'surface'; surface: SurfacePick }
+  | { kind: 'none' };
+
+function isGizmoPick(pick: SceneOverlayPick | null): boolean {
+  return pick !== null && (pick.kind === 'axis' || pick.kind === 'plane' || pick.kind === 'center');
 }
 
 type SceneOverlayPick =
@@ -659,10 +740,13 @@ interface CameraLookDragState {
   pointerId: number;
   pointerLocked: boolean;
   skipNextDelta: boolean;
+  /** Alt+left orbit: the point the camera swings around, in scene units. */
+  pivot: vec3 | null;
 }
 
 interface PendingEntityDragState {
   id: string;
+  surface: SurfacePick | null;
   pointerId: number;
   startX: number;
   startY: number;
@@ -728,7 +812,7 @@ function parsePathLinkHandleId(id: string): { section: PathLinkSection; groupInd
 
 /** The KMP outliner and the viewport share one vocabulary of visibility layers. */
 type RouteVisibilityKey = KmpVisibilityKey;
-type DofMode = 'full' | 'reduced' | 'off';
+export type DofMode = 'full' | 'reduced' | 'off';
 
 const MKW_RENDER_SCALE = 0.1;
 const ENTITY_DRAG_START_THRESHOLD_PX = CLICK_SLOP_PX;
@@ -736,11 +820,12 @@ const ROUTE_INSERT_SNAP_MAX_DISTANCE = 900;
 /** Shorter drags than this are treated as a mis-click rather than a new checkpoint. */
 const MIN_CHECKPOINT_DRAW_WIDTH = 200;
 /** Numpad view shortcuts, matching the habit of every other 3D editor. */
+/** Blender's numpad views; Numpad 5 toggles between perspective and the angled ortho view. */
 const NUMPAD_VIEW_MODES: Record<string, ViewMode | undefined> = {
-  Numpad1: 'normal',
-  Numpad5: 'ortho',
+  Numpad1: 'front',
+  Numpad3: 'side',
   Numpad7: 'topdown',
-  Numpad0: 'dev',
+  Numpad0: 'normal',
 };
 const CAMERA_MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE', 'PageUp', 'PageDown', 'Space', 'KeyC', 'ControlLeft', 'ControlRight'] as const;
 const startSlotPixelCenterX = 59;
@@ -762,7 +847,7 @@ const startSlotPixelOffsets = [
   { x: 99.5, y: 270.5 },
 ] as const;
 
-function getTrackViewBounds(track: TrackDocument): TrackViewBounds | null {
+function getTrackViewBounds(track: Pick<TrackDocument, 'kmp' | 'kcl'>): TrackViewBounds | null {
   const min = vec3.fromValues(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
   const max = vec3.fromValues(Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY);
 
@@ -797,7 +882,15 @@ function getTrackViewBounds(track: TrackDocument): TrackViewBounds | null {
   return { center, radius };
 }
 
-function getInitialCameraFrame(track: TrackDocument): CameraFrame {
+export function getInitialCameraFrame(track: Pick<TrackDocument, 'kmp' | 'kcl'>): CameraFrame {
+  const start = track.kmp?.entities.find(isRaceStartPointEntity);
+  if (start) {
+    const fromGrid = (x: number, y: number, z: number) => {
+      const p = transformLocalOffset(start.position, start.rotation, x, y, z);
+      return vec3.fromValues(p.x * MKW_RENDER_SCALE, p.y * MKW_RENDER_SCALE, p.z * MKW_RENDER_SCALE);
+    };
+    return { eye: fromGrid(-1200, 2600, -4500), target: fromGrid(0, 0, 2000) };
+  }
   const bounds = getTrackViewBounds(track);
   if (!bounds) {
     return {
@@ -843,6 +936,13 @@ class PreviewCameraController implements CameraController {
   }
 }
 
+function applyCameraSpeed(viewer: Viewer, level: number) {
+  const controller = viewer.cameraController;
+  if (!(controller instanceof FPSCameraController)) return;
+  const speed = cameraSpeedValue(level);
+  if (controller.getKeyMoveSpeed() !== speed) controller.setKeyMoveSpeed(speed);
+}
+
 function applyFPSCameraFrame(controller: FPSCameraController, frame: CameraFrame) {
   const camera = controller.camera;
   if (!camera) return;
@@ -861,8 +961,7 @@ export function Noclip3DViewport({
   transformSelection = null,
   transformSelections = [],
   showKmpEditorOverlay = true,
-  mode: modeProp = 'kmp',
-  createView: createViewProp = null,
+  gameView = false,
   cameraPreview = null,
   cameraFocusTarget = null,
   onCameraPreviewEnd,
@@ -876,6 +975,7 @@ export function Noclip3DViewport({
   meshSelection,
   onSelectMesh,
   onTransformMesh,
+  onTransformPlaced,
   onChangeMeshGranularity,
   onVisualSceneChange,
   surfacePicking: surfacePickingProp = null,
@@ -907,6 +1007,7 @@ export function Noclip3DViewport({
   onMoveCheckpointEndpoint,
   onAddObject,
   onPlaceLibraryAsset,
+  onDropOnSurface,
   onAddKmpPoint,
   onInsertRoutePoint,
   onInteractionStart,
@@ -921,8 +1022,25 @@ export function Noclip3DViewport({
   drawTool = 'none',
   onDrawCheckpoint,
   onDrawToolFinished,
+  onSelectTool,
   frameRequest = null,
+  hiddenEntityIds = null,
+  onContextMenu,
+  onDrawPathPoint,
+  litMode: litModeProp,
+  skyboxVisible: skyboxVisibleProp,
+  onChangeSkyboxVisible,
+  fogPreview: fogPreviewProp,
+  onChangeFogPreview,
+  dofMode: dofModeProp,
+  onChangeDofMode,
+  fogAvailable,
+  dofAvailable,
+  onChangeLitMode,
 }: Noclip3DViewportProps) {
+  const rrFeatures = useRrFeatures();
+  const rrFeaturesRef = useRef(rrFeatures);
+  rrFeaturesRef.current = rrFeatures;
   const smokeMode = typeof window !== 'undefined' && new URL(window.location.href).searchParams.has('smokeTrack');
   const smokeAddObjectId =
     typeof window !== 'undefined'
@@ -932,10 +1050,6 @@ export function Noclip3DViewport({
           return Number.isFinite(parsed) ? parsed : null;
         })()
       : null;
-  // Dev hook: `window.__mkwViewport.create.inject(view)` drives Create mode without the Create UI.
-  const [devCreateView, setDevCreateView] = useState<CreateViewProps | null>(null);
-  const createView: CreateViewProps | null = (import.meta.env.DEV ? devCreateView : null) ?? createViewProp;
-  const mode: EditorMode = import.meta.env.DEV && devCreateView ? 'create' : modeProp;
   // Dev hook: `window.__mkwViewport.surface.inject(options)` turns surface picking on without a mode.
   const [devSurfacePicking, setDevSurfacePicking] = useState<SurfacePickingOptions | null>(null);
   const surfacePicking: SurfacePickingOptions | null = (import.meta.env.DEV ? devSurfacePicking : null) ?? surfacePickingProp;
@@ -1006,6 +1120,7 @@ export function Noclip3DViewport({
   const pointerLockDeniedRef = useRef<string | null>(null);
   const [status, setStatus] = useState('Drop a Mario Kart Wii .szs track anywhere in the editor');
   const [viewerReady, setViewerReady] = useState(false);
+  const [viewerFailed, setViewerFailed] = useState(false);
   const [smokeViewportSample, setSmokeViewportSample] = useState<'pending' | 'blank' | 'nonblank'>('pending');
   const [smokeSelectedGobjRendered, setSmokeSelectedGobjRendered] = useState<'pending' | 'yes' | 'no'>('pending');
   const [smokeSelectedGobjSnapped, setSmokeSelectedGobjSnapped] = useState<'pending' | 'yes' | 'no'>('pending');
@@ -1014,12 +1129,29 @@ export function Noclip3DViewport({
   const [hoveredHandle, setHoveredHandle] = useState<GizmoHandleKey | null>(null);
   const [previewTransform, setPreviewTransform] = useState<EntityTransformPreview | null>(null);
   const [routeInsertPreview, setRouteInsertPreview] = useState<RouteInsertPreview | null>(null);
-  const [routePanelOpen, setRoutePanelOpen] = useState(false);
-  const [dofMode, setDofMode] = useState<DofMode>('off');
-  // Preview-only, matching Visual mode. Track view needs it as well: dense course fog can
-  // otherwise hide every mesh while the KMP overlays and transform gizmos are being used.
-  const [fogEnabled, setFogEnabled] = useState(true);
-  const [skyboxVisible, setSkyboxVisible] = useState(true);
+  // Preview-only. Uncontrolled unless the app passes them (it does: World and Show share them).
+  const [internalDofMode, setInternalDofMode] = useState<DofMode>('off');
+  const [internalFog, setInternalFog] = useState(true);
+  const [internalSkybox, setInternalSkybox] = useState(true);
+  const previewControlled = dofModeProp !== undefined;
+  const dofMode = dofModeProp ?? internalDofMode;
+  const fogEnabled = fogPreviewProp ?? internalFog;
+  const skyboxVisible = skyboxVisibleProp ?? internalSkybox;
+  const setDofMode = (mode: DofMode) => (onChangeDofMode ? onChangeDofMode(mode) : setInternalDofMode(mode));
+  const setFogEnabled = (on: boolean) => (onChangeFogPreview ? onChangeFogPreview(on) : setInternalFog(on));
+  const setSkyboxVisible = (on: boolean) => (onChangeSkyboxVisible ? onChangeSkyboxVisible(on) : setInternalSkybox(on));
+  const [internalLitMode, setInternalLitMode] = useState<LitMode>('lit');
+  const playtestActive = playtestSession != null;
+  const litMode = effectiveLighting(litModeProp ?? internalLitMode, playtestActive, gameView);
+  const litModeRef = useRef(litMode);
+  litModeRef.current = litMode;
+  const [snapEnabled, setSnapEnabled] = useState(() => readViewportSetting('snap', 'off') === 'on');
+  const [snapGrid, setSnapGrid] = useState(() => readSnapGrid());
+  const snapRef = useRef<number | null>(null);
+  snapRef.current = snapEnabled ? snapGrid : null;
+  const [cameraSpeed, setCameraSpeed] = useState(() => readCameraSpeed());
+  const cameraSpeedRef = useRef(cameraSpeed);
+  cameraSpeedRef.current = cameraSpeed;
   const [internalRouteVisibility, setInternalRouteVisibility] = useState<Record<RouteVisibilityKey, boolean>>(createVisibilityState(true));
   // A stable signature so the controlled object identity does not re-run the overlay effect.
   const controlledVisibilitySignature = sectionVisibility
@@ -1043,11 +1175,6 @@ export function Noclip3DViewport({
   /** Same, for the mode presets that flip several layers at once. */
   const onChangeSectionVisibilityRef = useRef(onChangeSectionVisibility);
   onChangeSectionVisibilityRef.current = onChangeSectionVisibility;
-  function setLayersVisible(next: Record<RouteVisibilityKey, boolean>) {
-    const notify = onChangeSectionVisibilityRef.current;
-    if (notify) for (const key of KMP_VISIBILITY_KEYS) notify(key, next[key] !== false);
-    else setInternalRouteVisibility(next);
-  }
   const [pathLinkDrag, setPathLinkDrag] = useState<PathLinkDragState | null>(null);
   const pathLinkDragRef = useRef<PathLinkDragState | null>(null);
   const [checkpointDraw, setCheckpointDraw] = useState<CheckpointDrawState | null>(null);
@@ -1061,6 +1188,21 @@ export function Noclip3DViewport({
   const transformSelectionRef = useRef<ViewportTransformSelection | null>(transformSelection);
   const transformSelectionsRef = useRef<ViewportTransformSelection[]>(transformSelections);
   const showKmpEditorOverlayRef = useRef(showKmpEditorOverlay);
+  const gameViewRef = useRef(gameView);
+  const hiddenEntityKey = hiddenEntityIds ? [...hiddenEntityIds].sort().join('|') : '';
+  // Keyed on the contents, so a new array with the same ids does not rebuild the overlay.
+  const hiddenEntitySet = useMemo<ReadonlySet<string> | null>(
+    () => (hiddenEntityKey ? new Set(hiddenEntityKey.split('|')) : null),
+    [hiddenEntityKey],
+  );
+  const hiddenEntityIdsRef = useRef<ReadonlySet<string> | null>(hiddenEntitySet);
+  hiddenEntityIdsRef.current = hiddenEntitySet;
+  const onContextMenuRef = useRef(onContextMenu);
+  onContextMenuRef.current = onContextMenu;
+  const drawToolRef = useRef(drawTool);
+  drawToolRef.current = drawTool;
+  const onDrawPathPointRef = useRef(onDrawPathPoint);
+  onDrawPathPointRef.current = onDrawPathPoint;
   const onSelectTransformSelectionRef = useRef(onSelectTransformSelection);
   const onMoveTransformSelectionRef = useRef(onMoveTransformSelection);
   const onRotateTransformSelectionRef = useRef(onRotateTransformSelection);
@@ -1074,31 +1216,9 @@ export function Noclip3DViewport({
   const surfaceHoverFrameRef = useRef<number | null>(null);
   const surfaceHoverPointRef = useRef<{ x: number; y: number } | null>(null);
   const onTransformMeshRef = useRef(onTransformMesh);
+  const onTransformPlacedRef = useRef(onTransformPlaced);
   const onChangeMeshGranularityRef = useRef(onChangeMeshGranularity);
   const onCameraPreviewEndRef = useRef(onCameraPreviewEnd);
-  const modeRef = useRef<EditorMode>(mode);
-  const createViewRef = useRef<CreateViewProps | null>(createView);
-  /** The consumed pointer press the Create tools currently own (no camera, no selection). */
-  const createCaptureRef = useRef<CreateCapture | null>(null);
-  /** What the renderer currently holds per preview chunk, so a revision bump reloads only that chunk. */
-  const previewAppliedRef = useRef<Map<string, AppliedPreviewModel>>(new Map());
-  const createBoundsRef = useRef<{ min: Vec3; max: Vec3 } | null>(null);
-  const createSavedViewRef = useRef<{ controller: CameraController | null; matrix: mat4; fovY: number } | null>(null);
-  const createFrameAnimRef = useRef<CreateFrameAnimation | null>(null);
-  /**
-   * The last `frameBounds` request and the camera pose it ended at (null until the glide settles).
-   * When the canvas changes size (a dock opened or closed) and the camera is still exactly there,
-   * the request is repeated so the track is not cropped; a camera the user has moved is left alone.
-   */
-  const createLastFrameRef = useRef<{ min: Vec3; max: Vec3; options: CreateFrameOptions; fingerprint: string | null } | null>(null);
-  const createRefitRef = useRef<(() => void) | null>(null);
-  const [createTopView, setCreateTopViewState] = useState(false);
-  const createTopViewRef = useRef(false);
-  const createLastPickRef = useRef<{ handleId: string | null } | null>(null);
-  const courseHiddenByCreateRef = useRef(false);
-  const previewTimingsRef = useRef<{ key: string; revision: number; bytes: number; ms: number; ok: boolean }[]>([]);
-  /** Dev-hook override so `window.__mkwViewport.setMode` survives re-renders. */
-  const devModeOverrideRef = useRef<EditorMode | null>(null);
   const devCaptureRef = useRef<{ request: boolean; dataUrl: string | null }>({ request: false, dataUrl: null });
   const [internalMeshGranularity, setInternalMeshGranularity] = useState<MeshSelectionGranularity>('component');
   const activeMeshGranularity = meshGranularity ?? internalMeshGranularity;
@@ -1166,6 +1286,7 @@ export function Noclip3DViewport({
   transformSelectionRef.current = transformSelection;
   transformSelectionsRef.current = transformSelections;
   showKmpEditorOverlayRef.current = showKmpEditorOverlay;
+  gameViewRef.current = gameView || playtestActive;
   onSelectTransformSelectionRef.current = onSelectTransformSelection;
   onMoveTransformSelectionRef.current = onMoveTransformSelection;
   onRotateTransformSelectionRef.current = onRotateTransformSelection;
@@ -1173,21 +1294,21 @@ export function Noclip3DViewport({
   onMoveCheckpointEndpointRef.current = onMoveCheckpointEndpoint;
   onMoveCameraViewPointRef.current = onMoveCameraViewPoint;
   onSelectMeshRef.current = onSelectMesh;
+  const importedMeshesRef = useRef(importedMeshes);
+  importedMeshesRef.current = importedMeshes;
   surfacePickingRef.current = surfacePicking;
   resolveImportedMeshSourceRef.current = resolveImportedMeshSource;
   onTransformMeshRef.current = onTransformMesh;
+  onTransformPlacedRef.current = onTransformPlaced;
   onChangeMeshGranularityRef.current = onChangeMeshGranularity;
   onCameraPreviewEndRef.current = onCameraPreviewEnd;
   onCameraPreviewProgressRef.current = onCameraPreviewProgress;
-  modeRef.current = devModeOverrideRef.current ?? mode;
-  createViewRef.current = createView;
   meshGranularityRef.current = activeMeshGranularity;
   meshSelectionsRef.current = meshSelections;
   cameraPreviewRef.current = devCameraPreviewRef.current !== undefined ? devCameraPreviewRef.current : cameraPreview;
   cameraFocusTargetRef.current = cameraFocusTarget;
   cameraPreviewDefsRef.current = track?.kmp ? toCameraPreviewDefs(track.kmp) : [];
   playtestSessionRef.current = playtestSession;
-  const playtestActive = playtestSession !== null && playtestSession !== undefined;
 
   useEffect(() => {
     if (cameraFocusTarget) viewerRef.current?.cameraController?.cameraUpdateForced();
@@ -1205,7 +1326,8 @@ export function Noclip3DViewport({
       const result = await initializeViewerWebGL2(canvasElement);
       if (cancelled) return;
       if (result.error !== InitErrorCode.SUCCESS || !result.viewer) {
-        setStatus('WebGL2 is unavailable; noclip renderer cannot start in this browser.');
+        setViewerFailed(true);
+        setStatus('3D view requires WebGL 2. Enable hardware acceleration and reload.');
         return;
       }
       const viewer: Viewer = result.viewer;
@@ -1216,11 +1338,12 @@ export function Noclip3DViewport({
       viewerRef.current = viewer;
       viewer.oncamerachanged = () => {
         const target = cameraFocusTargetRef.current;
-        if (target && modeRef.current === 'camera' && !cameraPreviewStateRef.current.active && !playtestSessionRef.current) {
+        if (target && !cameraPreviewStateRef.current.active && !playtestSessionRef.current) {
           const pose = cameraViewportApi.getFreeCameraPose();
           if (pose) cameraViewportApi.lookFrom(pose.position, target);
         }
       };
+      setViewerFailed(false);
       setViewerReady(true);
       const resizeObserver = new ResizeObserver(() => resizeToDisplay());
       resizeObserver.observe(viewportElement);
@@ -1229,8 +1352,9 @@ export function Noclip3DViewport({
       const tick = (time: number) => {
         // A playtest owns the camera outright; the CAME preview is stopped while it runs.
         if (!stepPlaytest(time)) stepCameraPreview(time);
-        stepCreateFrame(time);
         syncNavigationController(viewer);
+        applyCameraSpeed(viewer, cameraSpeedRef.current);
+        (sceneRef.current as (SceneGfx & { setEditorPixelRatio?: (ratio: number) => void }) | null)?.setEditorPixelRatio?.(window.devicePixelRatio || 1);
         const restoreSuppressedKeys = withSuppressedCameraMovementKeys(viewer);
         viewer.update({ time, webXRContext: null });
         restoreSuppressedKeys();
@@ -1241,7 +1365,6 @@ export function Noclip3DViewport({
             devCaptureRef.current = { request: false, dataUrl: null };
           }
         }
-        if (modeRef.current === 'create') syncCreateFrameState(canvasElement);
         const cameraPosition = getViewerCameraPosition(viewer);
         if (selectedIdRef.current && hasCameraPositionChanged(cameraPosition, overlayCameraPositionRef.current)) {
           overlayCameraPositionRef.current = cameraPosition;
@@ -1276,16 +1399,9 @@ export function Noclip3DViewport({
       cleanupResize = cleanup;
     });
 
-    let lastCanvasKey = '';
     function resizeToDisplay() {
       const rect = viewportElement.getBoundingClientRect();
       resizeCanvas(canvasElement, Math.max(1, Math.floor(rect.width)), Math.max(1, Math.floor(rect.height)), window.devicePixelRatio || 1);
-      const key = `${Math.floor(rect.width)}x${Math.floor(rect.height)}`;
-      if (key !== lastCanvasKey) {
-        const first = lastCanvasKey === '';
-        lastCanvasKey = key;
-        if (!first) createRefitRef.current?.();
-      }
     }
 
     return () => {
@@ -1353,15 +1469,6 @@ export function Noclip3DViewport({
     const handleWheel = (event: WheelEvent) => {
       const viewer = viewerRef.current;
       if (!viewer || playtestSessionRef.current || cameraPreviewStateRef.current.active) return;
-      if (viewer.cameraController instanceof CreateTopViewController) {
-        event.preventDefault();
-        const rect = canvasRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        createFrameAnimRef.current = null;
-        createLastFrameRef.current = null;
-        viewer.cameraController.zoomAtPixel(Math.sign(event.deltaY), event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height);
-        return;
-      }
       if (viewer.cameraController instanceof BlenderCameraController) {
         event.preventDefault();
         viewer.cameraController.zoom(Math.sign(event.deltaY));
@@ -1402,11 +1509,17 @@ export function Noclip3DViewport({
     const isRebuild = loadedSceneKeyRef.current !== undefined && loadedSceneKeyRef.current === sceneKey;
     loadedSceneKeyRef.current = sceneKey;
     const sceneTrack = trackRef.current;
+    function releaseScene(activeViewer: Viewer) {
+      activeViewer.setScene(null);
+      deliverVisualScene(null);
+      sceneRef.current?.destroy(activeViewer.gfxDevice);
+      sceneRef.current = null;
+      for (const item of destroyablePoolRef.current.splice(0)) item.destroy(activeViewer.gfxDevice);
+    }
     if (!sceneTrack) {
       if (isRebuild) onSceneReloadRef.current?.({ phase: 'failed', message: 'There is no track loaded to refresh.' });
       setStatus('Drop a Mario Kart Wii .szs track anywhere in the editor');
-      viewer.setScene(null);
-      deliverVisualScene(null);
+      releaseScene(viewer);
       setSceneProgress(null);
       setSettledScene(null);
       return;
@@ -1414,6 +1527,7 @@ export function Noclip3DViewport({
     const buildKey = `${sceneKey}#${sceneRevision}`;
 
     let cancelled = false;
+    let finished = false;
     const sceneViewer: Viewer = viewer;
     const sceneUiContainer: HTMLElement = uiContainer;
     const loadingTrack: TrackDocument = sceneTrack;
@@ -1423,6 +1537,7 @@ export function Noclip3DViewport({
       // away, which is the reason the material editor never rebuilt in the first place.
       const savedController = isRebuild ? sceneViewer.cameraController : null;
       const savedCameraMatrix = isRebuild ? mat4.clone(sceneViewer.camera.worldMatrix) : null;
+      const buildPool: Destroyable[] = [];
       // The vendored renderer types its progress with a plain `string` stage, because it must not
       // import from `src/`. Everything it emits is one of ours; narrow it at the boundary.
       const reportSceneProgress = (progress: { stage: string; label: string; detail?: string; fraction: number }) => {
@@ -1430,15 +1545,13 @@ export function Noclip3DViewport({
       };
       try {
         if (isRebuild) onSceneReloadRef.current?.({ phase: 'start', message: 'Rebuilding the track with your edits...' });
-        setStatus(isRebuild ? 'Rebuilding the track with your edits...' : 'Loading track in noclip Mario Kart Wii renderer...');
+        setStatus(isRebuild ? 'Rebuilding the track with your edits...' : 'Loading the track...');
         reportSceneProgress({
           stage: 'scene-start',
           label: isRebuild ? 'Rebuilding the track' : 'Building the track',
           fraction: sceneFraction(0),
         });
-        sceneRef.current?.destroy(sceneViewer.gfxDevice);
-        for (const item of destroyablePoolRef.current) item.destroy(sceneViewer.gfxDevice);
-        destroyablePoolRef.current = [];
+        releaseScene(sceneViewer);
 
         // Repacking a 30 MB archive is a few hundred milliseconds of its own; let the overlay
         // paint the label first so the user sees the bar move rather than a frozen page.
@@ -1453,7 +1566,7 @@ export function Noclip3DViewport({
           dataFetcher,
           dataShare,
           uiContainer: sceneUiContainer,
-          destroyablePool: destroyablePoolRef.current,
+          destroyablePool: buildPool,
           inputManager: sceneViewer.inputManager,
           viewerInput: sceneViewer.viewerRenderInput,
           initialSceneTime: 0,
@@ -1462,9 +1575,9 @@ export function Noclip3DViewport({
         const scene = await createSceneFromU8Buffer(context, new ArrayBufferSlice(archiveBytes.buffer, archiveBytes.byteOffset, archiveBytes.byteLength));
         if (cancelled) {
           scene.destroy(sceneViewer.gfxDevice);
-          if (isRebuild) onSceneReloadRef.current?.({ phase: 'failed', message: 'The refresh stopped because another track started loading.' });
           return;
         }
+        destroyablePoolRef.current = buildPool.splice(0);
         setSceneProgress({ stage: 'scene-finishing', label: 'Finishing the track', fraction: 1 });
         sceneRef.current = scene;
         // Everything the editor had pushed into the old scene went away with it; these maps say
@@ -1473,10 +1586,7 @@ export function Noclip3DViewport({
         appliedMeshEditsRef.current = new Map();
         appliedMeshCopiesRef.current = new Map();
         importedMeshInstancesRef.current = new Map();
-        // Preview chunks live inside the scene that was just destroyed.
-        previewAppliedRef.current = new Map();
         sceneViewer.setScene(scene);
-        setSceneEditorMode(scene, modeRef.current);
         deliverVisualScene(scene as SceneGfx & VisualRendererScene);
         syncSceneOverlay(loadingTrack, selectedIdRef.current);
         if (isRebuild && savedController && savedCameraMatrix) {
@@ -1484,33 +1594,39 @@ export function Noclip3DViewport({
           mat4.copy(sceneViewer.camera.worldMatrix, savedCameraMatrix);
           sceneViewer.camera.worldMatrixUpdated();
           savedController.cameraUpdateForced();
-          (scene as SceneGfx & { setEditorViewMode?: (mode: ViewMode) => void }).setEditorViewMode?.(viewModeRef.current);
+          (scene as SceneGfx & { setEditorViewMode?: (mode: SceneViewMode) => void }).setEditorViewMode?.(playtestSessionRef.current ? 'normal' : sceneViewMode(viewModeRef.current, litModeRef.current));
         } else {
           applyViewMode(loadingTrack, true);
         }
         // Re-runs every effect that mirrors editor state into the renderer against the new scene.
         setSceneEpoch((value) => value + 1);
-        setStatus(isRebuild ? `${loadingTrack.fileName} refreshed` : `${loadingTrack.fileName} Sigma`);
+        setStatus(isRebuild ? `${loadingTrack.fileName} refreshed` : `${loadingTrack.fileName} loaded`);
         if (isRebuild) {
           onSceneReloadRef.current?.({ phase: 'done', message: 'Track refreshed. The viewport is drawing the track as it would export.' });
         }
         setSettledScene(buildKey);
         setSceneProgress(null);
       } catch (error) {
+        if (cancelled) return;
+        if (sceneRef.current) releaseScene(sceneViewer);
         const message = error instanceof Error ? error.message : String(error);
         setStatus(message);
         if (isRebuild) onSceneReloadRef.current?.({ phase: 'failed', message: `The track could not be refreshed: ${message}` });
         // The overlay must come down on failure too; the message is on the status line.
         setSettledScene(buildKey);
         setSceneProgress(null);
+      } finally {
+        finished = true;
+        for (const item of buildPool) item.destroy(sceneViewer.gfxDevice);
       }
     }
 
     void loadScene();
     return () => {
       cancelled = true;
+      if (isRebuild && !finished) onSceneReloadRef.current?.({ phase: 'failed', message: 'Track refresh cancelled.' });
     };
-  }, [sceneKey, viewerReady, sceneRevision]);
+  }, [sceneKey, track?.archiveLayout, viewerReady, sceneRevision]);
 
   // Visual mode is usually switched on long after the scene finished loading, so the scene has to
   // be handed over when its callback appears rather than only at load time. `deliverVisualScene`
@@ -1523,80 +1639,6 @@ export function Noclip3DViewport({
     syncRenderedGobjTransforms(track);
   }, [track?.kmp?.entities]);
 
-  //#region Create mode effects
-
-  // Preview models: diffed by key and revision. A changed chunk is rebuilt first and the old one
-  // destroyed in the same call (see MarioKartWiiRenderer.setEditorPreviewChunk), so there is no
-  // frame without it and nothing left on the GPU.
-  useEffect(() => {
-    const viewer = viewerRef.current;
-    const scene = sceneRef.current as (SceneGfx & CreateRendererScene) | null;
-    if (!viewer || !scene?.setEditorPreviewChunk) return;
-    const wanted = mode === 'create' && createView ? createView.models : [];
-    const applied = previewAppliedRef.current;
-    const diff = diffPreviewModels(wanted, applied);
-    for (const key of diff.remove) {
-      scene.removeEditorPreviewChunk?.(viewer.gfxDevice, key);
-      applied.delete(key);
-    }
-    for (const model of diff.upsert) {
-      const started = performance.now();
-      const ok = scene.setEditorPreviewChunk(
-        viewer.gfxDevice,
-        model.key,
-        model.revision,
-        new ArrayBufferSlice(model.brres.buffer as ArrayBuffer, model.brres.byteOffset, model.brres.byteLength),
-        model.modelName,
-      );
-      const ms = performance.now() - started;
-      previewTimingsRef.current.push({ key: model.key, revision: model.revision, bytes: model.brres.byteLength, ms, ok });
-      if (previewTimingsRef.current.length > 64) previewTimingsRef.current.shift();
-      if (!ok) console.warn(`Create preview chunk ${model.key} (revision ${model.revision}) could not be loaded`);
-      applied.set(model.key, { revision: model.revision, modelName: model.modelName, brres: model.brres });
-    }
-  }, [createView?.models, mode, viewerReady, sceneKey, sceneEpoch]);
-
-  // The generated chunks replace the track's own course model while `hideCourseModel` is set.
-  useEffect(() => {
-    const scene = sceneRef.current as (SceneGfx & VisualRendererScene) | null;
-    const hide = mode === 'create' && createView?.hideCourseModel === true;
-    if (hide) {
-      scene?.setEditorSceneModelVisible?.('./course_model.brres', false);
-      courseHiddenByCreateRef.current = true;
-    } else if (courseHiddenByCreateRef.current) {
-      scene?.setEditorSceneModelVisible?.('./course_model.brres', true);
-      courseHiddenByCreateRef.current = false;
-    }
-  }, [mode, createView?.hideCourseModel, viewerReady, sceneKey, sceneEpoch]);
-
-  useEffect(() => {
-    const scene = sceneRef.current as (SceneGfx & CreateRendererScene) | null;
-    scene?.setEditorCreateOverlay?.(mode === 'create' && createView ? createView.overlay : null);
-  }, [createView?.overlay, mode, viewerReady, sceneKey, sceneEpoch]);
-
-  useEffect(() => {
-    updateCanvasCursor();
-  }, [createView?.cursor, mode]);
-
-  // The camera API for the Create UI. It only touches refs, so one instance serves every render.
-  useEffect(() => {
-    const ref = createView?.cameraApiRef;
-    if (!ref || !viewerReady) return;
-    const api = createCameraApi();
-    ref.current = api;
-    return () => {
-      if (ref.current === api) ref.current = null;
-    };
-  }, [createView?.cameraApiRef, viewerReady]);
-
-  // Leaving Create mode puts the free camera back and gives up any tool that held the pointer.
-  useEffect(() => {
-    if (mode === 'create') return;
-    if (viewerRef.current?.cameraController instanceof CreateTopViewController) setCreateTopView(false);
-    if (createCaptureRef.current) endPointerGesture('blur');
-  }, [mode]);
-
-  //#endregion
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -1604,8 +1646,7 @@ export function Noclip3DViewport({
       rebuildEditorGobjs?: (device: unknown, kmpBuffer: ArrayBufferSlice, resolveFile?: (path: string) => ArrayBufferSlice | null) => void;
     } | null;
     if (!viewer || !scene?.rebuildEditorGobjs || !track?.kmp) return;
-    // Resolve object resources from the track's *current* archive entries: Create mode adds
-    // itembox.brres and scenery resources after the scene was built.
+    // Object resources may have changed since the scene was built.
     const entries = track.archiveEntries;
     scene.rebuildEditorGobjs(
       viewer.gfxDevice,
@@ -1623,8 +1664,20 @@ export function Noclip3DViewport({
   }, [gobjSignature]);
 
   useEffect(() => {
+    const scene = sceneRef.current as (SceneGfx & { setEditorHelpersVisible?: (visible: boolean) => void }) | null;
+    scene?.setEditorHelpersVisible?.(!gameView && !playtestActive);
+    if (gameView || playtestActive) {
+      setHoveredId(null);
+      clearSurfaceHover();
+    }
+    updateMeshHighlight();
+    pushSurfaceHighlight();
+  }, [gameView, playtestActive, sceneEpoch]);
+
+  useEffect(() => {
     syncSceneOverlay(track, selectedId);
   }, [
+    rrFeatures,
     fillBetweenPreviewPositions,
     previewTransform,
     routeInsertPreview,
@@ -1635,14 +1688,16 @@ export function Noclip3DViewport({
     transformSelection,
     transformSelections,
     showKmpEditorOverlay,
+    gameView,
+    playtestActive,
     hoveredId,
     hoveredHandle,
     collisionVisible,
     tool,
     routeVisibility,
     viewMode,
-    mode,
-    createView?.showRaceLines,
+    hiddenEntityKey,
+    litMode,
   ]);
 
   useEffect(() => {
@@ -1684,87 +1739,77 @@ export function Noclip3DViewport({
       ? trackValue?.kmp?.entities.find((entity) => entity.id === hoveredIdRef.current) ?? null
       : null;
     const routeUsage = getPotiRouteUsage(trackValue?.kmp ?? null);
-    if (mode === 'camera') {
-      const editableIds = getVisibleEntitiesForRouteFilter(trackValue?.kmp?.entities ?? [], routeVisibility, trackValue?.kmp ?? null, routeUsage, undefined, true)
-        .filter((entity) => selectedIds.includes(entity.id)).map((entity) => entity.id);
-      if (editableIds.length !== selectedIds.length) onSelectMany?.(editableIds);
-    }
     if (!hoveredEntity) return;
-    const forcedVisibleObjectRoutes = getForcedVisibleObjectRoutes(trackValue?.kmp ?? null, selectedIdsRef.current, routeUsage);
-    if (!isEntityVisibleForRouteFilter(hoveredEntity, routeVisibility, trackValue?.kmp ?? null, routeUsage, forcedVisibleObjectRoutes)) setHoveredId(null);
-  }, [mode, routeVisibility, track?.kmp, selectedIds]);
+    if (!isEntityVisibleForRouteFilter(hoveredEntity, routeVisibility, trackValue?.kmp ?? null, routeUsage)) setHoveredId(null);
+  }, [routeVisibility, track?.kmp, selectedIds]);
 
   useEffect(() => {
     applyViewMode(track, false);
   }, [viewMode, viewerReady]);
 
+  // Hidden objects and a hidden Objects layer take their models with them, not just the markers.
+  const gobjLayerHidden = routeVisibility.GOBJ === false;
+  useEffect(() => {
+    const scene = sceneRef.current as (SceneGfx & { setEditorGobjHidden?: (indices: readonly number[]) => void }) | null;
+    if (!scene?.setEditorGobjHidden) return;
+    const hidden: number[] = [];
+    for (const entity of track?.kmp?.entities ?? []) {
+      if (entity.section === 'GOBJ' && (gobjLayerHidden || hiddenEntitySet?.has(entity.id))) hidden.push(entity.index);
+    }
+    scene.setEditorGobjHidden(hidden);
+  }, [track?.kmp, gobjLayerHidden, hiddenEntitySet, viewerReady, sceneEpoch]);
+
+  useEffect(() => {
+    const scene = sceneRef.current as (SceneGfx & {
+      setEditorViewMode?: (mode: SceneViewMode) => void;
+      setEditorLitOverride?: (mode: 'lit' | 'unlit' | 'wireframe') => void;
+    }) | null;
+    scene?.setEditorViewMode?.(playtestActive ? 'normal' : sceneViewMode(viewModeRef.current, litMode));
+    scene?.setEditorLitOverride?.(litMode === 'unlit' || litMode === 'wireframe' ? litMode : 'lit');
+  }, [litMode, playtestActive, viewMode, viewerReady, sceneKey, sceneEpoch]);
+
   useEffect(() => {
     const scene = sceneRef.current as SceneGfx & {
       setEditorDOFMode?: (mode: DofMode) => void;
     } | null;
-    scene?.setEditorDOFMode?.(dofMode);
-  }, [dofMode, viewerReady, sceneKey, sceneEpoch]);
+    if (!previewControlled) scene?.setEditorDOFMode?.(dofMode);
+  }, [dofMode, previewControlled, viewerReady, sceneKey, sceneEpoch]);
 
   useEffect(() => {
     const scene = sceneRef.current as SceneGfx & {
       setEditorFogEnabled?: (enabled: boolean) => void;
     } | null;
-    // The planning view is orthographic from a very high eye, where course fog is meaningless.
-    scene?.setEditorFogEnabled?.(fogEnabled && !(mode === 'create' && createTopView));
-  }, [fogEnabled, viewerReady, sceneKey, sceneEpoch, mode, createTopView]);
+    if (!previewControlled) scene?.setEditorFogEnabled?.(fogEnabled);
+  }, [fogEnabled, previewControlled, viewerReady, sceneKey, sceneEpoch]);
 
   useEffect(() => {
-    if (mode === 'visual') return;
     const scene = sceneRef.current as (SceneGfx & VisualRendererScene) | null;
+    if (previewControlled) return;
     for (const model of scene?.listEditorSceneModels?.() ?? []) {
-      if (model.kind === 'skybox') scene?.setEditorSceneModelVisible?.(model.archivePath, skyboxVisible && !(mode === 'create' && createTopView));
+      if (model.kind === 'skybox') scene?.setEditorSceneModelVisible?.(model.archivePath, skyboxVisible);
     }
-  }, [skyboxVisible, mode, viewerReady, sceneKey, sceneEpoch, createTopView]);
+  }, [skyboxVisible, previewControlled, viewerReady, sceneKey, sceneEpoch]);
 
   // Surface picking: re-send the highlight whenever the mode's highlight, the mode or the scene
   // changes; drop the hover when picking is switched off.
   const surfacePickingEnabled = surfacePicking != null;
   useEffect(() => {
-    if (!surfacePickingEnabled || mode === 'model' || mode === 'create') {
+    if (!surfacePickingEnabled) {
       surfaceHoverPointRef.current = null;
       hoveredSurfaceRef.current = null;
     }
     pushSurfaceHighlight();
-  }, [surfacePickingEnabled, surfacePicking?.highlight, surfacePicking?.hoverHighlight, mode, viewerReady, sceneKey, sceneEpoch]);
+  }, [surfacePickingEnabled, surfacePicking?.highlight, surfacePicking?.hoverHighlight, viewerReady, sceneKey, sceneEpoch]);
 
   useEffect(() => () => {
     if (surfaceHoverFrameRef.current !== null) cancelAnimationFrame(surfaceHoverFrameRef.current);
   }, []);
 
-  // Push the editor mode into the renderer and reset mode-specific state.
+  // Re-send the mesh highlight once a scene exists.
   useEffect(() => {
-    const scene = getMeshScene();
-    setSceneEditorMode(scene, mode);
-    if (mode !== 'model') {
-      hoveredMeshRef.current = null;
-      setHoveredMeshKey(null);
-      if (meshSelectionsRef.current.length > 0) applyMeshSelection([], false);
-      scene?.setEditorMeshHighlight?.([]);
-    } else {
-      updateMeshHighlight();
-    }
-    if (mode !== 'camera' && cameraPreviewRef.current) {
-      cameraPreviewRef.current = null;
-      endCameraPreview(viewerRef.current, true);
-    }
+    updateMeshHighlight();
     syncSceneOverlay(trackRef.current, selectedIdRef.current);
-  }, [mode, viewerReady, sceneKey, sceneEpoch]);
-
-  // Camera mode is about cameras, so it starts with the racing-line overlays (enemy/item routes,
-  // checkpoints, respawns, object routes) switched off; camera markers, the routes they fly and
-  // the areas that trigger them stay on. The eye menu still overrides this, and leaving the mode
-  // puts the user's own choices back.
-  useEffect(() => {
-    if (mode !== 'camera') return;
-    const saved = routeVisibilityRef.current;
-    setLayersVisible({ ...saved, ENPT: false, ITPT: false, CKPT: false, JGPT: false, POTI_OBJECT: false, POTI_CAMERA: true, AREA: true, CAME: true });
-    return () => setLayersVisible(saved);
-  }, [mode]);
+  }, [viewerReady, sceneKey, sceneEpoch]);
 
   /**
    * Mirrors the document's mesh edits into the renderer.
@@ -1872,7 +1917,7 @@ export function Noclip3DViewport({
 
   // The outliner drives the selection when the app passes one in.
   useEffect(() => {
-    if (meshSelection === undefined || modeRef.current !== 'model') return;
+    if (meshSelection === undefined) return;
     const wanted = meshSelection.map((target) => meshTargetKey(target)).join('|');
     if (wanted === meshSelectionsRef.current.map((entry) => entry.key).join('|')) return;
     const editsByKey = new Map((meshEdits ?? []).map((edit) => [meshTargetKey(edit.target), edit.transform]));
@@ -1880,35 +1925,36 @@ export function Noclip3DViewport({
       .map((target) => makeMeshEntryFromTarget(target, describeMeshTarget(target), editsByKey.get(meshTargetKey(target))))
       .filter((entry): entry is MeshSelectionEntry => entry !== null);
     applyMeshSelection(entries, false);
-  }, [meshSelection, mode, viewerReady, sceneKey, sceneEpoch]);
-
-  // `]` widens the mesh selection unit, `[` narrows it.
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (modeRef.current !== 'model') return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      if (event.key === ']') {
-        event.preventDefault();
-        changeMeshGranularity(widenMeshGranularity(meshGranularityRef.current));
-      } else if (event.key === '[') {
-        event.preventDefault();
-        changeMeshGranularity(narrowMeshGranularity(meshGranularityRef.current));
-      } else if (event.key === 'f' || event.key === 'F') {
-        if (frameMeshSelection()) event.preventDefault();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [meshGranularity]);
+  }, [meshSelection, viewerReady, sceneKey, sceneEpoch]);
 
   useEffect(() => {
     syncSceneOverlay(trackRef.current, selectedIdRef.current);
   }, [meshSelections]);
 
+  // Unreal: holding the right button and pressing a fly key starts flying before the mouse moves.
+  // Capture phase, so the editor's own Q/W/E shortcuts already see the look as active.
+  useEffect(() => {
+    const handleFlyKey = (event: KeyboardEvent) => {
+      const gesture = pointerGestureRef.current;
+      if (!gesture || gesture.kind !== 'select' || gesture.button !== 'right' || gesture.moved) return;
+      if (navigationPresetRef.current !== 'editor' || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!(CAMERA_MOVE_KEYS as readonly string[]).includes(event.code)) return;
+      const canvas = canvasRef.current;
+      const mode = cameraModeForButton('right', cameraGestureOptions(gesture.modifiers));
+      if (!canvas || mode !== 'look') return;
+      gesture.moved = true;
+      gesture.camera = mode;
+      startCameraGesture(canvas, gesture, gesture.startX, gesture.startY);
+      updateCanvasCursor();
+    };
+    window.addEventListener('keydown', handleFlyKey, true);
+    return () => window.removeEventListener('keydown', handleFlyKey, true);
+  }, []);
+
   useEffect(() => {
     const handleBlenderKey = (event: KeyboardEvent) => {
       if (navigationPresetRef.current === 'editor' || playtestSessionRef.current || cameraPreviewStateRef.current.active) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, button, [contenteditable="true"], [role="dialog"]')) return;
       const viewport = viewportRef.current;
@@ -1930,8 +1976,7 @@ export function Noclip3DViewport({
       else if (code === 'NumpadAdd') controller.zoom(-1);
       else if (code === 'NumpadSubtract') controller.zoom(1);
       else if (code === 'NumpadDecimal') {
-        if (modeRef.current === 'model') frameMeshSelection();
-        else frameKmpEntity(null);
+        frameSelection();
       } else if (code === 'Home') {
         const bounds = trackRef.current ? getTrackViewBounds(trackRef.current) : null;
         if (bounds) {
@@ -1950,28 +1995,21 @@ export function Noclip3DViewport({
     return () => window.removeEventListener('keydown', handleBlenderKey, true);
   }, []);
 
-  // KMP-mode keyboard: F frames the selection, H hides its layer, the numpad switches views.
+  // The numpad switches views. F (focus) and H (hide) belong to the app's shortcut layer, which
+  // knows the whole selection.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (modeRef.current === 'model' || modeRef.current === 'create') return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (document.documentElement.dataset.viewportCameraLook === 'active') return;
-      if (event.key === 'f' || event.key === 'F') {
-        if (frameKmpEntity(null)) event.preventDefault();
-        return;
-      }
-      if (event.key === 'h' || event.key === 'H') {
-        const selectedSection = sectionForEntityId(selectedIdRef.current);
-        const layers = selectedSection?.visibility ?? [];
-        if (layers.length === 0) return;
-        event.preventDefault();
-        const nextVisible = layers.some((key) => routeVisibilityRef.current[key] === false);
-        for (const key of layers) setLayerVisible(key, nextVisible);
-        return;
-      }
-      const numpadView = navigationPresetRef.current === 'editor' ? NUMPAD_VIEW_MODES[event.code] : undefined;
+      if (event.defaultPrevented || playtestSessionRef.current || cameraPreviewStateRef.current.active) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const numpadView = navigationPresetRef.current !== 'editor'
+        ? undefined
+        : event.code === 'Numpad5'
+          ? (viewModeRef.current === 'normal' ? 'ortho' : 'normal')
+          : NUMPAD_VIEW_MODES[event.code];
       if (numpadView && onChangeViewMode) {
         event.preventDefault();
         onChangeViewMode(numpadView);
@@ -1982,25 +2020,18 @@ export function Noclip3DViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onChangeViewMode, onChangeSectionVisibility, routeVisibility]);
 
-  // The outliner asks for a specific entity to be framed; the token re-triggers the same one.
+  // Focus from the app (Details, Outliner, the F key); the token re-triggers the same request.
   useEffect(() => {
     if (!frameRequest) return;
-    frameKmpEntity(frameRequest.entityId);
+    frameTargets(frameRequest);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameRequest?.token, frameRequest?.entityId]);
+  }, [frameRequest?.token]);
 
   // Dev-only hook so the viewport's new features can be driven from DevTools while the
   // app UI is still being wired up.
   useEffect(() => {
     if (!import.meta.env.DEV || typeof window === 'undefined') return;
     const api = {
-      setMode: (next: EditorMode | null) => {
-        devModeOverrideRef.current = next;
-        modeRef.current = next ?? mode;
-        setSceneEditorMode(getMeshScene(), modeRef.current);
-        syncSceneOverlay(trackRef.current, selectedIdRef.current);
-      },
-      getMode: () => modeRef.current,
       pickMeshAt: (clientX: number, clientY: number) => pickMeshAtClient(clientX, clientY),
       selectMeshAt: (clientX: number, clientY: number, additive = false) => {
         selectMeshFromClient(clientX, clientY, additive);
@@ -2056,6 +2087,8 @@ export function Noclip3DViewport({
           hoveredId: hoveredIdRef.current,
         }),
       getCameras: () => cameraPreviewDefsRef.current,
+      getObjectPosition,
+      getObjectParticles: () => getPlaytestScene()?.objectEffects?.getDrawCounts() ?? {},
       /**
        * What the KMP overlay is currently drawing, so a probe can check that a layer toggle or a
        * path-graph edit actually changed the scene instead of only the DOM.
@@ -2067,13 +2100,25 @@ export function Noclip3DViewport({
           lines: overlay.lines.length,
           checkpointWalls: overlay.checkpointWalls.length,
           areaVolumes: overlay.areaVolumes.length,
+          gravityFlows: overlay.gravity.flows.length,
           objectBounds: overlay.objectBounds.length,
           routeDeviationSegments: overlay.routeDeviationSegments.length,
           sections: [...new Set(overlay.points.map((point) => point.section))].sort(),
+          selectedId: selectedIdRef.current,
+          selectedPoints: overlay.points.filter((point) => point.selected).map((point) => point.id),
         };
       },
       /** The camera's world matrix, so a probe can prove a click did not move the view. */
       getCameraMatrix: () => (viewerRef.current ? Array.from(viewerRef.current.camera.worldMatrix) : null),
+      /** Puts the camera back where `getCameraMatrix` read it, so probes can revisit a view. */
+      setCameraMatrix: (matrix: number[]) => {
+        const viewer = viewerRef.current;
+        if (!viewer || matrix.length !== 16) return false;
+        mat4.copy(viewer.camera.worldMatrix, matrix as unknown as mat4);
+        viewer.camera.worldMatrixUpdated();
+        viewer.cameraController?.cameraUpdateForced();
+        return true;
+      },
       /** The projection matrix lets probes distinguish orthographic zoom from camera movement. */
       getCameraProjectionMatrix: () => (viewerRef.current ? Array.from(viewerRef.current.camera.projectionMatrix) : null),
       /** What the mouse state machine currently thinks it is doing. */
@@ -2087,52 +2132,17 @@ export function Noclip3DViewport({
         pointerLockDenied: pointerLockDeniedRef.current,
         cursor: canvasRef.current?.dataset.cursor ?? null,
       }),
-      /** Create mode probes: drive the viewport without the Create UI, and read what it did. */
-      create: {
-        /** Puts the viewport in Create mode with this `createView` (null leaves it). */
-        inject: (view: CreateViewProps | null) => setDevCreateView(view),
-        overlayStats: () => (sceneRef.current as CreateRendererScene | null)?.getEditorCreateOverlayStats?.() ?? null,
-        previewModels: () => (sceneRef.current as CreateRendererScene | null)?.listEditorPreviewChunks?.() ?? [],
-        /** Load times of recent preview chunks (parse + upload), newest last. */
-        previewTimings: () => previewTimingsRef.current.slice(),
-        /**
-         * Builds the event a pointer at canvas point (x, y) would deliver and hands it to
-         * `createView.onPointer`. No capture is started; real input does that.
-         */
-        simulatePointer: (
-          phase: CreatePointerEvent['phase'],
-          x: number,
-          y: number,
-          options: { button?: number; shift?: boolean; ctrl?: boolean; alt?: boolean } = {},
-        ) => {
-          const rect = canvasRef.current?.getBoundingClientRect();
-          if (!rect) return null;
-          const modifiers = { shiftKey: options.shift === true, ctrlKey: options.ctrl === true, altKey: options.alt === true };
-          const event = buildCreatePointerEvent(phase, options.button ?? 0, rect.left + x, rect.top + y, modifiers);
-          if (!event) return null;
-          const result = createViewRef.current?.onPointer?.(event) ?? 'pass';
-          return { event, result };
-        },
-        pickHandle: (x: number, y: number) => {
-          const rect = canvasRef.current?.getBoundingClientRect();
-          return rect ? buildCreatePointerEvent('hover', 0, rect.left + x, rect.top + y, { shiftKey: false, ctrlKey: false, altKey: false })?.handleId ?? null : null;
-        },
-        cameraApi: () => createCameraApi(),
-        /** The live renderer, for probes that need a renderer method the hook does not wrap. */
-        scene: () => sceneRef.current,
-        isCaptured: () => createCaptureRef.current !== null,
-        /** Live GPU objects by kind (dev builds track every create/destroy) plus the JS heap. */
-        gpuStats: () => {
-          const viewer = viewerRef.current;
-          if (!viewer) return null;
-          const impl = gfxDeviceGetImpl_GL(viewer.gfxDevice) as unknown as { _resourceCreationTracker: { liveObjects: Set<{ _T: number }> } | null };
-          const names = ['buffer', 'texture', 'renderTarget', 'sampler', 'program', 'bindings', 'inputLayout', 'renderPipeline', 'computePipeline', 'readback', 'queryPool'];
-          const counts: Record<string, number> = {};
-          for (const name of names) counts[name] = 0;
-          for (const object of impl._resourceCreationTracker?.liveObjects ?? []) counts[names[object._T]] = (counts[names[object._T]] ?? 0) + 1;
-          const memory = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
-          return { tracked: impl._resourceCreationTracker !== null, counts, jsHeapBytes: memory?.usedJSHeapSize ?? null };
-        },
+      /** Live GPU objects by kind (dev builds track every create/destroy) plus the JS heap. */
+      gpuStats: () => {
+        const viewer = viewerRef.current;
+        if (!viewer) return null;
+        const impl = gfxDeviceGetImpl_GL(viewer.gfxDevice) as unknown as { _resourceCreationTracker: { liveObjects: Set<{ _T: number }> } | null };
+        const names = ['buffer', 'texture', 'renderTarget', 'sampler', 'program', 'bindings', 'inputLayout', 'renderPipeline', 'computePipeline', 'readback', 'queryPool'];
+        const counts: Record<string, number> = {};
+        for (const name of names) counts[name] = 0;
+        for (const object of impl._resourceCreationTracker?.liveObjects ?? []) counts[names[object._T]] = (counts[names[object._T]] ?? 0) + 1;
+        const memory = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+        return { tracked: impl._resourceCreationTracker !== null, counts, jsHeapBytes: memory?.usedJSHeapSize ?? null };
       },
       /** Surface-picking probes: switch the `surfacePicking` prop on without a mode, and pick directly. */
       surface: {
@@ -2474,8 +2484,12 @@ export function Noclip3DViewport({
     scale: Vec3 | undefined,
   ): boolean {
     const rendererTarget = selection.rendererTarget;
-    if (rendererTarget?.kind !== 'editorMesh') return false;
+    if (!rendererTarget) return false;
     const transform = meshTransformFromGizmoPose(rendererTarget.baseCenter, position, rotation, scale);
+    if (rendererTarget.kind === 'placed') {
+      onTransformPlacedRef.current?.(rendererTarget.id, transform);
+      return true;
+    }
     applyMeshTransform(meshTargetKey(rendererTarget.target), transform);
     onTransformMeshRef.current?.(rendererTarget.target, transform);
     updateMeshHighlight();
@@ -2565,396 +2579,154 @@ export function Noclip3DViewport({
     return graph?.groups.find((group) => group.index === from)?.nextGroups.includes(to) ?? false;
   }
 
+  /** F: frames everything selected, markers and meshes alike. */
+  function frameSelection(): boolean {
+    const ids = selectedIdsRef.current.length > 0 ? selectedIdsRef.current : selectedIdRef.current ? [selectedIdRef.current] : [];
+    const target = transformSelectionRef.current?.rendererTarget;
+    return frameTargets({ entityIds: ids, meshes: meshSelectionsRef.current.map((entry) => entry.target), placedIds: target?.kind === 'placed' ? [target.id] : [] });
+  }
+
   /**
-   * Frames the free camera on a KMP entity (F). Mirrors `frameMeshSelection`, but sized from
-   * the entity's own extent instead of a mesh bounding box.
+   * Alt+left orbit pivot, in scene units: the selection's centre, else the track under the middle
+   * of the view, else a point straight ahead.
    */
-  function frameKmpEntity(entityId: string | null): boolean {
-    if (cameraPreviewStateRef.current.active || playtestSessionRef.current) return false;
+  function findOrbitPivot(): vec3 | null {
     const viewer = viewerRef.current;
+    const canvas = canvasRef.current;
+    if (!viewer || !canvas) return null;
     const kmp = trackRef.current?.kmp;
-    if (!viewer || !kmp) return false;
-    syncNavigationController(viewer);
-    const ids = entityId ? [entityId] : selectedIdsRef.current;
-    const entities = kmp.entities.filter((entity) => ids.includes(entity.id));
-    if (entities.length === 0) return false;
-    let minX = Infinity;
-    let minY = Infinity;
-    let minZ = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    let maxZ = -Infinity;
-    const include = (position: Vec3) => {
-      minX = Math.min(minX, position.x);
-      minY = Math.min(minY, position.y);
-      minZ = Math.min(minZ, position.z);
-      maxX = Math.max(maxX, position.x);
-      maxY = Math.max(maxY, position.y);
-      maxZ = Math.max(maxZ, position.z);
-    };
-    const areaRecords = entities.some((entity) => entity.section === 'AREA') ? gravityRecordsFromEntities(kmp.entities) : [];
-    for (const entity of entities) {
-      include(entity.position);
-      if (entity.checkpoint) {
-        include(entity.checkpoint.left);
-        include(entity.checkpoint.right);
-      }
-      // AREAs frame their whole volume (gravity gates: their whole chain), not just the origin.
-      if (entity.section === 'AREA') for (const point of getAreaFramePoints(areaRecords, entity.index)) include(point);
+    const selected = kmp?.entities.find((entity) => entity.id === selectedIdRef.current) ?? null;
+    if (selected) {
+      const ground = trackRef.current ? getCheckpointGround(trackRef.current) : null;
+      const position = selected.checkpoint ? checkpointGateFor(selected, ground)?.center ?? selected.position : selected.position;
+      return vec3.fromValues(position.x * MKW_RENDER_SCALE, position.y * MKW_RENDER_SCALE, position.z * MKW_RENDER_SCALE);
     }
-    if (!Number.isFinite(minX)) return false;
-    const center = vec3.fromValues(
-      ((minX + maxX) / 2) * MKW_RENDER_SCALE,
-      ((minY + maxY) / 2) * MKW_RENDER_SCALE,
-      ((minZ + maxZ) / 2) * MKW_RENDER_SCALE,
-    );
-    const extent = Math.max(maxX - minX, maxY - minY, maxZ - minZ) * MKW_RENDER_SCALE;
-    const radius = Math.max(120, extent);
-    const controller = viewer.cameraController instanceof FPSCameraController ? viewer.cameraController : new FPSCameraController();
-    if (!(viewer.cameraController instanceof FPSCameraController)) viewer.setCameraController(controller);
-    if (controller instanceof BlenderCameraController) {
-      vec3.copy(controller.pivot, center);
-      controller.distance = radius * 2.8;
-      controller.update(viewer.inputManager, 0);
+    const mesh = meshSelectionsRef.current[meshSelectionsRef.current.length - 1];
+    const bounds = mesh ? getMeshBounds(mesh.target) : null;
+    if (bounds) return vec3.fromValues(bounds.center.x * MKW_RENDER_SCALE, bounds.center.y * MKW_RENDER_SCALE, bounds.center.z * MKW_RENDER_SCALE);
+    const pivot = transformSelectionRef.current?.position;
+    if (pivot) return vec3.fromValues(pivot.x * MKW_RENDER_SCALE, pivot.y * MKW_RENDER_SCALE, pivot.z * MKW_RENDER_SCALE);
+    const rect = canvas.getBoundingClientRect();
+    const center = placeFromScreenDetailed(rect.left + rect.width / 2, rect.top + rect.height / 2, 0, false);
+    if (center && center.source === 'mesh') {
+      return vec3.fromValues(center.position.x * MKW_RENDER_SCALE, center.position.y * MKW_RENDER_SCALE, center.position.z * MKW_RENDER_SCALE);
+    }
+    const eye = vec3.fromValues(viewer.camera.worldMatrix[12], viewer.camera.worldMatrix[13], viewer.camera.worldMatrix[14]);
+    const back = vec3.fromValues(viewer.camera.worldMatrix[8], viewer.camera.worldMatrix[9], viewer.camera.worldMatrix[10]);
+    return vec3.scaleAndAdd(eye, eye, back, -600);
+  }
+
+  function getObjectPosition(index: number): Vec3 | null {
+    const scene = sceneRef.current as (SceneGfx & { getEditorGobjPosition?: (index: number) => Vec3 | null }) | null;
+    return scene?.getEditorGobjPosition?.(index) ?? null;
+  }
+
+  /** The points that frame a KMP entity: a checkpoint's gate, an area's volume, a camera and what it looks at. */
+  function entityFramePoints(kmp: KmpDocument, entities: KmpEntity[]): Vec3[] {
+    const points: Vec3[] = [];
+    const areaRecords = entities.some((entity) => entity.section === 'AREA') ? gravityRecordsFromEntities(kmp.entities) : [];
+    const checkpointGround = trackRef.current ? getCheckpointGround(trackRef.current) : null;
+    for (const entity of entities) {
+      const gate = entity.checkpoint ? checkpointGateFor(entity, checkpointGround) : null;
+      if (gate) points.push(...gate.corners);
+      else if (entity.section === 'GOBJ') points.push(getObjectPosition(entity.index) ?? entity.position);
+      else points.push(entity.position);
+      if (entity.section === 'AREA') points.push(...getAreaFramePoints(areaRecords, entity.index, rrFeaturesRef.current));
+      if (entity.section === 'CAME' && entity.cameraView) points.push(entity.cameraView.start);
+    }
+    return points;
+  }
+
+  /** Box of a placed model: its source mesh moved by its transform, or a guess around its origin. */
+  function placedFrameBox(id: string): FrameBox | null {
+    const mesh = importedMeshesRef.current?.find((candidate) => candidate.id === id);
+    if (!mesh) return null;
+    const { translation, scale } = mesh.transform;
+    const instance = importedMeshInstancesRef.current.get(id);
+    const bounds = instance && getMeshScene()?.getEditorModelInstanceBounds?.(instance.instanceId);
+    if (bounds) return { min: bounds.min, max: bounds.max };
+    const source = mesh.sourceShape ? getMeshScene()?.getEditorMeshComponentBounds?.(mesh.sourceShape, false) : null;
+    if (source) {
+      const shift = (value: Vec3) => ({ x: value.x + translation.x, y: value.y + translation.y, z: value.z + translation.z });
+      return { min: shift(source.min), max: shift(source.max) };
+    }
+    const reach = 400 * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z), 0.1);
+    return boxAround([
+      { x: translation.x - reach, y: translation.y, z: translation.z - reach },
+      { x: translation.x + reach, y: translation.y + reach * 2, z: translation.z + reach },
+    ]);
+  }
+
+  /**
+   * Frames the free camera on a mix of KMP entities, track meshes and placed models (F, Focus). The
+   * selection fills the view, the view direction is kept where it can be, and the camera never
+   * ends up behind a wall or under the track: a direction with a clear line of sight is chosen.
+   */
+  function frameTargets(request: { entityIds?: readonly string[]; meshes?: readonly EditorMeshTarget[]; placedIds?: readonly string[] }): boolean {
+    if (playtestSessionRef.current || cameraPreviewRef.current) return false;
+    const viewer = viewerRef.current;
+    if (!viewer) return false;
+    if (cameraPreviewStateRef.current.active) endCameraPreview(viewer, true);
+    const kmp = trackRef.current?.kmp;
+    const boxes: Array<FrameBox | null> = [];
+    if (kmp && request.entityIds?.length) {
+      const wanted = new Set(request.entityIds);
+      boxes.push(boxAround(entityFramePoints(kmp, kmp.entities.filter((entity) => wanted.has(entity.id)))));
+    }
+    for (const target of request.meshes ?? []) {
+      const bounds = getMeshBounds(target);
+      if (bounds) boxes.push({ min: bounds.min, max: bounds.max });
+    }
+    for (const id of request.placedIds ?? []) boxes.push(placedFrameBox(id));
+    const box = mergeBoxes(boxes);
+    if (!box) return false;
+    return frameBox(viewer, box);
+  }
+
+  function frameBox(viewer: Viewer, box: FrameBox): boolean {
+    syncNavigationController(viewer);
+    const { center, radius } = boxSphere(box, 350);
+    const target = vec3.fromValues(center.x * MKW_RENDER_SCALE, center.y * MKW_RENDER_SCALE, center.z * MKW_RENDER_SCALE);
+    const navigation = viewer.cameraController;
+    const halfHeight = (radius * MKW_RENDER_SCALE * 1.15) / Math.min(1, Math.max(0.1, getViewerAspect(viewer)));
+    if (navigation instanceof OrthoCameraController) {
+      vec3.copy(navigation.translation, target);
+      navigation.z = navigation.zTarget = -Math.abs(navigation.z * viewer.camera.projectionMatrix[5]) * halfHeight;
+      navigation.forceUpdate = true;
+      navigation.update(viewer.inputManager, 0);
       return true;
     }
-    applyFPSCameraFrame(controller, {
-      eye: vec3.fromValues(center[0] + radius * 1.6, center[1] + radius * 1.2, center[2] + radius * 1.9),
-      target: center,
-    });
+    if (navigation instanceof BlenderCameraController && navigation.orthographic) {
+      vec3.copy(navigation.pivot, target);
+      navigation.distance = halfHeight / Math.tan(Math.PI / 6);
+      navigation.update(viewer.inputManager, 0);
+      return true;
+    }
+    const distance = fitDistance(radius, viewer.camera.fovY, getViewerAspect(viewer));
+    const world = viewer.camera.worldMatrix;
+    const current = { x: -world[8], y: -world[9], z: -world[10] };
+    const kcl = trackRef.current?.kcl ?? null;
+    const scene = getMeshScene() as (EditorMeshRendererScene & { raycastEditorMeshes?: (origin: number[], direction: number[]) => number | null }) | null;
+    // Rays start a little out from the centre, so a marker lying on the road does not hit the road.
+    const lift = 30;
+    const freeDistance = (center: Vec3, direction: Vec3): number => {
+      const origin = { x: center.x + direction.x * lift, y: center.y + direction.y * lift, z: center.z + direction.z * lift };
+      let free = Infinity;
+      const collision = kcl ? raycastMesh(kcl, origin, direction, distance * 2) : null;
+      if (collision) free = Math.min(free, collision.distance + lift);
+      const drawn = scene?.raycastEditorMeshes?.([origin.x * MKW_RENDER_SCALE, origin.y * MKW_RENDER_SCALE, origin.z * MKW_RENDER_SCALE], [direction.x, direction.y, direction.z]);
+      if (drawn !== null && drawn !== undefined) free = Math.min(free, drawn / MKW_RENDER_SCALE + lift);
+      return free;
+    };
+    const plan = planFrame(center, distance, current, freeDistance);
+    const eye = vec3.fromValues(plan.eye.x * MKW_RENDER_SCALE, plan.eye.y * MKW_RENDER_SCALE, plan.eye.z * MKW_RENDER_SCALE);
+    const controller = viewer.cameraController instanceof FPSCameraController ? viewer.cameraController : new FPSCameraController();
+    if (!(viewer.cameraController instanceof FPSCameraController)) viewer.setCameraController(controller);
+    applyFPSCameraFrame(controller, { eye, target });
     controller.update(viewer.inputManager, 0);
     viewer.camera.worldMatrixUpdated();
     return true;
   }
-
-  //#region Create mode: pointer pipeline, camera API
-
-  function createCanvasBasis(): { basis: CameraBasis; width: number; height: number } | null {
-    const viewer = viewerRef.current;
-    const canvas = canvasRef.current;
-    if (!viewer || !canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    return {
-      basis: {
-        clipFromWorld: viewer.camera.clipFromWorldMatrix,
-        projectionMatrix: viewer.camera.projectionMatrix,
-        worldMatrix: viewer.camera.worldMatrix,
-        orthographic: viewer.camera.isOrthographic,
-      },
-      width: rect.width,
-      height: rect.height,
-    };
-  }
-
-  /** The world ray under a canvas point (CSS pixels relative to the canvas), in game units. */
-  function createScreenToRay(x: number, y: number): CreateRay {
-    const info = createCanvasBasis();
-    const ray = info ? canvasPointToRay(info.basis, x, y, info.width, info.height) : null;
-    return ray ?? { origin: { x: 0, y: 1000, z: 0 }, direction: { x: 0, y: -1, z: 0 } };
-  }
-
-  function buildCreatePointerEvent(
-    phase: CreatePointerEvent['phase'],
-    button: number,
-    clientX: number,
-    clientY: number,
-    modifiers: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean },
-  ): CreatePointerEvent | null {
-    const view = createViewRef.current;
-    const canvas = canvasRef.current;
-    const info = createCanvasBasis();
-    if (!view || !canvas || !info) return null;
-    const rect = canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-    const ray = canvasPointToRay(info.basis, x, y, info.width, info.height);
-    if (!ray) return null;
-    let hit: CreateHit | null = null;
-    try {
-      hit = resolveHit(ray, view.raycast, view.groundPlaneY);
-    } catch (error) {
-      console.error('createView.raycast threw', error);
-    }
-    const handleId = pickOverlayHandle(view.overlay.points, info.basis.clipFromWorld, info.width, info.height, x, y);
-    createLastPickRef.current = { handleId };
-    return {
-      phase,
-      button: phase === 'hover' || phase === 'leave' ? 0 : button,
-      shift: modifiers.shiftKey,
-      ctrl: modifiers.ctrlKey,
-      alt: modifiers.altKey,
-      screen: { x, y },
-      ray,
-      hit,
-      handleId,
-    };
-  }
-
-  function deliverCreatePointer(
-    phase: CreatePointerEvent['phase'],
-    button: number,
-    clientX: number,
-    clientY: number,
-    modifiers: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean },
-  ): CreatePointerResult {
-    const view = createViewRef.current;
-    if (!view?.onPointer) return 'pass';
-    const event = buildCreatePointerEvent(phase, button, clientX, clientY, modifiers);
-    if (!event) return 'pass';
-    try {
-      return view.onPointer(event);
-    } catch (error) {
-      console.error('createView.onPointer threw', error);
-      return 'pass';
-    }
-  }
-
-  /**
-   * A press in Create mode. The Create tools see it first; when they consume it, the viewport
-   * captures the pointer for them and moves no camera, takes no pointer lock and selects nothing.
-   * Otherwise the press does what it always did to the camera. Either way `preventDefault` runs
-   * first: that is what stops noclip's own mousedown grab from taking pointer lock.
-   */
-  function handleCreatePointerDown(event: PointerEvent<HTMLCanvasElement>) {
-    const button = toViewportMouseButton(event.button);
-    if (button === 'other') return;
-    if (pointerGestureRef.current) return;
-    const canvas = event.currentTarget;
-    event.preventDefault();
-    event.stopPropagation();
-    canvas.focus({ preventScroll: true });
-    createFrameAnimRef.current = null;
-    createLastFrameRef.current = null;
-
-    const result = deliverCreatePointer('down', event.button, event.clientX, event.clientY, event);
-    if (result === 'consumed') {
-      createCaptureRef.current = {
-        pointerId: event.pointerId,
-        button: event.button,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        shiftKey: event.shiftKey,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-      };
-      beginPointerGesture(canvas, event, 'drag');
-      return;
-    }
-    if (navigationPresetRef.current === 'blender27' && button === 'right') {
-      beginPointerGesture(canvas, event, 'select');
-      return;
-    }
-    if (button !== 'left') {
-      const cameraMode = cameraModeForButton(button, cameraGestureOptions(readModifiers(event)));
-      if (cameraMode) beginPointerGesture(canvas, event, 'camera', cameraMode);
-      return;
-    }
-    // Left press the tools passed on: a click does nothing (there is no selection in Create mode),
-    // a drag turns into the camera.
-    beginPointerGesture(canvas, event, 'select');
-  }
-
-  /** The capture ended: `up` when the button came up, `cancel` for anything else. */
-  function finishCreateCapture(reason: GestureEndReason, event?: PointerEvent<HTMLCanvasElement>) {
-    const capture = createCaptureRef.current;
-    if (!capture) return;
-    createCaptureRef.current = null;
-    const clientX = event?.clientX ?? capture.clientX;
-    const clientY = event?.clientY ?? capture.clientY;
-    deliverCreatePointer(reason === 'pointerup' ? 'up' : 'cancel', capture.button, clientX, clientY, event ?? capture);
-  }
-
-  function handleCreatePointerMove(event: PointerEvent<HTMLCanvasElement>, hasGesture: boolean): boolean {
-    const capture = createCaptureRef.current;
-    if (capture) {
-      if (event.pointerId !== capture.pointerId) return true;
-      capture.clientX = event.clientX;
-      capture.clientY = event.clientY;
-      capture.shiftKey = event.shiftKey;
-      capture.ctrlKey = event.ctrlKey;
-      capture.altKey = event.altKey;
-      deliverCreatePointer('move', capture.button, event.clientX, event.clientY, event);
-      return true;
-    }
-    if (hasGesture) return false;
-    deliverCreatePointer('hover', 0, event.clientX, event.clientY, event);
-    return true;
-  }
-
-  /** Glides a framing animation of the free camera; called once per animation frame. */
-  function stepCreateFrame(_timeMs: number) {
-    const animation = createFrameAnimRef.current;
-    const viewer = viewerRef.current;
-    if (!animation || !viewer) return;
-    const controller = viewer.cameraController;
-    if (!(controller instanceof FPSCameraController)) {
-      createFrameAnimRef.current = null;
-      return;
-    }
-    const t = Math.min(1, Math.max(0, (performance.now() - animation.startMs) / animation.durationMs));
-    const eased = 1 - Math.pow(1 - t, 3);
-    const eye = vec3.lerp(vec3.create(), animation.fromEye, animation.toEye, eased);
-    const target = vec3.lerp(vec3.create(), animation.fromTarget, animation.toTarget, eased);
-    applyFPSCameraFrame(controller, { eye, target });
-    if (t >= 1) createFrameAnimRef.current = null;
-  }
-
-  /** Per-frame bookkeeping: pixel ratio for the overlay, and whether the planning view is on. */
-  function syncCreateFrameState(canvas: HTMLCanvasElement) {
-    const scene = sceneRef.current as (SceneGfx & CreateRendererScene) | null;
-    if (canvas.clientWidth > 0) scene?.setEditorCreatePixelRatio?.(canvas.width / canvas.clientWidth);
-    const top = viewerRef.current?.cameraController instanceof CreateTopViewController;
-    if (top !== createTopViewRef.current) {
-      createTopViewRef.current = top;
-      setCreateTopViewState(top);
-    }
-    // Once a requested frame has settled, remember where the camera ended up.
-    const lastFrame = createLastFrameRef.current;
-    const viewer = viewerRef.current;
-    if (lastFrame && lastFrame.fingerprint === null && viewer) {
-      const controller = viewer.cameraController;
-      const gliding = createFrameAnimRef.current !== null || (controller instanceof CreateTopViewController && controller.isGliding);
-      if (!gliding) lastFrame.fingerprint = cameraFingerprint(viewer);
-    }
-  }
-
-  /** Repeats the last frame request after the canvas changed size, if the camera has not been moved since. */
-  createRefitRef.current = () => {
-    const lastFrame = createLastFrameRef.current;
-    const viewer = viewerRef.current;
-    if (!lastFrame || lastFrame.fingerprint === null || !viewer || modeRef.current !== 'create') return;
-    if (cameraPreviewStateRef.current.active || playtestSessionRef.current) return;
-    if (cameraFingerprint(viewer) !== lastFrame.fingerprint) {
-      createLastFrameRef.current = null;
-      return;
-    }
-    frameCreateBounds(lastFrame.min, lastFrame.max, { ...lastFrame.options, animate: false });
-  };
-
-  function ensureFreeCameraController(viewer: Viewer): FPSCameraController {
-    if (viewer.cameraController instanceof FPSCameraController) return viewer.cameraController;
-    const controller = new FPSCameraController();
-    viewer.setCameraController(controller);
-    viewer.camera.setPerspective(Math.PI / 3, getViewerAspect(viewer), 4, 500000);
-    controller.cameraUpdateForced();
-    return controller;
-  }
-
-  function createDefaultBounds(): { min: Vec3; max: Vec3 } {
-    const fromTrack = trackRef.current ? getTrackGameBounds(trackRef.current) : null;
-    return fromTrack ?? { min: { x: -3000, y: 0, z: -3000 }, max: { x: 3000, y: 500, z: 3000 } };
-  }
-
-  function frameCreateBounds(min: Vec3, max: Vec3, options: CreateFrameOptions = {}) {
-    const viewer = viewerRef.current;
-    if (!viewer) return;
-    createBoundsRef.current = { min, max };
-    createLastFrameRef.current = { min, max, options, fingerprint: null };
-    const S = CREATE_RENDER_SCALE;
-    const aspect = getViewerAspect(viewer);
-    const controller = viewer.cameraController;
-    if (controller instanceof CreateTopViewController) {
-      controller.frameBox(min.x * S, min.z * S, max.x * S, max.z * S, aspect, options.animate === false, options.fill ? 1 / options.fill : undefined);
-      return;
-    }
-    if (cameraPreviewStateRef.current.active || playtestSessionRef.current) return;
-    ensureFreeCameraController(viewer);
-    const forward = vec3.fromValues(-viewer.camera.worldMatrix[8], -viewer.camera.worldMatrix[9], -viewer.camera.worldMatrix[10]);
-    vec3.normalize(forward, forward);
-    const frame = computeFrameView(min, max, {
-      ...options,
-      fovY: viewer.camera.fovY || Math.PI / 3,
-      aspect,
-      currentForward: { x: forward[0], y: forward[1], z: forward[2] },
-    });
-    const toEye = vec3.fromValues(frame.eye.x * S, frame.eye.y * S, frame.eye.z * S);
-    const toTarget = vec3.fromValues(frame.target.x * S, frame.target.y * S, frame.target.z * S);
-    const eye = vec3.fromValues(viewer.camera.worldMatrix[12], viewer.camera.worldMatrix[13], viewer.camera.worldMatrix[14]);
-    if (options.animate === false) {
-      createFrameAnimRef.current = null;
-      const free = viewer.cameraController;
-      if (free instanceof FPSCameraController) applyFPSCameraFrame(free, { eye: toEye, target: toTarget });
-      return;
-    }
-    const distance = vec3.distance(toEye, toTarget);
-    createFrameAnimRef.current = {
-      fromEye: eye,
-      fromTarget: vec3.scaleAndAdd(vec3.create(), eye, forward, distance),
-      toEye,
-      toTarget,
-      startMs: performance.now(),
-      durationMs: 380,
-    };
-  }
-
-  function setCreateTopView(enabled: boolean) {
-    const viewer = viewerRef.current;
-    if (!viewer || !sceneRef.current) return;
-    const current = viewer.cameraController;
-    createFrameAnimRef.current = null;
-    if (enabled) {
-      const bounds = createBoundsRef.current ?? createDefaultBounds();
-      const S = CREATE_RENDER_SCALE;
-      const aspect = getViewerAspect(viewer);
-      createLastFrameRef.current = { min: bounds.min, max: bounds.max, options: {}, fingerprint: null };
-      if (current instanceof CreateTopViewController) {
-        current.frameBox(bounds.min.x * S, bounds.min.z * S, bounds.max.x * S, bounds.max.z * S, aspect, false);
-        return;
-      }
-      createSavedViewRef.current = { controller: current ?? null, matrix: mat4.clone(viewer.camera.worldMatrix), fovY: viewer.camera.fovY || Math.PI / 3 };
-      const controller = new CreateTopViewController();
-      viewer.setCameraController(controller);
-      controller.frameBox(bounds.min.x * S, bounds.min.z * S, bounds.max.x * S, bounds.max.z * S, aspect, true);
-      controller.update(viewer.inputManager, 0);
-      createTopViewRef.current = true;
-      setCreateTopViewState(true);
-      return;
-    }
-    if (!(current instanceof CreateTopViewController)) return;
-    createLastFrameRef.current = null;
-    const saved = createSavedViewRef.current;
-    createSavedViewRef.current = null;
-    if (saved?.controller && saved.controller !== current) {
-      viewer.setCameraController(saved.controller);
-      if (saved.controller instanceof FPSCameraController) viewer.camera.setPerspective(saved.fovY, getViewerAspect(viewer), 4, 500000);
-      mat4.copy(viewer.camera.worldMatrix, saved.matrix);
-      viewer.camera.worldMatrixUpdated();
-      saved.controller.cameraUpdateForced();
-    } else {
-      ensureFreeCameraController(viewer);
-      if (trackRef.current) applyViewMode(trackRef.current, true);
-    }
-    createTopViewRef.current = false;
-    setCreateTopViewState(false);
-  }
-
-  function createCameraApi(): CreateCameraApi {
-    return {
-      frameBounds: (min, max, options) => frameCreateBounds(min, max, options),
-      setTopView: (enabled) => setCreateTopView(enabled),
-      isTopView: () => viewerRef.current?.cameraController instanceof CreateTopViewController,
-      isSceneReady: () => sceneSettledRef.current && !!sceneRef.current,
-      getPose: () => {
-        const viewer = viewerRef.current;
-        if (!viewer) return { eye: { x: 0, y: 0, z: 0 }, forward: { x: 0, y: -1, z: 0 } };
-        const m = viewer.camera.worldMatrix;
-        const f = vec3.normalize(vec3.create(), vec3.fromValues(-m[8], -m[9], -m[10]));
-        const s = 1 / CREATE_RENDER_SCALE;
-        return { eye: { x: m[12] * s, y: m[13] * s, z: m[14] * s }, forward: { x: f[0], y: f[1], z: f[2] } };
-      },
-      project: (point) => {
-        const info = createCanvasBasis();
-        if (!info) return null;
-        const projected = projectToCanvas(info.basis.clipFromWorld, point, info.width, info.height);
-        return projected ? { x: projected.x, y: projected.y } : null;
-      },
-      screenToRay: (x, y) => createScreenToRay(x, y),
-      canvasRect: () => canvasRef.current?.getBoundingClientRect() ?? null,
-    };
-  }
-
-  //#endregion
 
   //#region Mouse model
   //
@@ -2969,7 +2741,7 @@ export function Noclip3DViewport({
     return {
       preset: navigationPresetRef.current,
       modifiers,
-      orthographic: viewer ? viewer.cameraController instanceof OrthoCameraController || viewer.cameraController instanceof CreateTopViewController : false,
+      orthographic: viewer ? viewer.cameraController instanceof OrthoCameraController : false,
       // A camera preview or a playtest is driving the camera; the mouse must not fight it.
       mouseLookAllowed: !cameraPreviewStateRef.current.active && !playtestStateRef.current.active,
     };
@@ -2979,10 +2751,6 @@ export function Noclip3DViewport({
     const canvas = canvasRef.current;
     if (!canvas) return;
     canvas.dataset.cursor = cursorForGesture(pointerGestureRef.current);
-    // Create mode: the tool's cursor, except while the camera is moving.
-    const gesture = pointerGestureRef.current;
-    const toolCursor = modeRef.current === 'create' ? createViewRef.current?.cursor : undefined;
-    canvas.style.cursor = toolCursor && (!gesture || gesture.camera === null) ? toolCursor : '';
   }
 
   /**
@@ -2994,6 +2762,7 @@ export function Noclip3DViewport({
     event: PointerEvent<HTMLCanvasElement>,
     kind: 'select' | 'drag' | 'camera',
     camera: CameraGestureMode | null = null,
+    capture = true,
   ): ViewportGesture {
     const gesture = beginGesture({
       kind,
@@ -3005,20 +2774,24 @@ export function Noclip3DViewport({
       modifiers: readModifiers(event),
     });
     pointerGestureRef.current = gesture;
-    try {
-      canvas.setPointerCapture(event.pointerId);
-    } catch {
-      // Synthetic pointer ids (the browser smoke test) have nothing to capture.
-    }
+    if (capture) capturePointer(canvas, event.pointerId);
     if (camera) startCameraGesture(canvas, gesture, event.clientX, event.clientY);
     updateCanvasCursor();
     return gesture;
   }
 
+  function capturePointer(canvas: HTMLCanvasElement, pointerId: number) {
+    try {
+      if (!canvas.hasPointerCapture?.(pointerId)) canvas.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic pointer ids (the browser smoke test) have nothing to capture.
+    }
+  }
+
   function startCameraGesture(canvas: HTMLCanvasElement, gesture: ViewportGesture, clientX: number, clientY: number) {
     if (!gesture.camera) return;
-    createFrameAnimRef.current = null;
-    createLastFrameRef.current = null;
+    // A right press only takes the pointer once it turns out to be a drag.
+    capturePointer(canvas, gesture.pointerId);
     cameraLookDragRef.current = {
       mode: gesture.camera,
       lastClientX: clientX,
@@ -3026,6 +2799,7 @@ export function Noclip3DViewport({
       pointerId: gesture.pointerId,
       pointerLocked: typeof document !== 'undefined' && document.pointerLockElement === canvas,
       skipNextDelta: false,
+      pivot: gesture.camera === 'orbit' ? findOrbitPivot() : null,
     };
     setViewportCameraLookActive(true);
     if (viewerRef.current) {
@@ -3058,10 +2832,6 @@ export function Noclip3DViewport({
 
   function handleCanvasPointerDown(event: PointerEvent<HTMLCanvasElement>) {
     if (playtestSessionRef.current) return;
-    if (modeRef.current === 'create' && createViewRef.current) {
-      handleCreatePointerDown(event);
-      return;
-    }
     const button = toViewportMouseButton(event.button);
     if (button === 'other') return;
     // One gesture at a time: a second button while a drag runs must not steal the pointer.
@@ -3081,16 +2851,16 @@ export function Noclip3DViewport({
       return;
     }
     if (button !== 'left') {
+      if (navigationPresetRef.current === 'editor') {
+        // Right and middle presses wait to see whether they are a click or a drag; a right
+        // click is the context menu and must not capture or lock anything.
+        beginPointerGesture(canvas, event, 'select', null, capturesOnPress(button));
+        return;
+      }
       if (cameraMode) beginPointerGesture(canvas, event, 'camera', cameraMode);
       return;
     }
     if (draggingEntityRef.current) return;
-    // Surface picking owns the left click: no KMP handle or object grabbing underneath it (the
-    // overlay is hidden in the modes that use it, but objects are still hit-tested by position).
-    if (surfacePickingActive()) {
-      beginPointerGesture(canvas, event, 'select');
-      return;
-    }
 
     const additiveSelection = isAdditiveSelectionModifier(event);
     const scene = sceneRef.current as SceneGfx & {
@@ -3130,11 +2900,17 @@ export function Noclip3DViewport({
       }
     }
 
+    // Path draw tool: a click on the track adds a point (on release); a drag still moves the camera.
+    if (drawTool === 'path' && onDrawPathPoint && !additiveSelection && !event.altKey && !isGizmoPick(scenePick)) {
+      beginPointerGesture(canvas, event, 'select');
+      return;
+    }
+
     const pickedHandle = pickToGizmoHandle(scenePick);
     const transformTarget = pickTransformSelectionFromPick(scenePick);
-    const entity = event.altKey
-      ? null
-      : transformTarget?.entity ?? pickEntityFromPick(scenePick) ?? pickEntityFromScreenPosition(event.clientX, event.clientY);
+    // Markers first; then an object model under the cursor (the model is the object's handle).
+    const surface = !scenePick && !event.altKey ? pickSurfaceAtClient(event.clientX, event.clientY) : null;
+    const entity = event.altKey ? null : transformTarget?.entity ?? pickEntityFromPick(scenePick) ?? objectEntityForSurface(surface);
 
     if (additiveSelection && !scenePick && !entity) {
       const nextMarquee = { additive: true, startX: event.clientX, startY: event.clientY, currentX: event.clientX, currentY: event.clientY };
@@ -3211,7 +2987,7 @@ export function Noclip3DViewport({
       }
     }
     if (entity && navigationPresetRef.current !== 'blender27') {
-      pendingEntityDragRef.current = { id: entity.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, additive: additiveSelection };
+      pendingEntityDragRef.current = { id: entity.id, surface, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, additive: additiveSelection };
       dragRevertRef.current = () => revertEntityTransform(entity);
       beginPointerGesture(canvas, event, 'drag');
       return;
@@ -3224,14 +3000,13 @@ export function Noclip3DViewport({
     if (playtestSessionRef.current) return;
     const gesture = pointerGestureRef.current;
     if (gesture && event.pointerId !== gesture.pointerId) return;
-    if (modeRef.current === 'create' && createViewRef.current && handleCreatePointerMove(event, gesture !== null)) return;
 
     if (gesture && !gesture.moved && movedBeyondSlop(gesture, event.clientX, event.clientY)) {
       gesture.moved = true;
       // A left press on empty space turns into a camera move once it travels — the same gesture
       // every other 3D editor has, and without ever taking the cursor away.
       if (gesture.kind === 'select') {
-        const mode = cameraModeForButton('left', cameraGestureOptions());
+        const mode = cameraModeForButton(gesture.button, cameraGestureOptions(gesture.modifiers));
         if (mode) {
           gesture.camera = mode;
           startCameraGesture(event.currentTarget, gesture, gesture.startX, gesture.startY);
@@ -3327,17 +3102,13 @@ export function Noclip3DViewport({
     if (!delta || !viewer) return;
     viewer.inputManager.buttons = event.buttons;
     const controller = viewer.cameraController;
-    if (controller instanceof CreateTopViewController) {
-      controller.panPixels(delta.dx, delta.dy, canvas?.clientHeight ?? 1);
-      return;
-    }
     if (controller instanceof BlenderCameraController) {
       // Modifiers can change while MMB remains held, as in Blender.
       const mode = cameraModeForButton('middle', cameraGestureOptions(readModifiers(event)));
       if (mode === 'pan') controller.pan(delta.dx, delta.dy, canvas?.clientHeight ?? 1);
       else if (mode === 'zoom') controller.zoom(delta.dy / 20);
       else controller.orbit(delta.dx, delta.dy);
-    } else applyCameraGesture(viewer, cameraLook.mode, delta.dx, delta.dy);
+    } else applyCameraGesture(viewer, cameraLook.mode, delta.dx, delta.dy, cameraLook.pivot);
   }
 
   /**
@@ -3349,7 +3120,6 @@ export function Noclip3DViewport({
     if (!gesture) return;
     if (event && event.pointerId !== gesture.pointerId) return;
     pointerGestureRef.current = null;
-    if (createCaptureRef.current) finishCreateCapture(reason, event);
 
     const canvas = event?.currentTarget ?? canvasRef.current;
     releaseCameraLook(canvas);
@@ -3363,6 +3133,7 @@ export function Noclip3DViewport({
 
     finishActiveDrag(shouldCommitOnEnd(reason));
     if (shouldSelectOnRelease(gesture, reason, navigationPresetRef.current === 'blender27' ? 'right' : 'left')) performSelectionClick(gesture, canvas);
+    else if (navigationPresetRef.current !== 'blender27' && isContextClick(gesture, reason)) openContextMenu(gesture.startX, gesture.startY);
     updateCanvasCursor();
   }
 
@@ -3395,7 +3166,9 @@ export function Noclip3DViewport({
       const draw = checkpointDrawRef.current;
       checkpointDrawRef.current = null;
       setCheckpointDraw(null);
-      if (commit && Math.hypot(draw.current.x - draw.start.x, draw.current.z - draw.start.z) >= MIN_CHECKPOINT_DRAW_WIDTH) {
+      // 3D checkpoints can be drawn up a wall, where the ends share X/Z: measure with height too.
+      const dy = trackRef.current?.kmp?.checkpoints3D ? draw.current.y - draw.start.y : 0;
+      if (commit && Math.hypot(draw.current.x - draw.start.x, dy, draw.current.z - draw.start.z) >= MIN_CHECKPOINT_DRAW_WIDTH) {
         onDrawCheckpoint?.(draw.start, draw.current);
         onDrawToolFinished?.();
       }
@@ -3418,7 +3191,11 @@ export function Noclip3DViewport({
     if (pendingEntityDrag) {
       pendingEntityDragRef.current = null;
       // Pressing an entity and letting go without moving is how you select it.
-      if (commit) onSelect(pendingEntityDrag.id, { additive: pendingEntityDrag.additive });
+      if (commit) {
+        const { id, additive, surface } = pendingEntityDrag;
+        selectEntity(id, additive);
+        if (surface) surfacePickingRef.current?.onPick(surface, { additive });
+      }
     }
     const hadDrag = draggingEntityRef.current !== null;
     if (commit) {
@@ -3464,50 +3241,101 @@ export function Noclip3DViewport({
   /** A left press that never travelled: pick whatever sits under it. */
   function performSelectionClick(gesture: ViewportGesture, canvas: HTMLCanvasElement | null) {
     if (!canvas) return;
-    // Create mode has no KMP selection and no mesh picking.
-    if (modeRef.current === 'create') return;
-    const clientX = gesture.startX;
-    const clientY = gesture.startY;
-    if (surfacePickingActive()) {
-      surfacePickingRef.current?.onPick(pickSurfaceAtClient(clientX, clientY));
-      return;
-    }
-    const modifiers: PointerModifiers = gesture.modifiers;
-    const scene = sceneRef.current as SceneGfx & {
-      pickEditorHandle?: (normalizedX: number, normalizedY: number) => SceneOverlayPick | null;
-    } | null;
+    selectAtClient(gesture.startX, gesture.startY, gesture.modifiers, canvas);
+  }
+
+  /**
+   * One click, one pick, in priority order: a gizmo handle (never a selection change), a marker,
+   * an object's model, then the track surface. A track hit selects that mesh piece through
+   * `onSelectMesh` and also reports the surface through `surfacePicking.onPick`.
+   */
+  function selectAtClient(clientX: number, clientY: number, modifiers: PointerModifiers, canvas: HTMLCanvasElement) {
+    const additive = isAdditiveSelectionModifier(modifiers);
     if (modifiers.altKey) {
       const candidate = onInsertRoutePoint ? resolveRouteInsertCandidate(clientX, clientY, isCollisionSnapModifier(modifiers)) : null;
       if (candidate) onInsertRoutePoint?.(candidate.target, candidate.position);
       return;
     }
+    const scene = sceneRef.current as SceneGfx & {
+      pickEditorHandle?: (normalizedX: number, normalizedY: number) => SceneOverlayPick | null;
+    } | null;
     const scenePick = pickSceneHandle(scene, clientX, clientY, canvas);
-    const pickedTransformSelection = pickTransformSelectionFromPick(scenePick);
-    if (modeRef.current === 'model') {
-      // Only the gizmo's own handles belong to the gizmo. Anything else the overlay reports —
-      // including the marker drawn at the selected mesh's centre — must not stop the click from
-      // picking whatever geometry is actually under the cursor, or the mesh you can see becomes
-      // unselectable as soon as something near it is selected.
-      if (scenePick && (scenePick.kind === 'axis' || scenePick.kind === 'plane' || scenePick.kind === 'center')) return;
-      selectMeshFromClient(clientX, clientY, isAdditiveSelectionModifier(modifiers));
+    if (isGizmoPick(scenePick)) return;
+    if (drawToolRef.current === 'path' && onDrawPathPointRef.current && !additive) {
+      const position = placeFromScreen(clientX, clientY, 0, isCollisionSnapModifier(modifiers));
+      if (position) onDrawPathPointRef.current(position);
       return;
     }
+    const pickedTransformSelection = pickTransformSelectionFromPick(scenePick);
     if (pickedTransformSelection?.kind === 'external') {
       onSelectTransformSelectionRef.current?.(pickedTransformSelection.selection.id);
       return;
     }
-    if (!trackRef.current?.kmp) return;
-    const picked = pickedTransformSelection?.entity ?? pickEntityFromPick(scenePick) ?? pickEntityFromScreenPosition(clientX, clientY);
-    onSelect(picked?.id ?? null, { additive: isAdditiveSelectionModifier(modifiers) });
+    const marker = pickedTransformSelection?.entity ?? pickEntityFromPick(scenePick);
+    if (marker) {
+      selectEntity(marker.id, additive);
+      return;
+    }
+    const hit = pickWorldAtClient(clientX, clientY);
+    if (hit.kind === 'object') {
+      selectEntity(hit.entity.id, additive);
+      surfacePickingRef.current?.onPick(hit.surface, { additive });
+      return;
+    }
+    if (hit.kind === 'mesh') {
+      const meshHandled = selectMeshFromPick(hit.pick, additive);
+      surfacePickingRef.current?.onPick(hit.surface, { additive, meshHandled });
+      return;
+    }
+    if (!additive) {
+      onSelect(null);
+      if (meshSelectionsRef.current.length > 0) applyMeshSelection([], true);
+    }
+    surfacePickingRef.current?.onPick(hit.kind === 'surface' ? hit.surface : null, { additive });
+  }
+
+  /** Selects a KMP entity; a plain click also drops the mesh selection. */
+  function selectEntity(id: string, additive: boolean) {
+    if (!additive && meshSelectionsRef.current.length > 0) applyMeshSelection([], true);
+    onSelect(id, { additive });
+  }
+
+  /** What a plain right-click landed on, for `onContextMenu`. Picking only; nothing is selected. */
+  function openContextMenu(clientX: number, clientY: number) {
+    const callback = onContextMenuRef.current;
+    const canvas = canvasRef.current;
+    if (!callback || !canvas || playtestSessionRef.current) return;
+    const scene = sceneRef.current as SceneGfx & {
+      pickEditorHandle?: (normalizedX: number, normalizedY: number) => SceneOverlayPick | null;
+    } | null;
+    const scenePick = pickSceneHandle(scene, clientX, clientY, canvas);
+    const picked = pickTransformSelectionFromPick(scenePick);
+    const markerId = picked?.entity?.id ?? pickEntityFromPick(scenePick)?.id ?? null;
+    let hit: ViewportContextHit;
+    if (picked?.selection.rendererTarget?.kind === 'editorMesh') {
+      hit = { kind: 'mesh', target: picked.selection.rendererTarget.target };
+    } else if (picked?.selection.rendererTarget?.kind === 'placed') {
+      hit = { kind: 'placed', id: picked.selection.rendererTarget.id };
+    } else if (markerId) {
+      hit = { kind: 'entity', id: markerId };
+    } else {
+      const world = pickWorldAtClient(clientX, clientY);
+      if (world.kind === 'object') hit = { kind: 'surface', pick: world.surface };
+      else if (world.kind === 'mesh') {
+        hit = { kind: 'mesh', target: world.target, position: world.pick.hitPoint };
+      }
+      else if (world.kind === 'surface') hit = { kind: 'surface', pick: world.surface };
+      else {
+        const position = placeFromScreen(clientX, clientY, 0, false);
+        hit = position ? { kind: 'none', position } : { kind: 'none' };
+      }
+    }
+    callback(hit, { clientX, clientY });
   }
 
   function handleCanvasPointerLeave(event?: PointerEvent<HTMLCanvasElement>) {
     // A gesture owns the pointer until the button comes up; leaving the canvas must not end it.
     if (pointerGestureRef.current) return;
-    if (modeRef.current === 'create' && createViewRef.current) {
-      if (event) deliverCreatePointer('leave', 0, event.clientX, event.clientY, event);
-      return;
-    }
     setHoveredGizmoHandle(null);
     if (hoveredIdRef.current !== null) setHoveredId(null);
     lastPointerRef.current = null;
@@ -3528,7 +3356,8 @@ function handleGizmoPointerMove(clientX: number, clientY: number, drag: GizmoDra
     if (!hit) return;
     const angle = ringAngleForHit(hit, drag.center, drag.angleBasisX, drag.angleBasisY);
     if (angle === null) return;
-    const deltaDegrees = -normalizeAngle(angle - drag.startAngle) * (180 / Math.PI);
+    const rawDegrees = -normalizeAngle(angle - drag.startAngle) * (180 / Math.PI);
+    const deltaDegrees = snapRef.current !== null ? snapValue(rawDegrees, ROTATION_SNAP_DEGREES) : rawDegrees;
     const rotation = addAxisDelta(drag.rotation, drag.axis, deltaDegrees);
     setDragPreview({ id: selection.id, position: selection.position, rotation, scale: selection.scale });
     if (target.kind === 'kmp' && target.entity) {
@@ -3549,6 +3378,7 @@ function handleGizmoPointerMove(clientX: number, clientY: number, drag: GizmoDra
       z: drag.position.z + (hit.z - drag.startHit.z) / MKW_RENDER_SCALE,
     };
     if (snapToFeatures) position = snapDraggedPositionToCollision(position);
+    else if (snapRef.current !== null) position = snapChangedAxes(position, drag.position, snapRef.current);
     setDragPreview({ id: selection.id, position, rotation: selection.rotation, scale: selection.scale });
     if (target.kind === 'kmp' && target.entity) {
       syncRenderedGobjTransform(target.entity, position, selection.rotation, selection.scale);
@@ -3614,6 +3444,7 @@ function handleGizmoPointerMove(clientX: number, clientY: number, drag: GizmoDra
   if (toolRef.current === 'translate') {
     let position = addAxisDelta(drag.position, drag.axis, worldDelta);
     if (snapToFeatures) position = snapDraggedPositionToCollision(position);
+    else if (snapRef.current !== null) position = snapChangedAxes(position, drag.position, snapRef.current);
     setDragPreview({ id: selection.id, position, rotation: selection.rotation, scale: selection.scale });
     if (target.kind === 'kmp' && target.entity) {
       syncRenderedGobjTransform(target.entity, position, selection.rotation, selection.scale);
@@ -3662,13 +3493,44 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     if (next) scheduleInteractionCommit({ kind: 'moveCameraViewPoint', entity, which: drag.which, position: next });
   }
 
+  /** Whether a drag carries a material or texture, which lands on a surface rather than a point. */
+  function isSurfaceDrag(event: DragEvent<HTMLElement>): boolean {
+    const types = event.dataTransfer.types;
+    return types.includes(MATERIAL_DRAG_TYPE) || types.includes(TEXTURE_DRAG_TYPE);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    if (playtestSessionRef.current || !isSurfaceDrag(event)) return;
+    event.dataTransfer.dropEffect = 'copy';
+    surfaceHoverPointRef.current = { x: event.clientX, y: event.clientY };
+    if (surfaceHoverFrameRef.current !== null) return;
+    surfaceHoverFrameRef.current = requestAnimationFrame(() => {
+      surfaceHoverFrameRef.current = null;
+      const point = surfaceHoverPointRef.current;
+      if (point) setHoveredSurface(pickSurfaceAtClient(point.x, point.y));
+    });
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    clearSurfaceHover();
+  }
+
   function handleDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     if (playtestSessionRef.current) return;
+    const surfaceDrag = event.dataTransfer.getData(MATERIAL_DRAG_TYPE) || event.dataTransfer.getData(TEXTURE_DRAG_TYPE);
+    if (surfaceDrag) {
+      const kind = event.dataTransfer.getData(MATERIAL_DRAG_TYPE) ? 'material' : 'texture';
+      const pick = pickSurfaceAtClient(event.clientX, event.clientY);
+      clearSurfaceHover();
+      if (pick) onDropOnSurface?.({ kind, payload: surfaceDrag, pick });
+      return;
+    }
     const rawObjectId = event.dataTransfer.getData('application/mkw-object-id');
     const rawKmpSection = event.dataTransfer.getData('application/mkw-point-section') as AppendableKmpSection | '';
     const rawLibraryAsset = event.dataTransfer.getData(LIBRARY_ASSET_DRAG_TYPE);
-    if (modeRef.current === 'camera' && rawKmpSection !== 'CAME') return;
     if (!rawObjectId && !rawKmpSection && !rawLibraryAsset) return;
     const position = placeFromScreen(event.clientX, event.clientY, 0, isCollisionSnapModifier(event));
     if (!position) return;
@@ -3705,19 +3567,23 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     marqueeSelectionRef.current = null;
     setMarqueeSelection(null);
     if (!canvas || !marquee) return;
-    if (modeRef.current === 'model') {
-      selectMeshesInMarquee(marquee, canvas);
+    // A Ctrl+click that never became a rectangle is an additive click.
+    if (Math.abs(marquee.currentX - marquee.startX) < 4 && Math.abs(marquee.currentY - marquee.startY) < 4) {
+      selectAtClient(marquee.startX, marquee.startY, { altKey: false, shiftKey: false, ctrlKey: true, metaKey: false }, canvas);
       return;
     }
     const scene = sceneRef.current as SceneGfx & {
       pickEditorPointsInRect?: (normalizedX0: number, normalizedY0: number, normalizedX1: number, normalizedY1: number) => string[];
     } | null;
-    let selectedIds = pickScenePointsInRect(scene, marquee, canvas);
-    if (modeRef.current === 'camera') {
-      selectedIds = getVisibleEntitiesForRouteFilter(trackRef.current?.kmp?.entities ?? [], routeVisibilityRef.current, trackRef.current?.kmp ?? null, undefined, undefined, true)
-        .filter((entity) => selectedIds.includes(entity.id)).map((entity) => entity.id);
+    // Markers first; a rectangle with no marker in it selects the track meshes inside it.
+    const selectedIds = pickScenePointsInRect(scene, marquee, canvas).filter((id) => isEntityPickable(id));
+    if (selectedIds.length > 0 || marquee.additive) {
+      if (selectedIds.length > 0 && meshSelectionsRef.current.length > 0 && !marquee.additive) applyMeshSelection([], true);
+      onSelectMany?.(selectedIds, { additive: marquee.additive });
+      if (selectedIds.length > 0) return;
     }
-    onSelectMany?.(selectedIds, { additive: marquee.additive });
+    if (!marquee.additive && (selectedIdRef.current || selectedIdsRef.current.length > 0)) onSelect(null);
+    selectMeshesInMarquee(marquee, canvas);
   }
 
   /** Model mode marquee: every mesh whose centre falls inside the rectangle. */
@@ -3734,20 +3600,26 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       meshGranularityRef.current,
     );
     const entries: MeshSelectionEntry[] = [];
+    const placedIds = new Set<string>();
     for (const pick of picks) {
+      if (pick.placedInstanceId) {
+        const id = placedMeshIdForInstance(pick.placedInstanceId);
+        if (id) placedIds.add(id);
+        continue;
+      }
       const entry = makeMeshEntryFromTarget(toMeshTarget(pick, meshGranularityRef.current), describeMeshPick(pick));
       if (entry && !entries.some((candidate) => candidate.key === entry.key)) entries.push(entry);
     }
     const next = marquee.additive
       ? [...meshSelectionsRef.current, ...entries.filter((entry) => !meshSelectionsRef.current.some((candidate) => candidate.key === entry.key))]
       : entries;
-    applyMeshSelection(next, true, marquee.additive);
+    applyMeshSelection(next, true, marquee.additive, [...placedIds]);
   }
 
   function pickEntityFromPick(pick: SceneOverlayPick | null): KmpEntity | null {
-    if (!pick) return null;
+    if (!pick || !isEntityPickable(pick.id)) return null;
     const kmp = trackRef.current?.kmp ?? null;
-    return getVisibleEntitiesForRouteFilter(kmp?.entities ?? [], routeVisibilityRef.current, kmp, undefined, undefined, modeRef.current === 'camera')
+    return getVisibleEntitiesForRouteFilter(kmp?.entities ?? [], routeVisibilityRef.current, kmp)
       .find((entity) => entity.id === pick.id) ?? null;
   }
 
@@ -3782,26 +3654,10 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const external = transformSelectionsRef.current.find((candidate) => candidate.id === id);
     if (external) return { kind: 'external', selection: external };
     const kmp = trackRef.current?.kmp ?? null;
-    const entity = getVisibleEntitiesForRouteFilter(kmp?.entities ?? [], routeVisibilityRef.current, kmp, undefined, undefined, modeRef.current === 'camera')
+    const entity = getVisibleEntitiesForRouteFilter(kmp?.entities ?? [], routeVisibilityRef.current, kmp)
       .find((candidate) => candidate.id === id);
     if (!entity) return null;
     return { kind: 'kmp', entity, selection: toEntityTransformSelection(entity) };
-  }
-
-  function pickEntityFromScreenPosition(clientX: number, clientY: number): KmpEntity | null {
-    if (!showKmpEditorOverlayRef.current) return null;
-    const track = trackRef.current;
-    const viewer = viewerRef.current;
-    const canvas = canvasRef.current;
-    if (!track?.kmp || !viewer || !canvas) return null;
-    const routeUsage = getPotiRouteUsage(track.kmp);
-    return pickEntityFromScreen(
-      getVisibleEntitiesForRouteFilter(track.kmp.entities, routeVisibilityRef.current, track.kmp, routeUsage, undefined, modeRef.current === 'camera'),
-      clientX,
-      clientY,
-      canvas,
-      viewer,
-    );
   }
 
   function syncRenderedGobjTransforms(nextTrack: TrackDocument | null) {
@@ -3819,6 +3675,21 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
   function syncRenderedTransformSelection(selection: ViewportTransformSelection, position: Vec3, rotation?: Vec3, scale?: Vec3) {
     const scene = sceneRef.current as SceneGfx & EditorMeshRendererScene | null;
+    const target = selection.rendererTarget;
+    if (target?.kind === 'placed') {
+      const pose = meshTransformFromGizmoPose(target.baseCenter, position, rotation, scale);
+      const instance = importedMeshInstancesRef.current.get(target.id);
+      if (instance) scene?.updateEditorModelInstance?.(instance.instanceId, importedMeshMatrix(pose));
+      else {
+        const meshes = importedMeshesRef.current ?? [];
+        const source = meshes.find((mesh) => mesh.id === target.id)?.sourceShape;
+        if (!source) return;
+        const key = meshTargetKey(source);
+        const copies = meshes.filter((mesh) => mesh.visible && mesh.sourceShape && meshTargetKey(mesh.sourceShape) === key);
+        scene?.setEditorMeshCopies?.(source, copies.map((mesh) => ({ kind: 'trs' as const, ...(mesh.id === target.id ? pose : mesh.transform) })));
+      }
+      return;
+    }
     syncBrresViewportTransformSelectionPreview(scene, selection, position, rotation, scale);
   }
 
@@ -3834,7 +3705,8 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     if (!canvas || !scene?.pickEditorMesh) return null;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    return scene.pickEditorMesh((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height, meshGranularityRef.current);
+    const pick = scene.pickEditorMesh((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height, meshGranularityRef.current);
+    return pick?.placedInstanceId ? null : pick;
   }
 
   function getMeshBounds(target: EditorMeshTarget): EditorMeshBoundsPayload | null {
@@ -3854,7 +3726,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     return makeMeshSelectionEntry(target, label, baseCenter, current);
   }
 
-  function applyMeshSelection(next: MeshSelectionEntry[], notify: boolean, additive = false) {
+  function applyMeshSelection(next: MeshSelectionEntry[], notify: boolean, additive = false, placedIds?: string[]) {
     setMeshSelections(next);
     meshSelectionsRef.current = next;
     updateMeshHighlight();
@@ -3862,6 +3734,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       onSelectMeshRef.current?.(next.length > 0 ? next[next.length - 1].target : null, {
         additive,
         targets: next.map((entry) => entry.target),
+        placedIds,
       });
     }
   }
@@ -3869,7 +3742,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
   function updateMeshHighlight() {
     const scene = getMeshScene();
     if (!scene?.setEditorMeshHighlight) return;
-    if (modeRef.current !== 'model') {
+    if (gameViewRef.current) {
       scene.setEditorMeshHighlight([]);
       return;
     }
@@ -3889,11 +3762,6 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     return sceneRef.current as (SceneGfx & SurfaceRendererScene) | null;
   }
 
-  /** Model mode keeps its own mesh picking and Create mode its own pointer pipeline. */
-  function surfacePickingActive(): boolean {
-    return surfacePickingRef.current != null && modeRef.current !== 'model' && modeRef.current !== 'create';
-  }
-
   function placedMeshIdForInstance(instanceId: string): string | undefined {
     for (const [meshId, entry] of importedMeshInstancesRef.current) if (entry.instanceId === instanceId) return meshId;
     return undefined;
@@ -3901,12 +3769,16 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
   function pickSurfaceAtClient(clientX: number, clientY: number): SurfacePick | null {
     const canvas = canvasRef.current;
-    const scene = getSurfaceScene();
+    const scene = getSurfaceScene() as (SceneGfx & {
+      pickEditorSurface?: (normalizedX: number, normalizedY: number, options?: { includeSkybox?: boolean; skipObject?: (objectIndex: number) => boolean }) => RendererSurfacePick | null;
+    }) | null;
     if (!canvas || !scene?.pickEditorSurface) return null;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const raw = scene.pickEditorSurface((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height, {
       includeSkybox: surfacePickingRef.current?.includeSkybox ?? false,
+      // Objects that are hidden (layer, Outliner eye, game view) are looked through.
+      skipObject: (index: number) => !isObjectPickable(index),
     });
     return raw ? toSurfacePick(raw, trackRef.current, placedMeshIdForInstance) : null;
   }
@@ -3916,7 +3788,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const scene = getSurfaceScene();
     if (!scene?.setEditorSurfaceHighlight) return;
     const options = surfacePickingRef.current;
-    if (!options || !surfacePickingActive()) {
+    if (!options || gameViewRef.current) {
       scene.setEditorSurfaceHighlight([]);
       return;
     }
@@ -3934,18 +3806,25 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     pushSurfaceHighlight();
   }
 
-  /** Hover picks run at most once per frame: a CPU ray test per pointer event would be wasteful. */
+  /**
+   * Hovering an object model or a track mesh: at most once per frame, since it is a CPU ray test.
+   * Markers and gizmo handles are hovered straight away in `updateHoveredEntity`.
+   */
   function scheduleSurfaceHover(clientX: number, clientY: number) {
     surfaceHoverPointRef.current = { x: clientX, y: clientY };
     if (surfaceHoverFrameRef.current !== null) return;
     surfaceHoverFrameRef.current = requestAnimationFrame(() => {
       surfaceHoverFrameRef.current = null;
       const point = surfaceHoverPointRef.current;
+      if (!point || pointerGestureRef.current) return;
+      const hit = pickWorldAtClient(point.x, point.y);
+      const nextHoveredId = hit.kind === 'object' ? hit.entity.id : null;
+      if (nextHoveredId !== hoveredIdRef.current) setHoveredId(nextHoveredId);
+      setHoveredMeshTarget(hit.kind === 'mesh' ? hit.target : null);
       const options = surfacePickingRef.current;
-      if (!point || !options || !surfacePickingActive()) return;
-      // Nobody listening and nothing to draw: skip the ray test entirely.
-      if (!options.onHover && options.hoverHighlight === false) return;
-      setHoveredSurface(pickSurfaceAtClient(point.x, point.y));
+      if (options && (options.onHover || options.hoverHighlight !== false)) {
+        setHoveredSurface(hit.kind === 'object' || hit.kind === 'surface' ? hit.surface : hit.kind === 'mesh' ? hit.surface : null);
+      }
     });
   }
 
@@ -3956,6 +3835,39 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       surfaceHoverFrameRef.current = null;
     }
     if (hoveredSurfaceRef.current !== null) setHoveredSurface(null);
+    setHoveredMeshTarget(null);
+  }
+
+  /** Whether a KMP entity may be drawn and picked: its layer is on and the Outliner eye is open. */
+  function isEntityPickable(id: string): boolean {
+    if (gameViewRef.current || !showKmpEditorOverlayRef.current) return false;
+    return !hiddenEntityIdsRef.current?.has(id);
+  }
+
+  function isObjectPickable(index: number): boolean {
+    return routeVisibilityRef.current.GOBJ !== false && isEntityPickable(`GOBJ-${index}`);
+  }
+
+  /** The GOBJ entity whose model a surface pick hit, when that object can be picked. */
+  function objectEntityForSurface(surface: SurfacePick | null): KmpEntity | null {
+    if (!surface?.objectEntityId || !isEntityPickable(surface.objectEntityId)) return null;
+    return trackRef.current?.kmp?.entities.find((entity) => entity.id === surface.objectEntityId) ?? null;
+  }
+
+  /**
+   * Whatever geometry is under the cursor, nearest first: an object's model, a piece of the track
+   * (or a placed model) the mesh picker can select, another surface (skybox), or nothing.
+   */
+  function pickWorldAtClient(clientX: number, clientY: number): WorldHit {
+    const surface = pickSurfaceAtClient(clientX, clientY);
+    const object = objectEntityForSurface(surface);
+    if (object && surface) return { kind: 'object', entity: object, surface };
+    const meshSurface = surface && surface.kind !== 'object' ? surface : null;
+    if (meshSurface?.kind === 'placed') return { kind: 'surface', surface: meshSurface };
+    const pick = pickMeshAtClient(clientX, clientY);
+    if (pick) return { kind: 'mesh', pick, target: toMeshTarget(pick, meshGranularityRef.current), surface: meshSurface };
+    if (meshSurface) return { kind: 'surface', surface: meshSurface };
+    return { kind: 'none' };
   }
 
   //#endregion
@@ -3966,6 +3878,10 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       if (!additive) applyMeshSelection([], true, additive);
       return false;
     }
+    return selectMeshFromPick(pick, additive);
+  }
+
+  function selectMeshFromPick(pick: EditorMeshPickPayload, additive: boolean): boolean {
     const target = toMeshTarget(pick, meshGranularityRef.current);
     const entry = makeMeshEntryFromTarget(target, describeMeshPick(pick));
     if (!entry) return false;
@@ -3973,17 +3889,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     return true;
   }
 
-  function updateHoveredMesh(clientX: number, clientY: number) {
-    if (modeRef.current !== 'model') {
-      if (hoveredMeshRef.current !== null) {
-        hoveredMeshRef.current = null;
-        setHoveredMeshKey(null);
-        updateMeshHighlight();
-      }
-      return;
-    }
-    const pick = pickMeshAtClient(clientX, clientY);
-    const target = pick ? toMeshTarget(pick, meshGranularityRef.current) : null;
+  function setHoveredMeshTarget(target: EditorMeshTarget | null) {
     const key = target ? meshTargetKey(target) : null;
     if (key === (hoveredMeshRef.current?.key ?? null)) return;
     hoveredMeshRef.current = target && key ? { key, target } : null;
@@ -4005,36 +3911,9 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     applyMeshSelection(unique, true);
   }
 
-  /** Frames the free camera on the current mesh selection (F in model mode). */
+  /** Frames the free camera on the current mesh selection. */
   function frameMeshSelection(): boolean {
-    if (cameraPreviewStateRef.current.active || playtestSessionRef.current) return false;
-    const viewer = viewerRef.current;
-    const entry = meshSelectionsRef.current[meshSelectionsRef.current.length - 1];
-    if (!viewer || !entry) return false;
-    syncNavigationController(viewer);
-    const bounds = getMeshBounds(entry.target);
-    if (!bounds) return false;
-    const controller = viewer.cameraController instanceof FPSCameraController ? viewer.cameraController : new FPSCameraController();
-    if (!(viewer.cameraController instanceof FPSCameraController)) viewer.setCameraController(controller);
-    const radius = Math.max(60, bounds.radius) * MKW_RENDER_SCALE;
-    const center = vec3.fromValues(
-      bounds.center.x * MKW_RENDER_SCALE,
-      bounds.center.y * MKW_RENDER_SCALE,
-      bounds.center.z * MKW_RENDER_SCALE,
-    );
-    if (controller instanceof BlenderCameraController) {
-      vec3.copy(controller.pivot, center);
-      controller.distance = radius * 2.8;
-      controller.update(viewer.inputManager, 0);
-      return true;
-    }
-    applyFPSCameraFrame(controller, {
-      eye: vec3.fromValues(center[0] + radius * 1.6, center[1] + radius * 1.1, center[2] + radius * 1.9),
-      target: center,
-    });
-    controller.update(viewer.inputManager, 0);
-    viewer.camera.worldMatrixUpdated();
-    return true;
+    return frameTargets({ meshes: meshSelectionsRef.current.map((entry) => entry.target) });
   }
 
   /**
@@ -4108,7 +3987,6 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
   }
 
   function getMeshTransformSelections(): ViewportTransformSelection[] {
-    if (modeRef.current !== 'model') return [];
     return meshSelectionsRef.current.map((entry) =>
       toMeshViewportTransformSelection(entry.target, entry.baseCenter, entry.transform, entry.label, meshSelectionGizmoId(entry)),
     );
@@ -4150,6 +4028,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       state.accumulatorMs = 0;
       state.lastTimeMs = null;
       if (state.controller) state.controller.chase.initialized = false;
+      state.animator?.reset();
     }
 
     const runtime = session.runtime;
@@ -4165,9 +4044,22 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
     try {
       runtime.setInput(session.getInput());
-      for (let i = 0; i < plan.steps; i++) runtime.step();
-      runtime.readKartState(state.kart);
-      runtime.readRaceState(state.race);
+      const animator = state.animator;
+      const scene = getPlaytestScene();
+      for (let i = 0; i < plan.steps; i++) {
+        runtime.step();
+        runtime.readKartState(state.kart);
+        runtime.readRaceState(state.race);
+        const visual = runtime.readKartVisualState(state.visual);
+        scene?.stepPlaytestMotion?.(state.race.frame, state.kart, session.vehicle, visual.scale.x, runtime.probeFloor);
+        if (animator)
+          animator.tick(visual, state.kart, state.race.stage);
+      }
+      if (!plan.steps) {
+        runtime.readKartState(state.kart);
+        runtime.readRaceState(state.race);
+        scene?.stepPlaytestMotion?.(state.race.frame, state.kart, session.vehicle, state.visual.scale.x, runtime.probeFloor);
+      }
       const controller = state.controller;
       if (controller) {
         controller.aspect = getViewerAspect(viewer);
@@ -4181,7 +4073,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     }
 
     session.onFrame(state.kart, state.race);
-    getPlaytestScene()?.setPlaytestKart?.({ position: state.kart.position, rotation: state.kart.rotation });
+    getPlaytestScene()?.setPlaytestKart?.({ raceFrame: state.race.frame, position: state.kart.position, rotation: state.kart.rotation, pose: state.animator?.pose ?? null, readObjectPose: runtime.readObjectPose });
     return true;
   }
 
@@ -4208,6 +4100,16 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     controller.aspect = getViewerAspect(viewer);
     state.controller = controller;
     viewer.setCameraController(controller);
+
+    // The animated driver + vehicle; without it the scene falls back to the static preview dummy.
+    state.animator = null;
+    const kartModel = session.kartModel;
+    const durations = kartModel ? getPlaytestScene()?.setPlaytestKartModel?.(kartModel.archive) ?? null : null;
+    if (kartModel && durations) {
+      const animator = new PlaytestKartAnimator({ display: kartModel.display, vehicle: kartModel.vehicle });
+      animator.setClipDurations(durations);
+      state.animator = animator;
+    }
   }
 
   /** Puts the kart away, restores the free camera and brings the editor overlays back. */
@@ -4218,7 +4120,9 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     state.controller = null;
     state.lastTimeMs = null;
     state.accumulatorMs = 0;
+    state.animator = null;
     getPlaytestScene()?.setPlaytestKart?.(null);
+    getPlaytestScene()?.setPlaytestKartModel?.(null);
     if (viewer) {
       const previous = state.previousController;
       viewer.setCameraController(previous ?? new FPSCameraController());
@@ -4421,34 +4325,8 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     },
     frameCamera(position, target) {
       const viewer = viewerRef.current;
-      if (!viewer) return false;
-      let dx = target.x - position.x;
-      let dy = target.y - position.y;
-      let dz = target.z - position.z;
-      const span = Math.hypot(dx, dy, dz);
-      if (span <= 1e-4) {
-        dx = 0;
-        dy = 0;
-        dz = 1;
-      } else {
-        dx /= span;
-        dy /= span;
-        dz /= span;
-      }
-      const distance = Math.max(900, Math.min(9000, span * 0.45));
-      const eye = vec3.fromValues(
-        (position.x - dx * distance) * MKW_RENDER_SCALE,
-        (position.y - dy * distance + distance * 0.35) * MKW_RENDER_SCALE,
-        (position.z - dz * distance) * MKW_RENDER_SCALE,
-      );
-      const controller = getFreeCameraController(viewer);
-      applyFPSCameraFrame(controller, {
-        eye,
-        target: vec3.fromValues(position.x * MKW_RENDER_SCALE, position.y * MKW_RENDER_SCALE, position.z * MKW_RENDER_SCALE),
-      });
-      controller.update(viewer.inputManager, 0);
-      viewer.camera.worldMatrixUpdated();
-      return true;
+      const box = boxAround([position, target]);
+      return viewer && box ? frameBox(viewer, box) : false;
     },
     pickCenterPoint() {
       const canvas = canvasRef.current;
@@ -4470,44 +4348,44 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
   /** The overlay the scene should be drawing right now. Shared by the renderer and the dev hook. */
   function currentSceneOverlayData(nextTrack: TrackDocument | null, nextSelectedId: string | null): SceneOverlayData {
-    const cameraOverlay = modeRef.current === 'camera'
+    if (gameViewRef.current) return emptySceneOverlayData(toolRef.current);
+    const cameraOverlay = routeVisibilityRef.current.CAME !== false
       ? buildCameraOverlay(nextTrack?.kmp ?? null, {
+          hiddenIds: hiddenEntityIdsRef.current,
+          labelFor: getEntityLabel,
           selectedIds: new Set([...(selectedIdsRef.current ?? []), ...(nextSelectedId ? [nextSelectedId] : [])]),
           hoveredId: hoveredIdRef.current,
         })
       : { cameraGizmos: [], cameraChainLinks: [] };
-    // Create mode shows the generated KMP read-only when asked to: no selection, no gizmos, no
-    // hover or drag previews, whatever the editor state happens to hold.
-    const create = modeRef.current === 'create';
     return buildSceneOverlayData(
         nextTrack,
-        create ? null : nextSelectedId,
-        create ? [] : selectedIdsRef.current,
-        create ? null : transformSelectionRef.current,
-        create ? [] : transformSelectionsRef.current,
-        create
-          ? createViewRef.current?.showRaceLines === true
-          : showKmpEditorOverlayRef.current && modeRef.current !== 'model' && modeRef.current !== 'visual',
-        create ? [] : fillBetweenPreviewPositions,
-        create ? null : previewTransform,
-        create ? null : hoveredIdRef.current,
-        create ? null : hoveredHandleRef.current,
-        create ? null : activeHandleRef.current,
+        nextSelectedId,
+        selectedIdsRef.current,
+        transformSelectionRef.current,
+        transformSelectionsRef.current,
+        showKmpEditorOverlayRef.current,
+        fillBetweenPreviewPositions,
+        previewTransform,
+        hoveredIdRef.current,
+        hoveredHandleRef.current,
+        activeHandleRef.current,
         collisionVisibleRef.current,
         toolRef.current,
         routeVisibilityRef.current,
-        viewModeRef.current,
+        sceneViewMode(viewModeRef.current, litModeRef.current),
         getViewerCameraPosition(viewerRef.current),
-        create ? null : routeInsertPreview,
+        routeInsertPreview,
         cameraOverlay.cameraGizmos,
         cameraOverlay.cameraChainLinks,
-        create ? [] : getMeshTransformSelections(),
+        getMeshTransformSelections(),
         {
+          rrFeatures: rrFeaturesRef.current,
           pathGroupColors,
           showCheckpointQuads,
           pathLinkSection,
           pathLinkDrag: pathLinkDragRef.current,
           checkpointDraw: checkpointDrawRef.current,
+          hiddenIds: hiddenEntityIdsRef.current,
         },
     );
   }
@@ -4521,7 +4399,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
       setEditorOverlayData?: (data: SceneOverlayData) => void;
     } | null;
     overlayCameraPositionRef.current = getViewerCameraPosition(viewerRef.current);
-    scene?.setEditorOverlayData?.(currentSceneOverlayData(nextTrack, nextSelectedId));
+    scene?.setEditorOverlayData?.(currentSceneOverlayDataRef.current!(nextTrack, nextSelectedId));
   }
 
   function updateHoveredEntity(clientX: number, clientY: number, canvas: HTMLCanvasElement) {
@@ -4530,20 +4408,17 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     } | null;
     const scenePick = pickSceneHandle(scene, clientX, clientY, canvas);
     setHoveredGizmoHandle(pickToGizmoHandle(scenePick));
-    if (surfacePickingActive()) {
-      if (hoveredIdRef.current !== null) setHoveredId(null);
-      scheduleSurfaceHover(clientX, clientY);
-      return;
-    }
-    if (modeRef.current === 'model') {
-      if (!scenePick) updateHoveredMesh(clientX, clientY);
-      if (hoveredIdRef.current !== null) setHoveredId(null);
-      return;
-    }
     const hoveredTransformSelection = pickTransformSelectionFromPick(scenePick);
-    const hovered = hoveredTransformSelection?.entity ?? pickEntityFromPick(scenePick) ?? pickEntityFromScreenPosition(clientX, clientY);
-    const nextHoveredId = hoveredTransformSelection?.selection.id ?? hovered?.id ?? null;
-    if (nextHoveredId !== hoveredIdRef.current) setHoveredId(nextHoveredId);
+    const nextHoveredId = hoveredTransformSelection?.selection.id ?? pickEntityFromPick(scenePick)?.id ?? null;
+    if (scenePick) {
+      // A marker or a gizmo handle is under the cursor: nothing behind it is hovered.
+      surfaceHoverPointRef.current = null;
+      if (nextHoveredId !== hoveredIdRef.current) setHoveredId(nextHoveredId);
+      setHoveredMeshTarget(null);
+      if (hoveredSurfaceRef.current !== null) setHoveredSurface(null);
+      return;
+    }
+    scheduleSurfaceHover(clientX, clientY);
   }
 
   function updateRouteInsertPreview(clientX: number, clientY: number, altKey: boolean, snapToFeatures: boolean) {
@@ -4563,21 +4438,32 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const cursorPosition = placeFromScreen(clientX, clientY, 0, snapToFeatures);
     if (!cursorPosition) return null;
     const candidate = getRouteInsertCandidate(track.kmp, selectedIdRef.current, cursorPosition, clientX, clientY, canvas, viewer);
-    if (modeRef.current === 'camera' && candidate && (candidate.target.section !== 'POTI'
-      || getPotiRouteVisibilityKey(candidate.target.routeIndex, getPotiRouteUsage(track.kmp)) !== 'POTI_CAMERA')) return null;
     return candidate;
+  }
+
+  function changeLitMode(next: LitMode) {
+    onChangeLitMode?.(next);
+    if (litModeProp === undefined) setInternalLitMode(next);
+  }
+
+  function changeNavigationPreset(preset: NavigationPreset) {
+    endPointerGesture('blur');
+    navigationPresetRef.current = preset;
+    setNavigationPreset(preset);
+    saveNavigationPreset(preset);
+    if (viewerRef.current) syncNavigationController(viewerRef.current);
   }
 
   function applyViewMode(nextTrack: TrackDocument | null, resetFrame: boolean) {
     const viewer = viewerRef.current;
     const scene = sceneRef.current as SceneGfx & {
-      setEditorViewMode?: (mode: ViewMode) => void;
+      setEditorViewMode?: (mode: SceneViewMode) => void;
     } | null;
     if (!viewer || !nextTrack || !scene) return;
 
     const nextMode = viewModeRef.current;
-    scene.setEditorViewMode?.(nextMode);
-    if (nextMode === 'normal' || nextMode === 'dev') {
+    scene.setEditorViewMode?.(sceneViewMode(nextMode, litModeRef.current));
+    if (nextMode === 'normal') {
       const shouldResetCamera = resetFrame || !(viewer.cameraController instanceof FPSCameraController);
       const controller = viewer.cameraController instanceof FPSCameraController ? viewer.cameraController : new FPSCameraController();
       if (!(viewer.cameraController instanceof FPSCameraController)) viewer.setCameraController(controller);
@@ -4601,19 +4487,20 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     controller.txVel = 0;
     controller.tyVel = 0;
     controller.shouldOrbit = false;
-    controller.z = -Math.max(220, bounds.radius * 2.4);
-    controller.zTarget = controller.z;
-    if (nextMode === 'topdown') {
-      controller.x = -Math.PI * 0.5;
-      controller.xTarget = controller.x;
-      controller.y = Math.PI - 0.001;
-      controller.yTarget = controller.y;
-    } else {
-      controller.x = -Math.PI * 0.75;
-      controller.xTarget = controller.x;
-      controller.y = Math.PI * 0.68;
-      controller.yTarget = controller.y;
-    }
+    const [orbitX, orbitY] = ORTHO_VIEW_ANGLES[nextMode] ?? ORTHO_VIEW_ANGLES.ortho;
+    controller.x = orbitX;
+    controller.xTarget = orbitX;
+    controller.y = orbitY;
+    controller.yTarget = orbitY;
+    // The ortho scale is `-z` times a multiplier the scene sets, so measure what z = -1 shows and
+    // scale it until the track's bounding sphere fits.
+    controller.z = controller.zTarget = -1;
+    controller.forceUpdate = true;
+    controller.update(viewer.inputManager, 0);
+    const halfHeightPerUnit = 1 / Math.max(1e-9, Math.abs(viewer.camera.projectionMatrix[5]));
+    const aspect = Math.max(0.1, getViewerAspect(viewer));
+    const fit = (bounds.radius * 1.1) / Math.min(1, aspect);
+    controller.z = controller.zTarget = Math.min(-10, -fit / halfHeightPerUnit);
     controller.forceUpdate = true;
     controller.update(viewer.inputManager, 0);
   }
@@ -4621,7 +4508,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
   // One bar for the whole job. The reading phase (in the worker) owns the first 45 %, the scene
   // build the rest; `settledScene` covers the handover, where the document exists but the scene
   // effect has not run yet, so the overlay never blinks out mid-load.
-  const sceneOutstanding = sceneBuildKey !== null && settledScene !== sceneBuildKey;
+  const sceneOutstanding = !viewerFailed && sceneBuildKey !== null && settledScene !== sceneBuildKey;
   const overlayProgress: TrackLoadProgress | null =
     loadProgress ??
     sceneProgress ??
@@ -4631,180 +4518,53 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     <section
       ref={viewportRef}
       className={playtestActive ? 'viewport isPlaytesting' : 'viewport'}
-      onDragOver={(event) => event.preventDefault()}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       <div ref={uiContainerRef} className="noclipUiHost" />
-      {!playtestActive && mode !== 'create' && (
-      <div className="viewportToolbar">
-        <div className="segmented viewportToolSegmented" aria-label="Viewport tool">
-          <button
-            type="button"
-            className={tool === 'translate' ? 'active' : ''}
-            onClick={() => onChangeTool?.('translate')}
-            title="Translate"
-            aria-label="Translate"
-          >
-            <Move3D size={16} />
-          </button>
-          <button
-            type="button"
-            className={tool === 'rotate' ? 'active' : ''}
-            onClick={() => onChangeTool?.('rotate')}
-            title="Rotate"
-            aria-label="Rotate"
-          >
-            <RotateCcw size={16} />
-          </button>
-          <button
-            type="button"
-            className={tool === 'scale' ? 'active' : ''}
-            onClick={() => onChangeTool?.('scale')}
-            title="Scale"
-            aria-label="Scale"
-          >
-            <Scale3D size={16} />
-          </button>
-        </div>
-        <label className="viewportModeSelect">
-          <span>View</span>
-          <select value={viewMode} onChange={(event) => onChangeViewMode?.(event.currentTarget.value as ViewMode)} aria-label="Viewport view mode">
-            <option value="normal">Normal</option>
-            <option value="dev">Dev</option>
-            <option value="topdown">Top</option>
-            <option value="ortho">Ortho</option>
-          </select>
-        </label>
-        <label className="viewportModeSelect" title={navigationPreset === 'editor'
-          ? 'Editor: drag to look, hold right mouse + WASD to fly, wheel to dolly'
-          : `${navigationPreset === 'blender27' ? 'Right' : 'Left'} click: select · MMB: orbit · Shift+MMB: pan · Ctrl+MMB / wheel: zoom · Numpad 1/3/7: views (Ctrl: opposite) · Numpad 5: projection · Numpad 2/4/6/8: orbit · Numpad .: frame selection · Home: frame track`}>
-          <span>Controls</span>
-          <select aria-label="Viewport navigation controls" value={navigationPreset} onChange={(event) => {
-            endPointerGesture('blur');
-            const preset = event.currentTarget.value as NavigationPreset;
-            navigationPresetRef.current = preset;
-            setNavigationPreset(preset);
-            saveNavigationPreset(preset);
-            if (viewerRef.current) syncNavigationController(viewerRef.current);
-          }}>
-            <option value="editor">Editor</option>
-            <option value="blender27">Blender 2.7</option>
-            <option value="blender">Blender Modern</option>
-          </select>
-        </label>
-        <button
-          type="button"
-          className={fogEnabled ? 'iconButton active' : 'iconButton'}
-          onClick={() => setFogEnabled((enabled) => !enabled)}
-          title={fogEnabled ? 'Disable course fog in this preview' : 'Enable course fog in this preview'}
-          aria-label={fogEnabled ? 'Disable course fog' : 'Enable course fog'}
-          aria-pressed={fogEnabled}
-        >
-          <CloudFog size={16} />
-        </button>
-        {mode !== 'visual' && (
-          <button
-            type="button"
-            className={skyboxVisible ? 'iconButton active' : 'iconButton'}
-            onClick={() => setSkyboxVisible((visible) => !visible)}
-            title={skyboxVisible ? 'Hide the vrcorn skybox in this preview' : 'Show the vrcorn skybox in this preview'}
-            aria-label={skyboxVisible ? 'Hide skybox' : 'Show skybox'}
-            aria-pressed={skyboxVisible}
-          >
-            <CloudSun size={16} />
-          </button>
-        )}
-      </div>
+      {!playtestActive && (
+        <ViewportToolbar
+          projection={viewMode}
+          onChangeProjection={(next) => onChangeViewMode?.(next)}
+          navigationPreset={navigationPreset}
+          onChangeNavigationPreset={changeNavigationPreset}
+          litMode={litMode}
+          onChangeLitMode={changeLitMode}
+          layers={routeItems.map((item) => ({ key: item.key, label: item.label, visible: routeVisibility[item.key] ?? true }))}
+          onToggleLayer={(key) => setLayerVisible(key as RouteVisibilityKey, !(routeVisibility[key as RouteVisibilityKey] ?? true))}
+          collisionVisible={collisionVisible}
+          onChangeCollisionVisible={(visible) => onChangeCollisionVisible?.(visible)}
+          skyboxVisible={skyboxVisible}
+          onChangeSkyboxVisible={setSkyboxVisible}
+          fogEnabled={fogEnabled}
+          onChangeFogEnabled={setFogEnabled}
+          fogAvailable={fogAvailable}
+          dofAvailable={dofAvailable}
+          dofMode={dofMode}
+          onChangeDofMode={setDofMode}
+          selecting={drawTool === 'none'}
+          onSelectTool={() => (onSelectTool ?? onDrawToolFinished)?.()}
+          tool={tool}
+          onChangeTool={(next) => onChangeTool?.(next)}
+          snapEnabled={snapEnabled}
+          onChangeSnapEnabled={(enabled) => {
+            setSnapEnabled(enabled);
+            saveViewportSetting('snap', enabled ? 'on' : 'off');
+          }}
+          snapGrid={snapGrid}
+          onChangeSnapGrid={(size) => {
+            setSnapGrid(size);
+            saveViewportSetting('snapGrid', String(size));
+          }}
+          cameraSpeed={cameraSpeed}
+          onChangeCameraSpeed={(level) => {
+            setCameraSpeed(level);
+            saveViewportSetting('cameraSpeed', String(level));
+          }}
+        />
       )}
-      {!playtestActive && mode !== 'create' && (
-      <div className="viewportTopRightStack">
-        <div className="routeVisibilityHud">
-          <button
-            type="button"
-            className="iconButton routeVisibilityButton"
-            onClick={() => setRoutePanelOpen((value) => !value)}
-            aria-label={routePanelOpen ? 'Hide route visibility' : 'Show route visibility'}
-            title={routePanelOpen ? 'Hide route visibility' : 'Show route visibility'}
-          >
-            {routeItems.some((item) => routeVisibility[item.key] === false) ? <EyeOff size={16} /> : <Eye size={16} />}
-          </button>
-          {routePanelOpen && (
-            <div className="routeVisibilityPanel">
-              <strong>Visibility</strong>
-              {mode !== 'kmp' && (routeItems.length === 0 ? (
-                <span className="routeVisibilityEmpty">No routes in the loaded track.</span>
-              ) : (
-                routeItems.map((item) => (
-                  <label key={item.key} className="routeVisibilityRow">
-                    <input
-                      type="checkbox"
-                      checked={routeVisibility[item.key] ?? true}
-                      onChange={() => setLayerVisible(item.key, !(routeVisibility[item.key] ?? true))}
-                    />
-                    <span>{item.label}</span>
-                  </label>
-                ))
-              ))}
-              <div className="routePanelSection">
-                <strong>Viewport</strong>
-                <label className="routeVisibilityRow">
-                  <input
-                    type="checkbox"
-                    checked={collisionVisible}
-                    onChange={(event) => onChangeCollisionVisible?.(event.currentTarget.checked)}
-                  />
-                  <span>Collision</span>
-                </label>
-                {mode !== 'visual' && (
-                  <label className="routeVisibilityRow">
-                    <input type="checkbox" checked={skyboxVisible} onChange={(event) => setSkyboxVisible(event.currentTarget.checked)} />
-                    <span>Skybox (vrcorn)</span>
-                  </label>
-                )}
-              </div>
-              <div className="routePanelSection">
-                <strong>Fog</strong>
-                <label className="routeVisibilityRow">
-                  <input
-                    type="checkbox"
-                    checked={fogEnabled}
-                    onChange={(event) => setFogEnabled(event.currentTarget.checked)}
-                  />
-                  <span>Course fog</span>
-                </label>
-              </div>
-              <div className="routePanelSection">
-                <strong>Depth Of Field</strong>
-                <div className="routeModeButtons">
-                  <button
-                    type="button"
-                    className={dofMode === 'full' ? 'routeModeButton active' : 'routeModeButton'}
-                    onClick={() => setDofMode('full')}
-                  >
-                    Full
-                  </button>
-                  <button
-                    type="button"
-                    className={dofMode === 'reduced' ? 'routeModeButton active' : 'routeModeButton'}
-                    onClick={() => setDofMode('reduced')}
-                  >
-                    Reduced
-                  </button>
-                  <button
-                    type="button"
-                    className={dofMode === 'off' ? 'routeModeButton active' : 'routeModeButton'}
-                    onClick={() => setDofMode('off')}
-                  >
-                    Off
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-        {topRightOverlay}
-      </div>
-      )}
+      {!playtestActive && topRightOverlay && <div className="viewportTopRightStack">{topRightOverlay}</div>}
       <canvas
         ref={canvasRef}
         className="noclipCanvas"
@@ -4826,8 +4586,9 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
           data-smoke-mouselook={smokeMouseLookWorked}
         />
       )}
-      {!playtestActive && mode !== 'create' && <div className="rendererStatus">{status}</div>}
-      {!playtestActive && selectionHudLabel && <div className="selectionHud">{selectionHudLabel}</div>}
+      {!playtestActive && <div className="rendererStatus" data-ready={!!sceneRef.current && !overlayProgress} hidden={!!overlayProgress || !!sceneRef.current || (!track && !viewerFailed)}>{status}</div>}
+      {!playtestActive && !gameView && selectionHudLabel && <div className="selectionHud">{selectionHudLabel}</div>}
+      {!playtestActive && gameView && <div className="viewportGameViewBadge">Game view</div>}
       {overlay}
       {!playtestActive && overlayProgress && (
         <LoadingOverlay title={overlayProgress.label} detail={overlayProgress.detail} progress={overlayProgress.fraction} />
@@ -4838,7 +4599,13 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
 /** The scene methods a playtest session drives. */
 interface PlaytestRendererScene {
-  setPlaytestKart?: (kart: { position: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number } } | null) => void;
+  objectEffects?: { getDrawCounts: () => Record<string, number> };
+  stepPlaytestMotion?: (frame: number, kart: PlaytestKartState, vehicle: number, scale: number, floor?: FloorProbe) => void;
+  setPlaytestKart?: (
+    kart: { raceFrame: number; position: { x: number; y: number; z: number }; rotation: { x: number; y: number; z: number; w: number }; pose?: PlaytestKartPose | null; readObjectPose?: PlaytestRuntime['readObjectPose'] } | null,
+  ) => void;
+  /** Loads the animated kart archive; returns its driver clip lengths, or null to use the static dummy. */
+  setPlaytestKartModel?: (archive: Uint8Array | null) => Record<string, number> | null;
 }
 
 interface PlaytestFrameState {
@@ -4851,7 +4618,10 @@ interface PlaytestFrameState {
   previousController: CameraController | null;
   savedCameraMatrix: mat4 | null;
   savedFovY: number | null;
+  /** Drives the animated kart model; null when the session has none (static dummy). */
+  animator: PlaytestKartAnimator | null;
   /** Reused every frame so reading the runtime allocates nothing. */
+  visual: PlaytestKartVisualState;
   kart: PlaytestKartState;
   race: PlaytestRaceState;
   camera: PlaytestCameraState;
@@ -4867,6 +4637,8 @@ function createPlaytestFrameState(): PlaytestFrameState {
     previousController: null,
     savedCameraMatrix: null,
     savedFovY: null,
+    animator: null,
+    visual: createPlaytestKartVisualState(),
     kart: {
       position: { x: 0, y: 0, z: 0 },
       rotation: { x: 0, y: 0, z: 0, w: 1 },
@@ -4897,60 +4669,6 @@ function createPlaytestFrameState(): PlaytestFrameState {
       fovY: 60,
     },
   };
-}
-
-/** The consumed press the Create tools own until the button comes up. */
-interface CreateCapture {
-  pointerId: number;
-  button: number;
-  clientX: number;
-  clientY: number;
-  shiftKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-}
-
-interface CreateFrameAnimation {
-  fromEye: vec3;
-  fromTarget: vec3;
-  toEye: vec3;
-  toTarget: vec3;
-  startMs: number;
-  durationMs: number;
-}
-
-/** The scene methods Create mode drives (declared structurally; `src/ui` imports no vendored types). */
-interface CreateRendererScene {
-  setEditorMode?: (mode: EditorMode) => void;
-  setEditorPreviewChunk?: (device: unknown, key: string, revision: number, brres: ArrayBufferSlice, modelName: string | null) => boolean;
-  removeEditorPreviewChunk?: (device: unknown, key: string) => boolean;
-  clearEditorPreviewChunks?: (device: unknown) => void;
-  listEditorPreviewChunks?: () => unknown[];
-  setEditorCreateOverlay?: (data: CreateViewProps['overlay'] | null) => void;
-  setEditorCreatePixelRatio?: (ratio: number) => void;
-  getEditorCreateOverlayStats?: () => unknown;
-}
-
-/** `setEditorMode` for every mode, including `create` which the shared adapter type predates. */
-function setSceneEditorMode(scene: unknown, nextMode: EditorMode) {
-  (scene as CreateRendererScene | null)?.setEditorMode?.(nextMode);
-}
-
-/** Bounding box of a track's collision and KMP entities, game units. */
-function getTrackGameBounds(track: TrackDocument): { min: Vec3; max: Vec3 } | null {
-  const min = { x: Infinity, y: Infinity, z: Infinity };
-  const max = { x: -Infinity, y: -Infinity, z: -Infinity };
-  const expand = (p: Vec3) => {
-    min.x = Math.min(min.x, p.x); min.y = Math.min(min.y, p.y); min.z = Math.min(min.z, p.z);
-    max.x = Math.max(max.x, p.x); max.y = Math.max(max.y, p.y); max.z = Math.max(max.z, p.z);
-  };
-  for (const triangle of track.kcl?.triangles ?? []) {
-    expand(triangle.a);
-    expand(triangle.b);
-    expand(triangle.c);
-  }
-  for (const entity of track.kmp?.entities ?? []) expand(entity.position);
-  return Number.isFinite(min.x) && Number.isFinite(max.x) ? { min, max } : null;
 }
 
 function getSceneKey(track: TrackDocument): string {
@@ -5006,7 +4724,7 @@ function buildSceneOverlayData(
   collisionVisible: boolean,
   tool: TransformTool,
   routeVisibility: Record<string, boolean>,
-  viewMode: ViewMode,
+  viewMode: SceneViewMode,
   cameraPosition: Vec3 | null,
   routeInsertPreview: RouteInsertPreview | null,
   cameraGizmos: SceneOverlayCameraGizmo[] = [],
@@ -5016,33 +4734,39 @@ function buildSceneOverlayData(
 ): SceneOverlayData {
   const activeMeshSelection = meshTransformSelections.length > 0 ? meshTransformSelections[meshTransformSelections.length - 1] : null;
   if (activeMeshSelection) transformSelection = activeMeshSelection;
-  if (!track?.kmp && !transformSelection) return { tool, points: [], lines: [], centerHandle: null, axes: [], planes: [], checkpointEndpoints: [], collisionTriangles: [], checkpointWalls: [], areaVolumes: [], objectBounds: [], startSlots: [], fillBetweenPreview: [], routeDeviationSegments: [], routeDeviationCaps: [], cameraGizmos, cameraChainLinks, gravity: emptyGravityOverlay };
+  if (!track?.kmp && !transformSelection) return { ...emptySceneOverlayData(tool), cameraGizmos, cameraChainLinks };
   const kmp = track?.kmp ?? null;
-  const showCollision = viewMode === 'dev' && collisionVisible;
+  const showCollision = collisionVisible || viewMode === 'dev';
   const showKmpData = !!kmp && showKmpEditorOverlay;
+  const hiddenIds = kmpOptions.hiddenIds ?? null;
   const selectedSet = new Set(showKmpData ? selectedIds : []);
   if (showKmpData && selectedId) selectedSet.add(selectedId);
   const routeUsage = getPotiRouteUsage(kmp);
-  const forcedVisibleObjectRoutes = showKmpData ? getForcedVisibleObjectRoutes(kmp, selectedSet, routeUsage) : new Set<number>();
-  const visibleEntities = showKmpData && kmp ? getVisibleEntitiesForRouteFilter(kmp.entities, routeVisibility, kmp, routeUsage, forcedVisibleObjectRoutes) : [];
+  const visibleEntities = showKmpData && kmp
+    ? getVisibleEntitiesForRouteFilter(kmp.entities, routeVisibility, kmp, routeUsage)
+        .filter((entity) => !hiddenIds?.has(entity.id))
+    : [];
+  const visibleIds = new Set(visibleEntities.map((entity) => entity.id));
   const invalidIds = showKmpData && track ? collectInvalidEntityIds(track) : new Set<string>();
   const selectedEntity = showKmpData && kmp && selectedId ? kmp.entities.find((entity) => entity.id === selectedId) ?? null : null;
+  const checkpointGround = track ? getCheckpointGround(track) : null;
+  const displayPosition = (entity: KmpEntity): Vec3 => {
+    const position = previewTransform && previewTransform.id === entity.id ? previewTransform.position : entity.position;
+    return entity.section === 'CKPT' ? checkpointGround?.lift(entity, position) ?? position : position;
+  };
   const activeSelection = transformSelection ?? (selectedEntity ? {
     id: selectedEntity.id,
     label: selectedEntity.id,
-    position: selectedEntity.position,
+    position: displayPosition(selectedEntity),
     rotation: selectedEntity.rotation,
     scale: selectedEntity.scale,
   } : null);
   const selectedPreview = previewTransform && previewTransform.id === activeSelection?.id ? previewTransform : null;
-  const selectedPosition = selectedPreview?.position ?? activeSelection?.position ?? null;
+  const selectedPosition = selectedEntity && activeSelection?.id === selectedEntity.id
+    ? displayPosition(selectedEntity)
+    : selectedPreview?.position ?? activeSelection?.position ?? null;
 
-  const applyPreviewPosition = (entity: KmpEntity): Vec3 => (
-    previewTransform && previewTransform.id === entity.id ? previewTransform.position : entity.position
-  );
-
-  // Which path group (or POTI route) each point belongs to, so everything in one group shares
-  // a colour the way hlorenzi's editor colours paths.
+  // Which path group (or POTI route) each point belongs to, for the optional group colours.
   const groupIndexByEntityId = new Map<string, number>();
   for (const graph of showKmpData ? kmp?.pathGraphs ?? [] : []) {
     for (const group of graph.groups) {
@@ -5061,35 +4785,31 @@ function buildSceneOverlayData(
   };
 
   const points: SceneOverlayPoint[] = visibleEntities
+    .filter((entity) => entity.section !== 'STGI')
     .map((entity): SceneOverlayPoint => ({
       id: entity.id,
       section: String(entity.section),
-      position: applyPreviewPosition(entity),
-      color: entity.area?.type === GRAVITY_AREA_TYPE
+      kind: overlayMarkerKind(entity, routeUsage),
+      position: displayPosition(entity),
+      facing: overlayFacing(entity, previewTransform),
+      objectIndex: entity.section === 'GOBJ' ? entity.index : undefined,
+      color: kmpOptions.rrFeatures && entity.area?.type === GRAVITY_AREA_TYPE
         ? gravityModeColors[getGravityMode(entity.area)]
         : groupColorFor(entity.id, String(entity.section), entity.routePoint?.routeIndex),
-      markerText:
-        entity.area?.type === GRAVITY_AREA_TYPE
-          ? 'G'
-          : entity.section === 'POTI' &&
-        entity.routePoint &&
-        getPotiRouteVisibilityKey(entity.routePoint.routeIndex, routeUsage) === 'POTI_OBJECT'
-          ? String(entity.routePoint.routeIndex)
-          : undefined,
       specialColor:
         entity.section === 'ITPT' && (entity.pointSettings?.[1] === 1 || entity.pointSettings?.[1] === 0x0b)
           ? 'bulletBillCantStop'
           : undefined,
       selected: selectedSet.has(entity.id),
-      hovered: entity.id === hoveredId && entity.id !== selectedId,
-      invalid: false,
+      hovered: entity.id === hoveredId && !selectedSet.has(entity.id),
+      invalid: invalidIds.has(entity.id),
     }));
   for (const external of transformSelections) {
     points.push({
       id: external.id,
       section: 'MODEL_NODE',
+      kind: 'node',
       position: previewTransform && previewTransform.id === external.id ? previewTransform.position : external.position,
-      markerText: undefined,
       selected: transformSelection?.id === external.id,
       hovered: hoveredId === external.id && transformSelection?.id !== external.id,
       invalid: false,
@@ -5099,93 +4819,119 @@ function buildSceneOverlayData(
     points.push({
       id: '__route-insert-preview__',
       section: 'ROUTE_INSERT_PREVIEW',
+      kind: 'insertPreview',
       position: routeInsertPreview.position,
       selected: false,
       hovered: false,
       invalid: false,
     });
   }
-  for (const point of points) point.invalid = invalidIds.has(point.id);
 
+  // The width band of a selected enemy/item route: only for the route kind being edited.
   const selectedDeviationSections = new Set<'ENPT' | 'ITPT'>();
   for (const entity of visibleEntities) {
     if (!selectedSet.has(entity.id)) continue;
     if (entity.section === 'ENPT' || entity.section === 'ITPT') selectedDeviationSections.add(entity.section);
   }
-
   const routeDeviationSegments: SceneOverlayRouteDeviationSegment[] = [];
-  const routeDeviationCaps: SceneOverlayRouteDeviationCap[] = visibleEntities
-    .filter((entity): entity is KmpEntity & { section: 'ENPT' | 'ITPT' } => (entity.section === 'ENPT' || entity.section === 'ITPT') && selectedDeviationSections.has(entity.section) && (entity.pointDeviation ?? 0) > 0)
-    .map((entity) => ({
-      id: `${entity.id}-cap`,
-      section: entity.section,
-      position: applyPreviewPosition(entity),
-      radius: Math.max(0, (entity.pointDeviation ?? 0) * 50),
-      selected: selectedSet.has(entity.id),
-      hovered: entity.id === hoveredId && entity.id !== selectedId,
-    }));
-
   const lines: SceneOverlayLine[] = [];
+  const lineSelected = (a: KmpEntity, b: KmpEntity) => selectedSet.has(a.id) || selectedSet.has(b.id);
   for (const graph of showKmpData ? kmp?.pathGraphs ?? [] : []) {
     if (routeVisibility[graph.pointSection] === false) continue;
     const graphPoints = (kmp?.entities ?? []).filter((entity) => entity.section === graph.pointSection);
+    const shown = (entity: KmpEntity | null | undefined): entity is KmpEntity => !!entity && visibleIds.has(entity.id);
     for (const group of graph.groups) {
       const routeKey = graph.pointSection;
       for (let pointIndex = group.startIndex; pointIndex < group.startIndex + group.pointCount - 1; pointIndex++) {
         const a = graphPoints[pointIndex];
         const b = graphPoints[pointIndex + 1];
-        if (!a || !b) continue;
-        lines.push({ id: `${routeKey}-seq-${pointIndex}`, routeKey, section: graph.pointSection, color: groupColorFor(a.id, graph.pointSection), a: applyPreviewPosition(a), b: applyPreviewPosition(b) });
-        if (graph.pointSection === 'ENPT' || graph.pointSection === 'ITPT') {
-          const segment = buildRouteDeviationSegment(`${routeKey}-deviation-seq-${pointIndex}`, graph.pointSection, a, b, applyPreviewPosition, selectedSet, hoveredId, selectedId);
-          if (segment && selectedDeviationSections.has(graph.pointSection)) routeDeviationSegments.push(segment);
+        if (!shown(a) || !shown(b)) continue;
+        lines.push({ id: `${routeKey}-seq-${pointIndex}`, routeKey, section: graph.pointSection, color: groupColorFor(a.id, graph.pointSection), selected: lineSelected(a, b), a: displayPosition(a), b: displayPosition(b) });
+        if ((graph.pointSection === 'ENPT' || graph.pointSection === 'ITPT') && selectedDeviationSections.has(graph.pointSection)) {
+          const segment = buildRouteDeviationSegment(`${routeKey}-deviation-seq-${pointIndex}`, graph.pointSection, a, b, displayPosition, selectedSet, hoveredId, selectedId);
+          if (segment) routeDeviationSegments.push(segment);
         }
       }
       for (const nextGroupIndex of group.nextGroups) {
         const a = graphPoints[group.startIndex + group.pointCount - 1];
         const nextGroup = graph.groups.find((candidate) => candidate.index === nextGroupIndex);
         const b = nextGroup ? graphPoints[nextGroup.startIndex] : null;
-        if (!a || !b) continue;
+        if (!shown(a) || !shown(b)) continue;
         lines.push({
           id: `${routeKey}-next-${group.index}-${nextGroupIndex}`,
           routeKey,
           section: graph.pointSection,
           color: useGroupColors ? pathGroupColorRgb(group.index) : undefined,
-          alpha: 0.7,
-          a: applyPreviewPosition(a),
-          b: applyPreviewPosition(b),
+          alpha: 0.55,
+          selected: lineSelected(a, b),
+          a: displayPosition(a),
+          b: displayPosition(b),
         });
-        if (graph.pointSection === 'ENPT' || graph.pointSection === 'ITPT') {
-          const segment = buildRouteDeviationSegment(`${routeKey}-deviation-next-${group.index}-${nextGroupIndex}`, graph.pointSection, a, b, applyPreviewPosition, selectedSet, hoveredId, selectedId);
-          if (segment && selectedDeviationSections.has(graph.pointSection)) routeDeviationSegments.push(segment);
+        if ((graph.pointSection === 'ENPT' || graph.pointSection === 'ITPT') && selectedDeviationSections.has(graph.pointSection)) {
+          const segment = buildRouteDeviationSegment(`${routeKey}-deviation-next-${group.index}-${nextGroupIndex}`, graph.pointSection, a, b, displayPosition, selectedSet, hoveredId, selectedId);
+          if (segment) routeDeviationSegments.push(segment);
         }
       }
     }
   }
   for (const route of showKmpData ? kmp?.routes ?? [] : []) {
     const routeKey = getPotiRouteVisibilityKey(route.index, routeUsage);
-    if (!isPotiRouteVisible(route.index, routeVisibility, routeUsage, forcedVisibleObjectRoutes)) continue;
+    if (!isPotiRouteVisible(route.index, routeVisibility, routeUsage)) continue;
     for (let i = 0; i < route.points.length - 1; i++) {
+      const aId = `POTI-${route.index}-${route.points[i].pointIndex}`;
+      const bId = `POTI-${route.index}-${route.points[i + 1].pointIndex}`;
+      if (hiddenIds?.has(aId) || hiddenIds?.has(bId)) continue;
       lines.push({
         id: `POTI-line-${route.index}-${i}`,
         routeKey,
         section: 'POTI',
+        kind: routeKey === 'POTI_CAMERA' ? 'cameraRoute' : 'objectRoute',
         color: useGroupColors ? pathGroupColorRgb(route.index) : undefined,
+        selected: selectedSet.has(aId) || selectedSet.has(bId),
         a: route.points[i].position,
         b: route.points[i + 1].position,
       });
     }
   }
-  for (const entity of (showKmpData ? kmp?.entities ?? [] : []).filter((candidate) => candidate.section === 'CKPT' && candidate.checkpoint)) {
-    if (routeVisibility.CKPT === false) continue;
-    lines.push({
-      id: `CKPT-span-${entity.id}`,
-      routeKey: 'CKPT',
-      section: 'CKPT',
-      color: groupColorFor(entity.id, 'CKPT'),
-      a: entity.checkpoint!.left,
-      b: entity.checkpoint!.right,
-    });
+
+  // Checkpoints are gates. The span line is the gate's bottom edge; a short arrow from the
+  // centre shows which way the game counts it as passed.
+  const checkpointWalls: SceneOverlayCheckpointWall[] = [];
+  if (showKmpData && kmp && routeVisibility.CKPT !== false) {
+    const checkpointLinks = buildCheckpointLinkLookup(kmp);
+    for (const entity of visibleEntities) {
+      if (entity.section !== 'CKPT' || !entity.checkpoint) continue;
+      const gate = checkpointGateFor(entity, checkpointGround);
+      if (!gate) continue;
+      const selected = selectedSet.has(entity.id);
+      checkpointWalls.push({
+        id: entity.id,
+        left: gate.left,
+        right: gate.right,
+        topY: 0,
+        corners: gate.corners,
+        variant: entity.checkpoint.type === 0 ? 'lap' : entity.checkpoint.type === 0xff ? 'normal' : 'key',
+        selected,
+        hovered: hoveredId === entity.id && !selected,
+        invalid: invalidIds.has(entity.id),
+      });
+      const neighbours = checkpointLinks(entity);
+      const forward = checkpointGateForward(entity.checkpoint.left, entity.checkpoint.right, entity.checkpoint.up ?? { x: 0, y: 1, z: 0 }, neighbours.next, neighbours.prev);
+      if (forward) {
+        const from = gate.center;
+        lines.push({
+          id: `CKPT-forward-${entity.id}`,
+          routeKey: 'CKPT',
+          section: 'CKPT',
+          color: groupColorFor(entity.id, 'CKPT'),
+          alpha: selected ? 1 : 0.7,
+          arrow: true,
+          selected,
+          a: from,
+          b: { x: from.x + forward.x * CHECKPOINT_FORWARD_ARROW, y: from.y + forward.y * CHECKPOINT_FORWARD_ARROW, z: from.z + forward.z * CHECKPOINT_FORWARD_ARROW },
+        });
+      }
+    }
   }
 
   // The quad between two consecutive checkpoints: the strip of track the game counts as
@@ -5193,6 +4939,7 @@ function buildSceneOverlayData(
   if (kmpOptions.showCheckpointQuads && showKmpData && routeVisibility.CKPT !== false) {
     const checkpointGraph = kmp?.pathGraphs.find((graph) => graph.pointSection === 'CKPT');
     const checkpointEntities = (kmp?.entities ?? []).filter((entity) => entity.section === 'CKPT');
+    const lifted = (entity: KmpEntity, side: 'left' | 'right') => checkpointGateFor(entity, checkpointGround)?.[side] ?? entity.checkpoint![side];
     for (const group of checkpointGraph?.groups ?? []) {
       const pairs: Array<[KmpEntity, KmpEntity, number]> = [];
       for (let index = group.startIndex; index < group.startIndex + group.pointCount - 1; index++) {
@@ -5207,14 +4954,15 @@ function buildSceneOverlayData(
         if (a?.checkpoint && b?.checkpoint) pairs.push([a, b, group.index]);
       }
       for (const [a, b, groupIndex] of pairs) {
+        if (!visibleIds.has(a.id) || !visibleIds.has(b.id)) continue;
         routeDeviationSegments.push({
           id: `CKPT-quad-${a.id}-${b.id}`,
           section: 'CKPT',
           color: useGroupColors ? pathGroupColorRgb(groupIndex) : undefined,
-          aLeft: a.checkpoint!.left,
-          aRight: a.checkpoint!.right,
-          bLeft: b.checkpoint!.left,
-          bRight: b.checkpoint!.right,
+          aLeft: lifted(a, 'left'),
+          aRight: lifted(a, 'right'),
+          bLeft: lifted(b, 'left'),
+          bRight: lifted(b, 'right'),
           selected: selectedSet.has(a.id) || selectedSet.has(b.id),
           hovered: hoveredId === a.id || hoveredId === b.id,
         });
@@ -5222,8 +4970,8 @@ function buildSceneOverlayData(
     }
   }
 
-  // Group connection handles: one sphere at each group's first and last point. Dragging from
-  // one onto another is how paths get wired together in the viewport.
+  // Group connection handles: one at each group's first and last point. Dragging from one onto
+  // another is how paths get wired together in the viewport.
   const linkSection = kmpOptions.pathLinkSection ?? null;
   if (linkSection && showKmpData && routeVisibility[linkSection] !== false) {
     const graph = kmp?.pathGraphs.find((candidate) => candidate.pointSection === linkSection);
@@ -5232,25 +4980,25 @@ function buildSceneOverlayData(
       const first = graphPoints[group.startIndex];
       const last = graphPoints[group.startIndex + group.pointCount - 1];
       const color = pathGroupColorRgb(group.index);
-      if (first) {
+      if (first && visibleIds.has(first.id)) {
         points.push({
           id: pathLinkHandleId(linkSection, group.index, 'start'),
           section: 'PATH_LINK_HANDLE',
-          position: applyPreviewPosition(first),
+          kind: 'linkHandle',
+          position: displayPosition(first),
           color,
-          radius: 22,
           selected: false,
           hovered: kmpOptions.pathLinkDrag?.hoverGroup === group.index,
           invalid: false,
         });
       }
-      if (last) {
+      if (last && visibleIds.has(last.id)) {
         points.push({
           id: pathLinkHandleId(linkSection, group.index, 'end'),
           section: 'PATH_LINK_HANDLE',
-          position: applyPreviewPosition(last),
+          kind: 'linkHandle',
+          position: displayPosition(last),
           color,
-          radius: 26,
           selected: kmpOptions.pathLinkDrag?.fromGroup === group.index,
           hovered: false,
           invalid: false,
@@ -5262,7 +5010,7 @@ function buildSceneOverlayData(
     lines.push({
       id: '__path-link-drag__',
       section: 'PATH_LINK_DRAG',
-      color: [1, 1, 1],
+      kind: 'link',
       a: kmpOptions.pathLinkDrag.anchor,
       b: kmpOptions.pathLinkDrag.cursor,
     });
@@ -5271,13 +5019,13 @@ function buildSceneOverlayData(
     lines.push({
       id: '__checkpoint-draw__',
       section: 'CHECKPOINT_DRAW',
-      color: [1, 0.86, 0.2],
+      kind: 'draw',
       a: kmpOptions.checkpointDraw.start,
       b: kmpOptions.checkpointDraw.current,
     });
     points.push(
-      { id: '__checkpoint-draw-start__', section: 'CHECKPOINT_DRAW', position: kmpOptions.checkpointDraw.start, color: [1, 0.86, 0.2], selected: false, hovered: false, invalid: false },
-      { id: '__checkpoint-draw-end__', section: 'CHECKPOINT_DRAW', position: kmpOptions.checkpointDraw.current, color: [1, 0.86, 0.2], selected: false, hovered: false, invalid: false },
+      { id: '__checkpoint-draw-start__', section: 'CHECKPOINT_DRAW', kind: 'drawHandle', position: kmpOptions.checkpointDraw.start, selected: false, hovered: false, invalid: false },
+      { id: '__checkpoint-draw-end__', section: 'CHECKPOINT_DRAW', kind: 'drawHandle', position: kmpOptions.checkpointDraw.current, selected: false, hovered: false, invalid: false },
     );
   }
 
@@ -5294,30 +5042,18 @@ function buildSceneOverlayData(
           typeIndex: triangle.flag & 0x1f,
         }))
       : [];
-  const checkpointWalls =
-    selectedEntity?.section === 'CKPT'
-      ? visibleEntities
-          .filter((entity): entity is KmpEntity & { section: 'CKPT'; checkpoint: NonNullable<KmpEntity['checkpoint']> } => entity.section === 'CKPT' && !!entity.checkpoint)
-          .map((entity) => ({
-            id: entity.id,
-            left: entity.checkpoint.left,
-            right: entity.checkpoint.right,
-            topY: getCheckpointWallTopY(track!),
-            selected: entity.id === selectedEntity.id,
-            invalid: invalidIds.has(entity.id),
-          }))
-      : [];
-  const startSlots = showKmpData && kmp ? buildRaceStartSlots(kmp, visibleEntities, selectedSet, hoveredId) : [];
+  const startSlots = showKmpData && kmp && routeVisibility.KTPT !== false && !hiddenIds?.has(kmp.entities.find((entity) => entity.section === 'KTPT')?.id ?? '')
+    ? buildRaceStartSlots(kmp, visibleEntities, selectedSet, hoveredId)
+    : [];
   const fillBetweenPreview = fillBetweenPreviewPositions.map((position, index) => ({ position, index }));
   const areaVolumes: SceneOverlayAreaVolume[] = visibleEntities
     .filter((entity): entity is KmpEntity & { section: 'AREA'; area: NonNullable<KmpEntity['area']>; rotation: Vec3; scale: Vec3 } => (
       entity.section === 'AREA' &&
       !!entity.area &&
       // Gravity fields draw their real volume (sphere, gate chain) in the gravity overlay.
-      entity.area.type !== GRAVITY_AREA_TYPE &&
+      (!kmpOptions.rrFeatures || entity.area.type !== GRAVITY_AREA_TYPE) &&
       !!entity.rotation &&
-      !!entity.scale &&
-      selectedSet.has(entity.id)
+      !!entity.scale
     ))
     .map((entity) => ({
       id: entity.id,
@@ -5326,7 +5062,7 @@ function buildSceneOverlayData(
       rotation: previewTransform?.id === entity.id && previewTransform.rotation ? previewTransform.rotation : entity.rotation,
       scale: previewTransform?.id === entity.id && previewTransform.scale ? previewTransform.scale : entity.scale,
       selected: selectedSet.has(entity.id),
-      hovered: entity.id === hoveredId && entity.id !== selectedId,
+      hovered: entity.id === hoveredId && !selectedSet.has(entity.id),
       invalid: invalidIds.has(entity.id),
     }));
   const objectBounds: SceneOverlayObjectBounds[] = visibleEntities
@@ -5345,90 +5081,160 @@ function buildSceneOverlayData(
       rotation: previewTransform?.id === entity.id && previewTransform.rotation ? previewTransform.rotation : entity.rotation,
       scale: previewTransform?.id === entity.id && previewTransform.scale ? previewTransform.scale : entity.scale,
     }));
-  const selectedHiddenByRouteFilter = !!selectedEntity && !isEntityVisibleForRouteFilter(selectedEntity, routeVisibility, kmp!, routeUsage, forcedVisibleObjectRoutes);
+  const selectedHiddenByRouteFilter = !!selectedEntity && !visibleIds.has(selectedEntity.id);
   if (activeSelection && selectedPosition && !selectedHiddenByRouteFilter) {
-    const length = getGizmoLength(activeSelection.position, cameraPosition, activeSelection.scale);
+    const length = getGizmoLength(selectedPosition, cameraPosition, activeSelection.scale);
     const planeSize = length * 0.28;
-    centerHandle = {
-      ownerId: activeSelection.id,
-      position: selectedPosition,
-      hovered: gizmoHandleEquals(hoveredHandle, { kind: 'center', id: activeSelection.id }),
-      active: gizmoHandleEquals(activeHandle, { kind: 'center', id: activeSelection.id }),
-    };
+    const owner = activeSelection.id;
+    const handle = (key: GizmoHandleKey) => ({ hovered: gizmoHandleEquals(hoveredHandle, key), active: gizmoHandleEquals(activeHandle, key) });
+    const p = selectedPosition;
+    centerHandle = { ownerId: owner, position: p, ...handle({ kind: 'center', id: owner }) };
     axes.push(
-      {
-        ownerId: activeSelection.id,
-        axis: 'x',
-        a: selectedPosition,
-        b: { x: selectedPosition.x + length, y: selectedPosition.y, z: selectedPosition.z },
-        hovered: gizmoHandleEquals(hoveredHandle, { kind: 'axis', id: activeSelection.id, axis: 'x' }),
-        active: gizmoHandleEquals(activeHandle, { kind: 'axis', id: activeSelection.id, axis: 'x' }),
-      },
-      {
-        ownerId: activeSelection.id,
-        axis: 'y',
-        a: selectedPosition,
-        b: { x: selectedPosition.x, y: selectedPosition.y + length, z: selectedPosition.z },
-        hovered: gizmoHandleEquals(hoveredHandle, { kind: 'axis', id: activeSelection.id, axis: 'y' }),
-        active: gizmoHandleEquals(activeHandle, { kind: 'axis', id: activeSelection.id, axis: 'y' }),
-      },
-      {
-        ownerId: activeSelection.id,
-        axis: 'z',
-        a: selectedPosition,
-        b: { x: selectedPosition.x, y: selectedPosition.y, z: selectedPosition.z + length },
-        hovered: gizmoHandleEquals(hoveredHandle, { kind: 'axis', id: activeSelection.id, axis: 'z' }),
-        active: gizmoHandleEquals(activeHandle, { kind: 'axis', id: activeSelection.id, axis: 'z' }),
-      },
+      { ownerId: owner, axis: 'x', a: p, b: { x: p.x + length, y: p.y, z: p.z }, ...handle({ kind: 'axis', id: owner, axis: 'x' }) },
+      { ownerId: owner, axis: 'y', a: p, b: { x: p.x, y: p.y + length, z: p.z }, ...handle({ kind: 'axis', id: owner, axis: 'y' }) },
+      { ownerId: owner, axis: 'z', a: p, b: { x: p.x, y: p.y, z: p.z + length }, ...handle({ kind: 'axis', id: owner, axis: 'z' }) },
     );
     if (tool === 'translate' || tool === 'scale') {
       planes.push(
-        {
-          ownerId: activeSelection.id,
-          plane: 'xy',
-          a: selectedPosition,
-          b: { x: selectedPosition.x + planeSize, y: selectedPosition.y, z: selectedPosition.z },
-          c: { x: selectedPosition.x + planeSize, y: selectedPosition.y + planeSize, z: selectedPosition.z },
-          d: { x: selectedPosition.x, y: selectedPosition.y + planeSize, z: selectedPosition.z },
-          hovered: gizmoHandleEquals(hoveredHandle, { kind: 'plane', id: activeSelection.id, plane: 'xy' }),
-          active: gizmoHandleEquals(activeHandle, { kind: 'plane', id: activeSelection.id, plane: 'xy' }),
-        },
-        {
-          ownerId: activeSelection.id,
-          plane: 'xz',
-          a: selectedPosition,
-          b: { x: selectedPosition.x + planeSize, y: selectedPosition.y, z: selectedPosition.z },
-          c: { x: selectedPosition.x + planeSize, y: selectedPosition.y, z: selectedPosition.z + planeSize },
-          d: { x: selectedPosition.x, y: selectedPosition.y, z: selectedPosition.z + planeSize },
-          hovered: gizmoHandleEquals(hoveredHandle, { kind: 'plane', id: activeSelection.id, plane: 'xz' }),
-          active: gizmoHandleEquals(activeHandle, { kind: 'plane', id: activeSelection.id, plane: 'xz' }),
-        },
-        {
-          ownerId: activeSelection.id,
-          plane: 'yz',
-          a: selectedPosition,
-          b: { x: selectedPosition.x, y: selectedPosition.y + planeSize, z: selectedPosition.z },
-          c: { x: selectedPosition.x, y: selectedPosition.y + planeSize, z: selectedPosition.z + planeSize },
-          d: { x: selectedPosition.x, y: selectedPosition.y, z: selectedPosition.z + planeSize },
-          hovered: gizmoHandleEquals(hoveredHandle, { kind: 'plane', id: activeSelection.id, plane: 'yz' }),
-          active: gizmoHandleEquals(activeHandle, { kind: 'plane', id: activeSelection.id, plane: 'yz' }),
-        },
+        { ownerId: owner, plane: 'xy', a: p, b: { x: p.x + planeSize, y: p.y, z: p.z }, c: { x: p.x + planeSize, y: p.y + planeSize, z: p.z }, d: { x: p.x, y: p.y + planeSize, z: p.z }, ...handle({ kind: 'plane', id: owner, plane: 'xy' }) },
+        { ownerId: owner, plane: 'xz', a: p, b: { x: p.x + planeSize, y: p.y, z: p.z }, c: { x: p.x + planeSize, y: p.y, z: p.z + planeSize }, d: { x: p.x, y: p.y, z: p.z + planeSize }, ...handle({ kind: 'plane', id: owner, plane: 'xz' }) },
+        { ownerId: owner, plane: 'yz', a: p, b: { x: p.x, y: p.y + planeSize, z: p.z }, c: { x: p.x, y: p.y + planeSize, z: p.z + planeSize }, d: { x: p.x, y: p.y, z: p.z + planeSize }, ...handle({ kind: 'plane', id: owner, plane: 'yz' }) },
       );
     }
     if (selectedEntity?.checkpoint) {
+      const gate = checkpointGateFor(selectedEntity, checkpointGround);
       checkpointEndpoints.push(
-        { id: selectedEntity.id, side: 'left', position: selectedEntity.checkpoint.left },
-        { id: selectedEntity.id, side: 'right', position: selectedEntity.checkpoint.right },
+        { id: selectedEntity.id, side: 'left', position: gate?.left ?? selectedEntity.checkpoint.left },
+        { id: selectedEntity.id, side: 'right', position: gate?.right ?? selectedEntity.checkpoint.right },
       );
     }
   }
 
-  const gravity = showKmpData && kmp && routeVisibility.AREA !== false ? buildViewportGravityOverlay(kmp, previewTransform, selectedSet, hoveredId) : emptyGravityOverlay;
+  const gravity = kmpOptions.rrFeatures && showKmpData && kmp && routeVisibility.AREA !== false ? buildViewportGravityOverlay(kmp, previewTransform, selectedSet, hoveredId, hiddenIds) : emptyGravityOverlay;
+  const shownCameraGizmos = showKmpData && routeVisibility.CAME !== false
+    ? cameraGizmos.filter((gizmo) => visibleIds.has(gizmo.id))
+    : [];
 
-  return { tool, points, lines, centerHandle, axes, planes, checkpointEndpoints, collisionTriangles, checkpointWalls, areaVolumes, objectBounds, startSlots, fillBetweenPreview, routeDeviationSegments, routeDeviationCaps, cameraGizmos, cameraChainLinks, gravity };
+  return { tool, points, lines, centerHandle, axes, planes, checkpointEndpoints, collisionTriangles, checkpointWalls, areaVolumes, objectBounds, startSlots, fillBetweenPreview, routeDeviationSegments, cameraGizmos: shownCameraGizmos, cameraChainLinks: shownCameraGizmos.length > 0 ? cameraChainLinks : [], gravity };
 }
 
-function getRouteInsertCandidate(
+/** Which marker a KMP entity gets. */
+function overlayMarkerKind(entity: KmpEntity, routeUsage: PotiRouteUsage): EditorMarkerKind {
+  if (entity.section === 'POTI' && entity.routePoint) {
+    return getPotiRouteVisibilityKey(entity.routePoint.routeIndex, routeUsage) === 'POTI_CAMERA' ? 'cameraRoute' : 'objectRoute';
+  }
+  return markerKindForSection(String(entity.section));
+}
+
+/** Facing for the directional markers (start, respawn, cannon, camera), in game space. */
+function overlayFacing(entity: KmpEntity, previewTransform: EntityTransformPreview | null): Vec3 | undefined {
+  if (entity.section === 'CAME') {
+    const position = previewTransform?.id === entity.id ? previewTransform.position : entity.position;
+    const target = entity.cameraView?.start;
+    if (!target) return undefined;
+    const direction = subVec3(target, position);
+    return Math.hypot(direction.x, direction.y, direction.z) > 1e-3 ? direction : undefined;
+  }
+  if (entity.section !== 'KTPT' && entity.section !== 'JGPT' && entity.section !== 'CNPT') return undefined;
+  const rotation = previewTransform?.id === entity.id && previewTransform.rotation ? previewTransform.rotation : entity.rotation;
+  if (!rotation) return undefined;
+  // KMP points face local +Z, the same convention the start grid slots use.
+  return transformLocalOffset({ x: 0, y: 0, z: 0 }, rotation, 0, 0, 1);
+}
+
+/** How tall a vanilla (2D) checkpoint's gate is drawn above the ground under it. */
+const CHECKPOINT_2D_GATE_HEIGHT = 500;
+
+interface CheckpointGround {
+  /** A 2D checkpoint's point lifted onto the track (its stored height is always 0). */
+  lift(entity: KmpEntity, position: Vec3): Vec3;
+  /** Ground height under one end of a 2D checkpoint, or null when there is no collision. */
+  groundY(entity: KmpEntity, side: 'left' | 'right'): number | null;
+}
+
+const checkpointGroundCache = new WeakMap<TrackDocument, { kmp: KmpDocument | null; kcl: TrackDocument['kcl']; ground: CheckpointGround }>();
+
+/**
+ * Vanilla checkpoints are 2D lines with no height. To draw them as gates on the track, each end
+ * is dropped onto the collision under it, starting just above the checkpoint's respawn point
+ * so a road that passes under another one picks the right floor. Cached per track document.
+ */
+function getCheckpointGround(track: TrackDocument): CheckpointGround | null {
+  const kmp = track.kmp ?? null;
+  const kcl = track.kcl ?? null;
+  if (!kmp || kmp.checkpoints3D || !kcl) return null;
+  const cached = checkpointGroundCache.get(track);
+  if (cached && cached.kmp === kmp && cached.kcl === kcl) return cached.ground;
+  const respawns = new Map<number, number>();
+  for (const entity of kmp.entities) if (entity.section === 'JGPT') respawns.set(entity.index, entity.position.y);
+  const heights = new WeakMap<object, { left: number | null; right: number | null }>();
+  const resolve = (entity: KmpEntity) => {
+    const checkpoint = entity.checkpoint!;
+    let found = heights.get(checkpoint);
+    if (!found) {
+      found = checkpointRoadHeights(kcl, checkpoint.left, checkpoint.right, respawns.get(checkpoint.respawnIndex));
+      heights.set(checkpoint, found);
+    }
+    return found;
+  };
+  const ground: CheckpointGround = {
+    groundY: (entity, side) => (entity.checkpoint ? resolve(entity)[side] : null),
+    lift: (entity, position) => {
+      if (!entity.checkpoint) return position;
+      const { left, right } = resolve(entity);
+      if (left === null && right === null) return position;
+      return { x: position.x, y: ((left ?? right)! + (right ?? left)!) / 2, z: position.z };
+    },
+  };
+  checkpointGroundCache.set(track, { kmp, kcl, ground });
+  return ground;
+}
+
+/** A checkpoint's gate in game units: 3D gates as stored, 2D ones stood on the track. */
+function checkpointGateFor(entity: KmpEntity, ground: CheckpointGround | null): { left: Vec3; right: Vec3; center: Vec3; corners: [Vec3, Vec3, Vec3, Vec3] } | null {
+  const checkpoint = entity.checkpoint;
+  if (!checkpoint) return null;
+  if (checkpoint.up) {
+    const { left, right, up, heightAbove = 0, heightBelow = 0 } = checkpoint;
+    const corners = checkpointGateCorners(left, right, { up, heightAbove, heightBelow }, CHECKPOINT_GATE_DISPLAY_EXTENT);
+    if (!corners) return null;
+    return { left, right, center: entity.position, corners };
+  }
+  const leftY = ground?.groundY(entity, 'left') ?? null;
+  const rightY = ground?.groundY(entity, 'right') ?? null;
+  const baseLeft = leftY ?? rightY ?? checkpoint.left.y;
+  const baseRight = rightY ?? leftY ?? checkpoint.right.y;
+  const left = { x: checkpoint.left.x, y: baseLeft, z: checkpoint.left.z };
+  const right = { x: checkpoint.right.x, y: baseRight, z: checkpoint.right.z };
+  return {
+    left,
+    right,
+    center: { x: (left.x + right.x) / 2, y: (left.y + right.y) / 2, z: (left.z + right.z) / 2 },
+    corners: [left, right, { ...right, y: right.y + CHECKPOINT_2D_GATE_HEIGHT }, { ...left, y: left.y + CHECKPOINT_2D_GATE_HEIGHT }],
+  };
+}
+
+/**
+ * Centres of the checkpoints the game links each checkpoint to first (raw CKPT next/prev byte,
+ * else the CKPH group links), which decide which way its gate faces. Built once per overlay.
+ */
+function buildCheckpointLinkLookup(kmp: KmpDocument): (entity: KmpEntity) => { next: Vec3 | null; prev: Vec3 | null } {
+  const checkpoints = kmp.entities.filter((candidate) => candidate.section === 'CKPT' && candidate.checkpoint);
+  const byIndex = new Map<number, Vec3>();
+  for (const checkpoint of checkpoints) byIndex.set(checkpoint.index, checkpoint.position);
+  const groups = (kmp.pathGraphs.find((candidate) => candidate.pointSection === 'CKPT')?.groups ?? []).map((group) => ({
+    start: group.startIndex,
+    count: group.pointCount,
+    prev: group.prevGroups,
+    next: group.nextGroups,
+  }));
+  return (entity) => {
+    const links = resolveCheckpointLinks(entity.index, entity.checkpoint!, checkpoints.length, groups);
+    return { next: links.next === null ? null : byIndex.get(links.next) ?? null, prev: links.prev === null ? null : byIndex.get(links.prev) ?? null };
+  };
+}
+
+export function getRouteInsertCandidate(
   kmp: KmpDocument | null,
   selectedId: string | null,
   cursorPosition: Vec3,
@@ -5464,11 +5270,19 @@ function getRouteInsertCandidate(
     .slice(group.startIndex, group.startIndex + group.pointCount)
     .map((entity) => entity.position);
   if (groupPoints.length === 0) return null;
-  const segment = getNearestRouteInsertSegment(groupPoints, cursorPosition);
-  if (!segment) return null;
+  // Checkpoints: the links the game follows (an insert splices exactly these), not file order.
+  const links =
+    selected.section === 'CKPT'
+      ? checkpointInsertLinks(kmp, group.startIndex, group.pointCount).map((link) => ({ from: link.from - group.startIndex, to: link.to - group.startIndex }))
+      : undefined;
+  const segment = getNearestRouteInsertSegment(groupPoints, cursorPosition, links);
+  // Every checkpoint link leaves the group, so there is nothing to insert into, but the group
+  // can still fork off the selected checkpoint.
+  const forkOnly = !segment && links?.length === 0 && groupPoints.length > 1;
+  if (!segment && !forkOnly) return null;
   return {
-    position: segment.snapped ? segment.position : cursorPosition,
-    target: segment.snapped
+    position: segment?.snapped ? segment.position : cursorPosition,
+    target: segment?.snapped
       ? {
           section: selected.section,
           groupIndex: group.index,
@@ -5556,14 +5370,17 @@ function getNearestPointInsertAfterIndex(
   return pointIndex;
 }
 
+/** Nearest segment between consecutive `points`, or between the `links` pairs (local indices) when given. */
 function getNearestRouteInsertSegment(
   points: readonly Vec3[],
   cursorPosition: Vec3,
+  links?: readonly { from: number; to: number }[],
 ): { afterPointIndex: number; position: Vec3; snapped: boolean } | null {
   if (points.length <= 1) return null;
   let best: { afterPointIndex: number; position: Vec3; distanceSq: number } | null = null;
-  for (let i = 0; i < points.length - 1; i++) {
-    const projected = projectPointOntoSegment(points[i], points[i + 1], cursorPosition);
+  const pairs = links ?? points.slice(1).map((_, i) => ({ from: i, to: i + 1 }));
+  for (const { from: i, to } of pairs) {
+    const projected = projectPointOntoSegment(points[i], points[to], cursorPosition);
     const offset = subVec3(projected, cursorPosition);
     const distanceSq = dot(offset, offset);
     if (!best || distanceSq < best.distanceSq) {
@@ -5689,24 +5506,15 @@ function transformLocalOffset(origin: Vec3, rotation: Vec3, x: number, y: number
   return { x: point[0], y: point[1], z: point[2] };
 }
 
-function getCheckpointWallTopY(track: TrackDocument): number {
-  let maxY = 0;
-  for (const triangle of track.kcl?.triangles ?? []) {
-    maxY = Math.max(maxY, triangle.a.y, triangle.b.y, triangle.c.y);
-  }
-  for (const entity of track.kmp?.entities ?? []) {
-    maxY = Math.max(maxY, entity.position.y);
-    if (entity.checkpoint) maxY = Math.max(maxY, entity.checkpoint.left.y, entity.checkpoint.right.y);
-  }
-  return Math.max(4000, maxY + 2000);
-}
+/** How far an unlimited (<= 0) 3D gate height is drawn, and the length of the forward arrow. */
+const CHECKPOINT_GATE_DISPLAY_EXTENT = 5000;
+const CHECKPOINT_FORWARD_ARROW = 600;
 
 function isEntityVisibleForRouteFilter(
   entity: KmpEntity,
   routeVisibility: Record<string, boolean>,
   kmp: KmpDocument | null,
   routeUsage?: PotiRouteUsage,
-  forcedVisibleObjectRoutes?: ReadonlySet<number>,
 ): boolean {
   if (entity.section === 'STGI') return false;
   if (entity.section === 'KTPT') return routeVisibility.KTPT !== false;
@@ -5720,7 +5528,7 @@ function isEntityVisibleForRouteFilter(
   if (entity.section === 'CNPT') return routeVisibility.CNPT !== false;
   if (entity.section === 'MSPT') return routeVisibility.MSPT !== false;
   if (entity.section === 'POTI' && entity.routePoint) {
-    return isPotiRouteVisible(entity.routePoint.routeIndex, routeVisibility, routeUsage ?? getPotiRouteUsage(kmp), forcedVisibleObjectRoutes);
+    return isPotiRouteVisible(entity.routePoint.routeIndex, routeVisibility, routeUsage ?? getPotiRouteUsage(kmp));
   }
   return true;
 }
@@ -5730,21 +5538,12 @@ export function getVisibleEntitiesForRouteFilter(
   routeVisibility: Record<string, boolean>,
   kmp: KmpDocument | null,
   routeUsage?: PotiRouteUsage,
-  forcedVisibleObjectRoutes?: ReadonlySet<number>,
   cameraOnly = false,
 ): KmpEntity[] {
   const usage = routeUsage ?? getPotiRouteUsage(kmp);
   return entities.filter((entity) => (!cameraOnly || entity.section === 'CAME'
     || (entity.section === 'POTI' && entity.routePoint && getPotiRouteVisibilityKey(entity.routePoint.routeIndex, usage) === 'POTI_CAMERA'))
-    && isEntityVisibleForRouteFilter(entity, routeVisibility, kmp, usage, forcedVisibleObjectRoutes));
-}
-
-/** A string that changes whenever the camera moves, turns or (top view) zooms. */
-function cameraFingerprint(viewer: Viewer): string {
-  const m = viewer.camera.worldMatrix;
-  const controller = viewer.cameraController;
-  const zoom = controller instanceof CreateTopViewController ? controller.halfHeight : 0;
-  return [0, 1, 2, 8, 9, 10, 12, 13, 14].map((i) => m[i].toFixed(2)).join(',') + ':' + zoom.toFixed(3);
+    && isEntityVisibleForRouteFilter(entity, routeVisibility, kmp, usage));
 }
 
 function getViewerAspect(viewer: Viewer): number {
@@ -5805,37 +5604,14 @@ function getPotiRouteVisibilityKey(routeIndex: number, routeUsage: PotiRouteUsag
   return 'POTI_OBJECT';
 }
 
-function getForcedVisibleObjectRoutes(
-  kmp: KmpDocument | null,
-  selectedIds: Iterable<string>,
-  routeUsage: PotiRouteUsage,
-): Set<number> {
-  const forcedRoutes = new Set<number>();
-  if (!kmp) return forcedRoutes;
-  for (const id of selectedIds) {
-    const entity = kmp.entities.find((candidate) => candidate.id === id);
-    if (!entity) continue;
-    if (entity.section === 'GOBJ' && entity.routeIndex !== undefined && entity.routeIndex !== 0xffff) {
-      if (getPotiRouteVisibilityKey(entity.routeIndex, routeUsage) === 'POTI_OBJECT') forcedRoutes.add(entity.routeIndex);
-      continue;
-    }
-    if (entity.section === 'POTI' && entity.routePoint) {
-      if (getPotiRouteVisibilityKey(entity.routePoint.routeIndex, routeUsage) === 'POTI_OBJECT') forcedRoutes.add(entity.routePoint.routeIndex);
-    }
-  }
-  return forcedRoutes;
-}
-
 function isPotiRouteVisible(
   routeIndex: number,
   routeVisibility: Record<string, boolean>,
   routeUsage: PotiRouteUsage,
-  forcedVisibleObjectRoutes?: ReadonlySet<number>,
 ): boolean {
   const objectVisible = routeVisibility.POTI_OBJECT !== false;
   const cameraVisible = routeVisibility.POTI_CAMERA !== false;
   if (!objectVisible && !cameraVisible) return false;
-  if (forcedVisibleObjectRoutes?.has(routeIndex)) return true;
   const usedByObject = routeUsage.objectRoutes.has(routeIndex) || routeUsage.unusedRoutes.has(routeIndex);
   const usedByCamera = routeUsage.cameraRoutes.has(routeIndex);
   if (usedByObject && usedByCamera) return objectVisible || cameraVisible;
@@ -6033,29 +5809,6 @@ function createAngularGizmoDragState(
   };
 }
 
-function pickEntityFromScreen(entities: KmpEntity[], clientX: number, clientY: number, canvas: HTMLCanvasElement, viewer: Viewer): KmpEntity | null {
-  const ray = screenToWorldRay(clientX, clientY, canvas, viewer);
-  if (!ray) return null;
-  const origin = { x: ray.origin.x / MKW_RENDER_SCALE, y: ray.origin.y / MKW_RENDER_SCALE, z: ray.origin.z / MKW_RENDER_SCALE };
-  let best: { entity: KmpEntity; score: number } | null = null;
-  for (const entity of entities) {
-    if (entity.section === 'STGI') continue;
-    const t = dot(subVec3(entity.position, origin), ray.direction);
-    if (t < 0) continue;
-    const closest = {
-      x: origin.x + ray.direction.x * t,
-      y: origin.y + ray.direction.y * t,
-      z: origin.z + ray.direction.z * t,
-    };
-    const distance = distanceVec3(entity.position, closest);
-    const radius = pickRadius(entity);
-    if (distance > radius) continue;
-    const score = distance / radius + t * 0.00001;
-    if (!best || score < best.score) best = { entity, score };
-  }
-  return best?.entity ?? null;
-}
-
 function pickSceneHandle(
   scene: (SceneGfx & { pickEditorHandle?: (normalizedX: number, normalizedY: number) => SceneOverlayPick | null }) | null,
   clientX: number,
@@ -6121,13 +5874,6 @@ function gizmoHandleEquals(a: GizmoHandleKey | null, b: GizmoHandleKey | null): 
   if (a.kind === 'plane' && b.kind === 'plane') return a.plane === b.plane;
   if (a.kind === 'axis' && b.kind === 'axis') return a.axis === b.axis;
   return false;
-}
-
-function pickRadius(entity: KmpEntity): number {
-  if (entity.section === 'GOBJ') return Math.max(260, Math.min(1800, Math.max(entity.scale?.x ?? 1, entity.scale?.y ?? 1, entity.scale?.z ?? 1) * 0.65));
-  if (entity.section === 'CKPT') return 520;
-  if (entity.section === 'AREA') return Math.max(360, Math.min(2000, Math.max(entity.scale?.x ?? 1, entity.scale?.y ?? 1, entity.scale?.z ?? 1) * 0.35));
-  return 260;
 }
 
 function getGizmoLength(position: Vec3, cameraPosition: Vec3 | null, scale?: Vec3): number {
@@ -6217,10 +5963,6 @@ function normalize(vector: Vec3): Vec3 | null {
   const length = Math.hypot(vector.x, vector.y, vector.z);
   if (length < 0.000001) return null;
   return { x: vector.x / length, y: vector.y / length, z: vector.z / length };
-}
-
-function distanceVec3(a: Vec3, b: Vec3): number {
-  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
 function ringAngleForHit(hit: Vec3, center: Vec3, basisX: Vec3, basisY: Vec3): number | null {
@@ -6333,7 +6075,7 @@ function getAxisDragPlaneNormal(axisDirection: Vec3, cameraForward: Vec3): Vec3 
  * controllers read during `update`. The editor turns that off (it also grabbed pointer lock on
  * every click), so the deltas are applied here instead, using the controllers' own formulas.
  */
-function applyCameraGesture(viewer: Viewer, mode: CameraGestureMode, dx: number, dy: number) {
+function applyCameraGesture(viewer: Viewer, mode: CameraGestureMode, dx: number, dy: number, pivot: vec3 | null = null) {
   const controller = viewer.cameraController;
   if (controller instanceof OrthoCameraController) {
     const invertXMult = viewer.inputManager.invertX ? -1 : 1;
@@ -6348,7 +6090,56 @@ function applyCameraGesture(viewer: Viewer, mode: CameraGestureMode, dx: number,
     controller.forceUpdate = true;
     return;
   }
-  applyDirectCameraLook(viewer, dx, dy);
+  const world = viewer.camera.worldMatrix;
+  // Movement per mouse pixel follows the camera speed setting.
+  const speed = controller instanceof FPSCameraController ? (controller.getKeyMoveSpeed() ?? 60) * controller.sceneMoveSpeedMult : 24;
+  if (mode === 'drive') {
+    // Unreal's left-drag: turn about the world up axis and move along the ground.
+    const yaw = dx * (-1 / 500) * (viewer.inputManager.invertX ? -1 : 1);
+    const eye = vec3.fromValues(world[12], world[13], world[14]);
+    const rotation = mat4.fromYRotation(mat4.create(), yaw);
+    mat4.multiply(world, rotation, world);
+    const forward = vec3.fromValues(-world[8], 0, -world[10]);
+    if (vec3.length(forward) > 1e-5) vec3.normalize(forward, forward);
+    vec3.scaleAndAdd(eye, eye, forward, -dy * speed * 0.08);
+    world[12] = eye[0];
+    world[13] = eye[1];
+    world[14] = eye[2];
+  } else if (mode === 'pan') {
+    mat4.translate(world, world, vec3.fromValues(-dx * speed * 0.04, dy * speed * 0.04, 0));
+  } else if (mode === 'dolly') {
+    mat4.translate(world, world, vec3.fromValues(0, 0, dy * speed * 0.08));
+  } else if (mode === 'orbit' && pivot) {
+    orbitCameraAround(world, pivot, dx * (-1 / 300), dy * (-1 / 300));
+  } else {
+    applyDirectCameraLook(viewer, dx, dy);
+    return;
+  }
+  viewer.camera.worldMatrixUpdated();
+  if (controller instanceof FPSCameraController) controller.cameraUpdateForced();
+}
+
+/** Swings a camera world matrix around `pivot` (scene units): yaw about world up, then pitch. */
+function orbitCameraAround(world: mat4, pivot: vec3, yaw: number, pitch: number) {
+  const eye = vec3.fromValues(world[12], world[13], world[14]);
+  const offset = vec3.sub(vec3.create(), eye, pivot);
+  const right = vec3.fromValues(world[0], world[1], world[2]);
+  // Pitch is clamped so the camera never flips over the top or under the bottom.
+  const currentPitch = Math.asin(Math.max(-1, Math.min(1, -world[9])));
+  const pitchDelta = Math.max(-1.45, Math.min(1.45, currentPitch + pitch)) - currentPitch;
+  const rotation = mat4.create();
+  mat4.rotateY(rotation, rotation, yaw);
+  mat4.rotate(rotation, rotation, pitchDelta, right);
+  vec3.transformMat4(offset, offset, rotation);
+  const orientation = mat4.clone(world);
+  orientation[12] = 0;
+  orientation[13] = 0;
+  orientation[14] = 0;
+  mat4.multiply(orientation, rotation, orientation);
+  mat4.copy(world, orientation);
+  world[12] = pivot[0] + offset[0];
+  world[13] = pivot[1] + offset[1];
+  world[14] = pivot[2] + offset[2];
 }
 
 /** One wheel notch of forward/back movement, scaled to the free camera's own move speed. */

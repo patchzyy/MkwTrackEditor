@@ -22,13 +22,14 @@ import * as BRRES from '../rres/brres.js';
 import { MDL0Model, MDL0ModelInstance, editorFrameClock } from '../rres/render.js';
 import { cullFacingSign, triangleFacing } from './EditorMeshPicker.js';
 import {
-    collectTriangleEdges,
+    buildOutlineMesh,
     createEmptyBounds,
     expandBounds,
     isBoundsEmpty,
     rayAabbIntersection,
     rayTriangleIntersection,
     type MeshBounds,
+    type OutlineMesh,
 } from '../../../../src/lib/meshPick.js';
 
 export type EditorSurfaceKind = 'course' | 'skybox' | 'object' | 'placed';
@@ -80,14 +81,11 @@ export interface EditorSurfaceHighlightRequest {
     selected: boolean;
 }
 
-/** A resolved highlight: edges in shape space plus the matrix that puts them on screen. */
+/** A resolved highlight: the shape's outline mesh in shape space plus the matrix that puts it on screen. */
 export interface EditorSurfaceHighlightDraw {
-    edges: Float32Array;
-    bounds: MeshBounds;
+    outline: OutlineMesh;
     matrix: mat4;
     selected: boolean;
-    /** Draw the bounding box too: a single selected draw call, not a material's every use. */
-    box: boolean;
 }
 
 interface ShapeGeometry {
@@ -95,7 +93,7 @@ interface ShapeGeometry {
     positions: Float32Array;
     indices: Uint16Array;
     bounds: MeshBounds;
-    edges: Float32Array | null;
+    outline: OutlineMesh | null;
 }
 
 const EMPTY_GEOMETRY: unique symbol = Symbol('empty');
@@ -115,8 +113,6 @@ export class EditorSurfacePicker {
     private shapeIndices = new WeakMap<MDL0Model, Map<BRRES.MDL0_ShapeEntry, number>>();
     /** Scene units per game unit (the MKW scene renders at 0.1). */
     public sceneScale = 0.1;
-    /** Edges per shape kept for the highlight; a 20k-triangle road does not need all of them. */
-    public maxEdgesPerShape = 6000;
 
     /** Is this instance on screen right now (queued draws this frame or the previous one)? */
     public static isLive(instance: MDL0ModelInstance): boolean {
@@ -173,7 +169,7 @@ export class EditorSurfacePicker {
         const indices = new Uint16Array(loaded.indexData, 0, loaded.totalIndexCount);
         if (indices.length < 3 || isBoundsEmpty(bounds))
             return null;
-        return { positions, indices, bounds, edges: null };
+        return { positions, indices, bounds, outline: null };
     }
 
     /**
@@ -320,30 +316,22 @@ export class EditorSurfacePicker {
         return found ? best : null;
     }
 
-    private getEdges(geometry: ShapeGeometry): Float32Array {
-        if (geometry.edges !== null)
-            return geometry.edges;
-        const pairs = collectTriangleEdges(geometry.indices, this.maxEdgesPerShape);
-        const edges = new Float32Array(pairs.length * 6);
-        const p = geometry.positions;
-        pairs.forEach(([a, b], i) => {
-            edges.set([p[a * 3], p[a * 3 + 1], p[a * 3 + 2], p[b * 3], p[b * 3 + 1], p[b * 3 + 2]], i * 6);
-        });
-        geometry.edges = edges;
-        return edges;
+    private getOutline(geometry: ShapeGeometry): OutlineMesh {
+        if (geometry.outline === null)
+            geometry.outline = buildOutlineMesh(geometry.positions, geometry.indices);
+        return geometry.outline;
     }
 
     /**
      * Resolves highlight requests against the instances on screen right now. Cheap enough to run
-     * every frame (it only compares names and indices; edges are cached per shape), which is what
+     * every frame (it only compares names and indices; outline meshes are cached per shape), which is what
      * keeps a highlight glued to an item box that is moving along its route.
      */
-    public resolveHighlights(instances: readonly EditorSurfaceInstance[], requests: readonly EditorSurfaceHighlightRequest[], maxEdges = 24000): EditorSurfaceHighlightDraw[] {
+    public resolveHighlights(instances: readonly EditorSurfaceInstance[], requests: readonly EditorSurfaceHighlightRequest[]): EditorSurfaceHighlightDraw[] {
         const out: EditorSurfaceHighlightDraw[] = [];
         if (requests.length === 0)
             return out;
-        let budget = maxEdges;
-        // Selected first, so a hover cannot starve the selection of its edge budget.
+        // Selected first, so a hover cannot starve the selection of the scene's line budget.
         const ordered = [...requests].sort((a, b) => Number(b.selected) - Number(a.selected));
         for (const request of ordered) {
             const archive = normalizeEditorArchivePath(request.archivePath);
@@ -352,7 +340,6 @@ export class EditorSurfacePicker {
                 normalizeEditorArchivePath(entry.archivePath) === archive &&
                 entry.modelInstance.mdl0Model.mdl0.name === request.modelName &&
                 (request.objectIndex === undefined || request.objectIndex === null || entry.objectIndex === request.objectIndex));
-            const single = byDrawOp && matching.length === 1;
             for (const entry of matching) {
                 const instance = entry.modelInstance;
                 if (!EditorSurfacePicker.isLive(instance))
@@ -365,23 +352,35 @@ export class EditorSurfacePicker {
                     } else if (mdl0.materials[instance.materialInstanceMatIds[drawIndex]]?.name !== request.materialName) {
                         continue;
                     }
-                    if (!this.isDrawVisible(instance, drawIndex))
-                        continue;
-                    const shapeIndex = this.shapeIndexOf(instance.mdl0Model, instance.shapeInstances[drawIndex].shape);
-                    const geometry = this.getGeometry(instance.mdl0Model, shapeIndex);
-                    if (geometry === null)
-                        continue;
-                    const placed = this.drawMatrix(mat4.create(), instance, drawIndex);
-                    if (placed === null)
-                        continue;
-                    let edges = this.getEdges(geometry);
-                    if (edges.length / 6 > budget)
-                        edges = edges.subarray(0, Math.max(0, budget) * 6);
-                    budget -= edges.length / 6;
-                    out.push({ edges, bounds: geometry.bounds, matrix: placed.matrix, selected: request.selected, box: request.selected && single });
+                    this.pushHighlightDraw(out, instance, drawIndex, request.selected);
                 }
             }
         }
         return out;
+    }
+
+    /** Every visible draw of one KMP object's instances: the object's hover or selection outline. */
+    public resolveObjectOutlines(instances: readonly EditorSurfaceInstance[], objectIndex: number, selected: boolean): EditorSurfaceHighlightDraw[] {
+        const out: EditorSurfaceHighlightDraw[] = [];
+        for (const entry of instances) {
+            if (entry.objectIndex !== objectIndex || !EditorSurfacePicker.isLive(entry.modelInstance))
+                continue;
+            for (let drawIndex = 0; drawIndex < entry.modelInstance.shapeInstances.length; drawIndex++)
+                this.pushHighlightDraw(out, entry.modelInstance, drawIndex, selected);
+        }
+        return out;
+    }
+
+    private pushHighlightDraw(out: EditorSurfaceHighlightDraw[], instance: MDL0ModelInstance, drawIndex: number, selected: boolean): void {
+        if (!this.isDrawVisible(instance, drawIndex))
+            return;
+        const shapeIndex = this.shapeIndexOf(instance.mdl0Model, instance.shapeInstances[drawIndex].shape);
+        const geometry = this.getGeometry(instance.mdl0Model, shapeIndex);
+        if (geometry === null)
+            return;
+        const placed = this.drawMatrix(mat4.create(), instance, drawIndex);
+        if (placed === null)
+            return;
+        out.push({ outline: this.getOutline(geometry), matrix: placed.matrix, selected });
     }
 }

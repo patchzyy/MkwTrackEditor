@@ -1,70 +1,50 @@
 import { useState, type ReactNode } from 'react';
-import {
-  Box,
-  Camera,
-  Copy,
-  Crosshair,
-  Flag,
-  ListOrdered,
-  MoveVertical,
-  Package,
-  Repeat,
-  Rocket,
-  Route,
-  MousePointerClick,
-  Settings2,
-  Trash2,
-  Wand2,
-} from 'lucide-react';
+import { Copy, MoveVertical, Trash2 } from 'lucide-react';
 import type { KmpEntity } from '../../lib/kmp';
 import type { NoclipBrresSummary } from '../../lib/noclipBrres';
 import type { CommonResourceArchive } from '../../lib/objflow';
-import type { TrackIssue } from '../../lib/kmpValidation';
+import { Button } from '../components/Button';
 import type { MenuItem, MenuSection } from '../components/Menu';
-import { ObjectThumbnail } from '../contentBrowser/ObjectThumbnail';
 import type { ObjectOption } from '../objects/objectCatalog';
 import { ObjectIdSelect } from '../inspector/fields/ObjectIdSelect';
 import { InspectorActionsHost } from '../inspector/InspectorActionsContext';
-import { InspectorActionsMenu, InspectorHeader, type InspectorHeaderAction } from '../inspector/InspectorHeader';
-import { DetailsCategory, DetailsEmpty } from '../inspector/PropertySheet';
-import { describeKmpRecord } from '../inspector/recordSummary';
-import { TrackProblems } from '../inspector/TrackProblems';
+import { InspectorHeader, type InspectorHeaderAction } from '../inspector/InspectorHeader';
+import { describeSelection } from '../inspector/Inspector';
+import { DetailsCategory, DetailsEmpty, DetailsSheet, PropertyRow } from '../inspector/PropertySheet';
+import { describeKmpRecord, describeMultiSelection, kmpRecordKind } from '../inspector/recordSummary';
+import { RecordToolsContext, type RecordTools } from '../inspector/recordToolsContext';
+import { SelectionProvider } from '../inspector/selectionContext';
+import { KIND_ICONS, KindIcon, SelectionMedia } from '../inspector/selectionMedia';
+
 import '../inspector/inspector.css';
 import type { KmpSelectionContext } from './kmpSelectionContext';
-
-export interface KmpQuickFix {
-  label: string;
-  run: () => void;
-}
 
 export interface KmpInspectorProps {
   /** The primary selected record, or null when nothing is selected. */
   entity: KmpEntity | null;
-  /** Every selected record, for the batch tools. */
+  /** Every selected record. */
   entities: KmpEntity[];
   entityLabel: (entity: KmpEntity) => string;
   /** The shared per-record property inspector, already bound to the edit actions. */
   selectedInspector: ReactNode;
   context: KmpSelectionContext;
-  issues: readonly TrackIssue[];
-  /** Warnings raised while the archive was loaded; shown next to the validation list. */
-  loadWarnings: readonly string[];
   objectOptions: ObjectOption[];
   /** True when every selected record is an object, so a batch type swap makes sense. */
   canBatchReplaceObjects: boolean;
   hasCollision: boolean;
-  /** Supplies the object thumbnail in the header. Optional so the panel works without game data. */
+  /** Supplies the object picture in the header. Optional so the panel works without game data. */
   commonArchive?: CommonResourceArchive | null;
   commonBrresSummaries?: Record<string, NoclipBrresSummary>;
 
   onSelectEntity: (entityId: string) => void;
+  /** Frames the selection in the viewport; adds the header's Focus button. */
+  onFocusSelection?: () => void;
   onSelectMatchingObjects: () => void;
   onReplaceObjectTypes: (objectId: number) => void;
   onDeleteSelection: () => void;
   onDuplicateSelection: () => void;
   onSnapToCollision: () => void;
 
-  // Path graph tools -----------------------------------------------------------
   onInsertPointBefore: () => void;
   onInsertPointAfter: () => void;
   onDeletePoint: () => void;
@@ -75,103 +55,66 @@ export interface KmpInspectorProps {
   onDeleteGroup: () => void;
   onChangeGroupLinks: (side: 'prev' | 'next', links: number[]) => void;
 
-  // Checkpoint tools -----------------------------------------------------------
   onSetCheckpointKind: (kind: 'lap' | 'key' | 'normal') => void;
   onAssignNearestRespawn: () => void;
   onAssignAllRespawns: () => void;
   onCreateRespawnHere: () => void;
   onRenumberKeyCheckpoints: () => void;
 
-  // Route tools ----------------------------------------------------------------
   onAppendRoutePoint: () => void;
   onReverseRoute: () => void;
-
-  /** Maps an issue to its one-click repair, when there is one. */
-  quickFix: (issue: TrackIssue) => KmpQuickFix | null;
-  onFixAll: () => void;
 }
 
 /**
- * Inspector body for KMP mode.
+ * Details for track records (objects, checkpoints, routes, areas, cameras ...).
  *
- * One header names the selection and holds every rare or destructive command in a single "⋯"
- * menu — including the ones the property sheet registers from inside. Below it come only the
- * tools that apply to what is selected, then the property sheet itself, then the export check.
+ * A header says what is selected and holds Focus, Duplicate, Delete and a "⋯" menu (which also
+ * gets the record's own rare commands). Below it the record's categories, with the selection
+ * tools (insert point, finish line, respawn ...) placed in the categories they belong to.
  */
 export function KmpInspector(props: KmpInspectorProps) {
-  const { entity, entities, context, issues, loadWarnings } = props;
+  const { entity, entities } = props;
+  if (!entity) return <DetailsEmpty>Nothing selected</DetailsEmpty>;
+
+  const tools: RecordTools = {
+    context: props.context,
+    hasCollision: props.hasCollision,
+    onSelectEntity: props.onSelectEntity,
+    onInsertPointBefore: props.onInsertPointBefore,
+    onInsertPointAfter: props.onInsertPointAfter,
+    onDeletePoint: props.onDeletePoint,
+    onSplitGroup: props.onSplitGroup,
+    onMergeGroup: props.onMergeGroup,
+    onReverseGroup: props.onReverseGroup,
+    onReversePath: props.onReversePath,
+    onDeleteGroup: props.onDeleteGroup,
+    onChangeGroupLinks: props.onChangeGroupLinks,
+    onSetCheckpointKind: props.onSetCheckpointKind,
+    onAssignNearestRespawn: props.onAssignNearestRespawn,
+    onAssignAllRespawns: props.onAssignAllRespawns,
+    onCreateRespawnHere: props.onCreateRespawnHere,
+    onRenumberKeyCheckpoints: props.onRenumberKeyCheckpoints,
+    onAppendRoutePoint: props.onAppendRoutePoint,
+    onReverseRoute: props.onReverseRoute,
+  };
 
   return (
-    <div className="kmpInspector">
-      <InspectorActionsHost
-        render={(recordSections) => (
-          <>
-            {entity && <SelectionHeader {...props} entity={entity} recordSections={recordSections} />}
-            {entities.length > 1 && <BatchTools {...props} />}
-            {context.path && <PathTools {...props} path={context.path} />}
-            {context.checkpoint && <CheckpointTools {...props} checkpoint={context.checkpoint} />}
-            {context.route && <RouteTools {...props} route={context.route} />}
-            {entity ? (
-              <div className="kmpProperties">{props.selectedInspector}</div>
-            ) : (
-              <DetailsEmpty icon={<MousePointerClick size={22} />}>Click something in the viewport to edit it</DetailsEmpty>
-            )}
-          </>
-        )}
-      />
-
-      <TrackProblems
-        name="Before you export"
-        defaultOpen={!entity}
-        issues={issues}
-        loadWarnings={loadWarnings}
-        quickFix={props.quickFix}
-        onFixAll={props.onFixAll}
-        onSelectEntity={props.onSelectEntity}
-      />
-    </div>
+    <SelectionProvider entities={entities}>
+      <RecordToolsContext.Provider value={tools}>
+        <InspectorActionsHost
+          render={(recordSections) => (
+            <DetailsSheet className="kmpInspector" header={<SelectionHeader {...props} entity={entity} recordSections={recordSections} />}>
+              {entities.length > 1 && <SelectionCategory {...props} />}
+              {props.selectedInspector}
+            </DetailsSheet>
+          )}
+        />
+      </RecordToolsContext.Provider>
+    </SelectionProvider>
   );
 }
 
-/** A small square for the selection: the real object render when there is one, an icon otherwise. */
-function SelectionMedia({ entity, commonArchive, commonBrresSummaries }: Pick<KmpInspectorProps, 'entity' | 'commonArchive' | 'commonBrresSummaries'>) {
-  if (!entity) return null;
-  if (entity.section === 'GOBJ' && entity.objectId !== undefined && commonArchive?.objFlow) {
-    const flow = commonArchive.objFlow.byId.get(entity.objectId);
-    if (flow) return <ObjectThumbnail object={flow} common={commonArchive} summaries={commonBrresSummaries ?? {}} />;
-  }
-  const icon = recordIcon(entity.section);
-  return (
-    <div className="thumbnail kmp" data-state="available">
-      {icon}
-    </div>
-  );
-}
-
-function recordIcon(section: string) {
-  switch (section) {
-    case 'GOBJ':
-      return <Package size={20} aria-hidden="true" />;
-    case 'CAME':
-      return <Camera size={20} aria-hidden="true" />;
-    case 'AREA':
-      return <Box size={20} aria-hidden="true" />;
-    case 'JGPT':
-      return <Crosshair size={20} aria-hidden="true" />;
-    case 'CNPT':
-      return <Rocket size={20} aria-hidden="true" />;
-    case 'ENPT':
-    case 'ITPT':
-    case 'POTI':
-      return <Route size={20} aria-hidden="true" />;
-    case 'STGI':
-      return <Settings2 size={20} aria-hidden="true" />;
-    default:
-      return <Flag size={20} aria-hidden="true" />;
-  }
-}
-
-/** Name, kind, the two icon actions and the "..." menu. `recordSections` comes from the property sheet. */
+/** Name, kind, one sentence, the quick actions and the "⋯" menu. */
 function SelectionHeader({
   entity,
   entities,
@@ -179,6 +122,7 @@ function SelectionHeader({
   hasCollision,
   commonArchive,
   commonBrresSummaries,
+  onFocusSelection,
   onSnapToCollision,
   onDuplicateSelection,
   onDeleteSelection,
@@ -186,10 +130,9 @@ function SelectionHeader({
   recordSections,
 }: KmpInspectorProps & { entity: KmpEntity; recordSections: MenuSection[] }) {
   const multiple = entities.length > 1;
-  const summary = describeKmpRecord(entity);
   // A track has exactly one settings record; copying or deleting it makes no sense.
-  const unique = summary.kind === 'stage';
-  const title = capitalize(entityLabel(entity));
+  const unique = describeKmpRecord(entity).kind === 'stage';
+
   const selectionItems: MenuItem[] = [];
   if (!unique) {
     selectionItems.push({
@@ -206,348 +149,80 @@ function SelectionHeader({
   }
   const sections: MenuSection[] = [];
   if (selectionItems.length > 0) sections.push({ id: 'selection', items: selectionItems });
-  // Delete is an icon in the header, so the property sheet's own copy of it would be a second one.
-  for (const section of recordSections) {
-    const items = section.items.filter((item) => item.id !== 'delete');
-    if (items.length > 0) sections.push({ ...section, items });
+  // Delete is an action in the header, so the record's own copy of it would be a second one.
+  if (!multiple) {
+    for (const section of recordSections) {
+      const items = section.items.filter((item) => item.id !== 'delete');
+      if (items.length > 0) sections.push({ ...section, items });
+    }
   }
   const actions: InspectorHeaderAction[] = unique
     ? []
     : [
-        { id: 'duplicate', label: multiple ? 'Duplicate selected' : 'Duplicate', icon: <Copy size={14} />, onClick: onDuplicateSelection },
-        { id: 'delete', label: multiple ? 'Delete selected' : 'Delete', icon: <Trash2 size={14} />, onClick: onDeleteSelection, danger: true },
+        { id: 'duplicate', label: multiple ? 'Duplicate all' : 'Duplicate', icon: <Copy size={14} />, shortcut: 'Ctrl+D', onClick: onDuplicateSelection },
+        { id: 'delete', label: multiple ? 'Delete all' : 'Delete', icon: <Trash2 size={14} />, shortcut: 'Delete', onClick: onDeleteSelection, danger: true },
       ];
 
-  return (
-    <section className="kmpSelectionHeader">
+  if (multiple) {
+    const group = describeMultiSelection(entities);
+    // Several of one object type show that object's picture rather than a generic icon.
+    const oneObjectType = entities.every((candidate) => candidate.section === 'GOBJ' && candidate.objectId !== undefined && candidate.objectId === entities[0].objectId);
+    return (
       <InspectorHeader
-        media={<SelectionMedia entity={entity} commonArchive={commonArchive} commonBrresSummaries={commonBrresSummaries} />}
-        title={title}
-        typeName={title.toLowerCase() === summary.typeName.toLowerCase() ? undefined : summary.typeName}
-        description={multiple ? `${entities.length} records selected. Position, rotation and size changes apply the same difference to each. Other property edits apply to selected records in the primary record's section.` : summary.description}
-        chips={[multiple ? `${entities.length} selected` : null]}
+        media={
+          oneObjectType ? (
+            <SelectionMedia entity={entities[0]} commonArchive={commonArchive} commonBrresSummaries={commonBrresSummaries} />
+          ) : (
+            <KindIcon icon={KIND_ICONS[group.kind]} />
+          )
+        }
+        title={group.title}
+        typeName={group.typeName}
+        description="Changes apply to all of them. Moving keeps their spacing."
+        onFocus={onFocusSelection}
         actions={actions}
         sections={sections}
       />
-    </section>
-  );
-}
+    );
+  }
 
-function BatchTools({ entities, objectOptions, canBatchReplaceObjects, onReplaceObjectTypes, onDeleteSelection, onDuplicateSelection, onSnapToCollision, hasCollision }: KmpInspectorProps) {
-  const [objectId, setObjectId] = useState<number | null>(null);
-  const effectiveObjectId = objectId ?? entities.find((candidate) => candidate.objectId !== undefined)?.objectId ?? null;
+  const identity = describeSelection(entity, null);
+  // Named as the Outliner names it, so the two always agree.
+  const outlinerName = entityLabel(entity).trim();
+  const title = outlinerName ? outlinerName.charAt(0).toUpperCase() + outlinerName.slice(1) : identity.name;
   return (
-    <DetailsCategory name={`${entities.length} selected`} help="Position, rotation and size changes apply the same difference to each one.">
-      <div className="kmpToolGroup">
-        <div className="kmpButtonRow">
-          <button type="button" className="button" onClick={onDuplicateSelection}>Duplicate</button>
-          <button type="button" className="button" onClick={onDeleteSelection}>Delete</button>
-          <button type="button" className="button" disabled={!hasCollision} onClick={onSnapToCollision}>Drop onto track</button>
-        </div>
-        {canBatchReplaceObjects && effectiveObjectId !== null && (
-          <>
-            <span className="kmpToolLabel">Change them all to</span>
-            <ObjectIdSelect value={effectiveObjectId} options={objectOptions} onChange={setObjectId} />
-            <div className="kmpButtonRow">
-              <button type="button" className="button" onClick={() => onReplaceObjectTypes(effectiveObjectId)}>
-                Replace {entities.length} objects
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </DetailsCategory>
-  );
-}
-
-/**
- * Path editing for the selected enemy / item / checkpoint point. The three edits an author
- * makes constantly stay as buttons; reversing and deleting whole groups move into the menu.
- */
-function PathTools({
-  path,
-  onInsertPointBefore,
-  onInsertPointAfter,
-  onDeletePoint,
-  onSplitGroup,
-  onMergeGroup,
-  onReverseGroup,
-  onReversePath,
-  onDeleteGroup,
-  onChangeGroupLinks,
-}: KmpInspectorProps & { path: NonNullable<KmpSelectionContext['path']> }) {
-  return (
-    <>
-      <DetailsCategory
-        name={capitalize(path.pathLabel)}
-        badge={`group ${path.groupIndex + 1} of ${path.groupCount}`}
-        help={`Point ${path.localIndex + 1} of ${path.groupSize}. New points are placed halfway to their neighbour and dropped onto the track.`}
-      >
-        <div className="kmpToolGroup">
-          <div className="kmpButtonRow">
-            <button type="button" className="button" onClick={onInsertPointBefore} title={`Add a ${path.pointLabel} before this one`}>
-              Insert before
-            </button>
-            <button type="button" className="button" onClick={onInsertPointAfter} title={`Add a ${path.pointLabel} after this one`}>
-              Insert after
-            </button>
-            <button type="button" className="button" onClick={onDeletePoint} title={`Delete this ${path.pointLabel}`}>
-              Delete point
-            </button>
-          </div>
-          <div className="kmpButtonRow">
-            <button
-              type="button"
-              className="button"
-              disabled={!path.canSplit}
-              title={path.canSplit ? 'Start a new group at this point' : 'Pick a point that is not the first one in its group'}
-              onClick={onSplitGroup}
-            >
-              Split here
-            </button>
-            <button
-              type="button"
-              className="button"
-              disabled={!path.canMerge}
-              title={path.canMerge ? 'Join this group with the one it leads into' : 'Only a group with exactly one plain continuation can be joined'}
-              onClick={onMergeGroup}
-            >
-              Join with next
-            </button>
-            <GroupOverflowMenu onReverseGroup={onReverseGroup} onReversePath={onReversePath} onDeleteGroup={onDeleteGroup} pathLabel={path.pathLabel} />
-          </div>
-        </div>
-      </DetailsCategory>
-
-      <DetailsCategory
-        name="Connections"
-        help={
-          path.canLink
-            ? 'Up to six groups can follow this one. Drag a group end handle onto another group in the viewport to connect or disconnect them.'
-            : 'This group already has the maximum of six outgoing connections.'
-        }
-      >
-        <div className="kmpToolGroup">
-          <LinkEditor label="Comes from" links={path.prevGroups} groupCount={path.groupCount} onChange={(links) => onChangeGroupLinks('prev', links)} />
-          <LinkEditor label="Leads to" links={path.nextGroups} groupCount={path.groupCount} onChange={(links) => onChangeGroupLinks('next', links)} />
-        </div>
-      </DetailsCategory>
-    </>
-  );
-}
-
-/** The rarely used whole-group commands, out of the button row. */
-function GroupOverflowMenu({
-  pathLabel,
-  onReverseGroup,
-  onReversePath,
-  onDeleteGroup,
-}: {
-  pathLabel: string;
-  onReverseGroup: () => void;
-  onReversePath: () => void;
-  onDeleteGroup: () => void;
-}) {
-  return (
-    <InlineMenuButton
-      label="More group actions"
-      sections={[
-        {
-          id: 'group',
-          items: [
-            { id: 'reverse-group', label: 'Reverse this group', icon: <Repeat size={14} />, onSelect: onReverseGroup },
-            { id: 'reverse-path', label: `Reverse the whole ${pathLabel}`, icon: <Repeat size={14} />, onSelect: onReversePath },
-            { id: 'delete-group', label: 'Delete this group', icon: <Trash2 size={14} />, danger: true, onSelect: onDeleteGroup },
-          ],
-        },
-      ]}
+    <InspectorHeader
+      media={<SelectionMedia entity={entity} commonArchive={commonArchive} commonBrresSummaries={commonBrresSummaries} />}
+      title={title}
+      typeName={identity.typeName}
+      description={identity.summary}
+      onFocus={onFocusSelection}
+      actions={actions}
+      sections={sections}
     />
   );
 }
 
-/** Adds and removes one side of a group's links, clamped to the game's limit of six. */
-function LinkEditor({
-  label,
-  links,
-  groupCount,
-  onChange,
-}: {
-  label: string;
-  links: number[];
-  groupCount: number;
-  onChange: (links: number[]) => void;
-}) {
-  const [pending, setPending] = useState('');
-  const options = Array.from({ length: groupCount }, (_, index) => index).filter((index) => !links.includes(index));
+/** What only makes sense for several records at once. */
+function SelectionCategory({ entities, objectOptions, canBatchReplaceObjects, onReplaceObjectTypes }: KmpInspectorProps) {
+  const [objectId, setObjectId] = useState<number | null>(null);
+  const firstObject = entities.find((candidate) => candidate.objectId !== undefined)?.objectId ?? null;
+  const effectiveObjectId = objectId ?? firstObject;
+  if (!canBatchReplaceObjects || effectiveObjectId === null) return null;
+  const allObjects = entities.every((candidate) => kmpRecordKind(candidate.section) === 'object');
+  if (!allObjects) return null;
   return (
-    <div className="kmpLinkEditor">
-      <span className="kmpLinkLabel">{label}</span>
-      <div className="kmpLinkChips">
-        {links.length === 0 && <span className="muted">nothing</span>}
-        {links.map((groupIndex) => (
-          <button
-            key={groupIndex}
-            type="button"
-            className="kmpLinkChip"
-            title={`Remove the connection to group ${groupIndex + 1}`}
-            onClick={() => onChange(links.filter((value) => value !== groupIndex))}
-          >
-            Group {groupIndex + 1} ✕
-          </button>
-        ))}
-      </div>
-      <div className="kmpButtonRow">
-        <select aria-label={`Add a ${label.toLowerCase()} connection`} value={pending} onChange={(event) => setPending(event.currentTarget.value)}>
-          <option value="">Add group…</option>
-          {options.map((index) => (
-            <option key={index} value={String(index)}>
-              Group {index + 1}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="button"
-          disabled={pending === '' || links.length >= 6}
-          onClick={() => {
-            onChange([...links, Number(pending)]);
-            setPending('');
-          }}
-        >
-          Connect
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function CheckpointTools({
-  checkpoint,
-  onSetCheckpointKind,
-  onAssignNearestRespawn,
-  onAssignAllRespawns,
-  onCreateRespawnHere,
-  onRenumberKeyCheckpoints,
-  onSelectEntity,
-}: KmpInspectorProps & { checkpoint: NonNullable<KmpSelectionContext['checkpoint']> }) {
-  return (
-    <>
-      <DetailsCategory
-        name="Lap counting"
-        help={
-          checkpoint.kind === 'lap'
-            ? 'This is the finish line. Exactly one checkpoint may be the lap counter.'
-            : checkpoint.kind === 'key'
-              ? `Key checkpoint ${checkpoint.keyNumber}. Drivers must cross the key checkpoints in order for a lap to count.`
-              : 'An ordinary checkpoint: it tracks race position but does not gate the lap.'
-        }
-      >
-        <div className="kmpToolGroup">
-          <div className="kmpButtonRow">
-            {(['lap', 'key', 'normal'] as const).map((kind) => (
-              <button
-                key={kind}
-                type="button"
-                className={`button${checkpoint.kind === kind ? ' isActive' : ''}`}
-                aria-pressed={checkpoint.kind === kind}
-                onClick={() => onSetCheckpointKind(kind)}
-              >
-                {kind === 'lap' ? 'Finish line' : kind === 'key' ? 'Key' : 'Ordinary'}
-              </button>
-            ))}
-            <InlineMenuButton
-              label="More lap actions"
-              sections={[
-                {
-                  id: 'laps',
-                  items: [
-                    {
-                      id: 'renumber',
-                      label: 'Renumber the key checkpoints',
-                      icon: <ListOrdered size={14} />,
-                      onSelect: onRenumberKeyCheckpoints,
-                    },
-                  ],
-                },
-              ]}
-            />
+    <DetailsCategory name="Selection">
+      <PropertyRow label="Change all to" help="Swap every selected object for another object type, keeping where they are." wide>
+        <div className="propStack">
+          <ObjectIdSelect value={effectiveObjectId} options={objectOptions} onChange={setObjectId} />
+          <div className="propActions">
+            <Button size="sm" disabled={entities.every((candidate) => candidate.objectId === effectiveObjectId)} onClick={() => onReplaceObjectTypes(effectiveObjectId)}>
+              Change {entities.length} objects
+            </Button>
           </div>
         </div>
-      </DetailsCategory>
-
-      <DetailsCategory
-        name="Respawn"
-        help={
-          checkpoint.respawnIndex === null
-            ? 'No respawn point: drivers who fall here are sent to the first one in the track.'
-            : `Drivers who fall here come back at respawn point ${checkpoint.respawnIndex + 1}.`
-        }
-      >
-        <div className="kmpToolGroup">
-          <div className="kmpButtonRow">
-            <button type="button" className="button" disabled={checkpoint.respawnCount === 0} onClick={onAssignNearestRespawn}>
-              Use nearest respawn
-            </button>
-            <button type="button" className="button" onClick={onCreateRespawnHere}>
-              New respawn here
-            </button>
-            {checkpoint.respawnIndex !== null && (
-              <button type="button" className="button" onClick={() => onSelectEntity(`JGPT-${checkpoint.respawnIndex}`)}>
-                Show respawn
-              </button>
-            )}
-            <InlineMenuButton
-              label="More respawn actions"
-              sections={[
-                {
-                  id: 'respawns',
-                  items: [
-                    {
-                      id: 'fill',
-                      label: 'Fill in every missing respawn',
-                      icon: <Wand2 size={14} />,
-                      disabled: checkpoint.respawnCount === 0,
-                      disabledReason: 'This track has no respawn points yet',
-                      onSelect: onAssignAllRespawns,
-                    },
-                  ],
-                },
-              ]}
-            />
-          </div>
-        </div>
-      </DetailsCategory>
-    </>
-  );
-}
-
-function RouteTools({ route, onAppendRoutePoint, onReverseRoute }: KmpInspectorProps & { route: NonNullable<KmpSelectionContext['route']> }) {
-  return (
-    <DetailsCategory name={`Path ${route.routeIndex + 1}`} badge={`point ${route.pointIndex + 1} of ${route.pointCount}`}>
-      <div className="kmpToolGroup">
-        <div className="kmpButtonRow">
-          <button type="button" className="button" onClick={onAppendRoutePoint}>
-            Add point at end
-          </button>
-          <InlineMenuButton
-            label="More path actions"
-            sections={[{ id: 'route', items: [{ id: 'reverse', label: 'Reverse this path', icon: <Repeat size={14} />, onSelect: onReverseRoute }] }]}
-          />
-        </div>
-      </div>
+      </PropertyRow>
     </DetailsCategory>
   );
-}
-
-/** A "⋯" button that sits at the end of a tool row, sharing the header's menu implementation. */
-function InlineMenuButton({ label, sections }: { label: string; sections: MenuSection[] }) {
-  return (
-    <span className="kmpRowMenu">
-      <InspectorActionsMenu label={label} sections={sections} />
-    </span>
-  );
-}
-
-function capitalize(value: string): string {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }

@@ -6,7 +6,7 @@ import { addLayer } from './materialDoc';
 
 const doc = addLayer(createDefaultMaterialDoc('road', 0), 'asphalt');
 
-function render(node: GraphNode, graph: ShaderGraph = { version: 1, nodes: [node], edges: [] }, showHeader = true): string {
+function render(node: GraphNode, graph: ShaderGraph = { version: 2, nodes: [node], edges: [] }, showHeader = true): string {
   return renderToStaticMarkup(<GraphNodeDetails node={node} graph={graph} doc={doc} onChangeNode={() => {}} showHeader={showHeader} />);
 }
 
@@ -26,7 +26,7 @@ describe('GraphNodeDetails', () => {
 
   it('shows each unwired input as an inline value, and a wired one as where it comes from', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         { id: 'tex', type: 'texture', sampler: 0, texCoord: 0, x: 0, y: 0 },
         { id: 'l', type: 'lerp', x: 200, y: 0, inputValues: { t: 1 } },
@@ -35,9 +35,9 @@ describe('GraphNodeDetails', () => {
     };
     const markup = render(graph.nodes[1], graph);
     expect(markup).toContain('Wired from Texture 1');
-    expect(markup).toContain('aria-label="B value"');
-    expect(markup).toContain('aria-label="Mix value"');
-    expect(markup).not.toContain('aria-label="A value"');
+    expect(markup).toContain('aria-label="B quick values"');
+    expect(markup).toContain('aria-label="Mix quick values"');
+    expect(markup).not.toContain('aria-label="A quick values"');
   });
 
   it('gives a texture node only its own fields: which slot, which UV set', () => {

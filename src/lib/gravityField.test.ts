@@ -309,3 +309,35 @@ describe('gravity overlay', () => {
     expect(selected.triangles.length).toBeGreaterThan(idle.triangles.length);
   });
 });
+
+describe("the game's zone limits (Gravity.cpp BuildZones)", () => {
+  /** A usable field far away from the origin. */
+  const far = (index: number) => record(index, { position: { x: 100000 + index * 20000, y: 0, z: 100000 } });
+  /** A downward field over the origin: a box hanging from y = 10000 down to 0. */
+  const ceiling = (index: number) => record(index, { rotation: { x: 180, y: 0, z: 0 }, position: { x: 0, y: 10000, z: 0 } });
+
+  it('drops fields past the 64th usable one', () => {
+    const records = [...Array.from({ length: 64 }, (_, i) => far(i)), ceiling(64)];
+    expect(sampleGravity(records, { x: 0, y: 5000, z: 0 })).toBeNull();
+    // A zero-size field takes no slot.
+    const withEmpty = [record(0, { scale: zero }), ...Array.from({ length: 63 }, (_, i) => far(i + 1)), ceiling(64)];
+    expect(sampleGravity(withEmpty, { x: 0, y: 5000, z: 0 })?.up.y).toBeCloseTo(-1);
+  });
+
+  it('adds path segments only while there is room for them', () => {
+    const records = [...Array.from({ length: 63 }, (_, i) => far(i)), gate(63, zero, 64), gate(64, { x: 0, y: 0, z: 10000 }, 65), gate(65, { x: 0, y: 0, z: 20000 }, GRAVITY_PATH_END)];
+    expect(sampleGravity(records, { x: 0, y: 2000, z: 5000 })?.field.mode).toBe(GravityMode.Path);
+    expect(sampleGravity(records, { x: 0, y: 2000, z: 15000 })).toBeNull();
+  });
+
+  it('collects at most 64 path gates, so a link to a 65th is no link', () => {
+    /** `farGates` unlinked gates far away, then a linked pair over the origin. */
+    const records = (farGates: number) => [
+      ...Array.from({ length: farGates }, (_, i) => gate(i, { x: 100000 + i * 20000, y: 0, z: 0 }, GRAVITY_PATH_END)),
+      gate(farGates, zero, farGates + 1),
+      gate(farGates + 1, { x: 0, y: 0, z: 10000 }, GRAVITY_PATH_END),
+    ];
+    expect(sampleGravity(records(63), { x: 0, y: 2000, z: 5000 })).toBeNull();
+    expect(sampleGravity(records(62), { x: 0, y: 2000, z: 5000 })?.field.mode).toBe(GravityMode.Path);
+  });
+});

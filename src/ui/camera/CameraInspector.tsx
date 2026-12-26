@@ -1,35 +1,46 @@
-import { Camera, Crosshair, Eye, MapPin, Play, TriangleAlert } from 'lucide-react';
+import { Crosshair, Eye, MapPin, Play, TriangleAlert } from 'lucide-react';
 import type { TrackIssue } from '../../lib/track';
 import type { KmpEntity } from '../../lib/kmp';
-import { getCameraTypeInfo } from '../../lib/cameraPreview';
 import type { MenuSection } from '../components/Menu';
-import { InspectorHeader } from '../inspector/InspectorHeader';
-import { DetailsCategory, DetailsEmpty } from '../inspector/PropertySheet';
+import { InspectorHeader, type InspectorHeaderAction } from '../inspector/InspectorHeader';
+import { DetailsEmpty, DetailsSheet } from '../inspector/PropertySheet';
+import { KIND_ICONS, KindIcon } from '../inspector/selectionMedia';
 import { CameraFields } from './CameraFields';
-import { NO_CAMERA_LINK, type CameraRow, type CameraValues } from './cameraDocument';
+import { getCameraRole } from './cameraFieldMeta';
+import type { CameraRow, CameraValues } from './cameraDocument';
 
 export interface CameraInspectorProps {
   entity: KmpEntity | null;
   row: CameraRow | null;
+  /** The camera's Outliner name, e.g. "Goal camera". */
+  name?: string;
   cameraCount: number;
+  cameraNames?: string[];
   routeCount: number;
   routePointCounts: number[];
   /** Camera issues from the track validator, already filtered to this camera plus the chains. */
   issues: TrackIssue[];
   hasViewport: boolean;
   onChange: (values: Partial<CameraValues>, statusMessage?: string) => void;
-  onPreview: () => void;
+  /** Plays the shot. Leave out where the surrounding panel already offers it. */
+  onPreview?: () => void;
   onLookFromCamera: () => void;
   onSetFromViewport: () => void;
   onSetViewPointFromViewport: (which: 'start' | 'end') => void;
   onJumpToIssue: (issue: TrackIssue) => void;
+  /** Selects another camera, for the "Then cuts to" link. */
+  onSelectCamera?: (index: number) => void;
+  /** Frames the camera in the viewport. */
+  onFocus?: () => void;
 }
 
-/** Right-hand inspector for the selected camera while Camera mode is active. */
+/** Details for the selected camera: role, timing, field of view, what it looks at. */
 export function CameraInspector({
   entity,
   row,
+  name,
   cameraCount,
+  cameraNames,
   routeCount,
   routePointCounts,
   issues,
@@ -40,77 +51,65 @@ export function CameraInspector({
   onSetFromViewport,
   onSetViewPointFromViewport,
   onJumpToIssue,
+  onSelectCamera,
+  onFocus,
 }: CameraInspectorProps) {
-  if (!entity || !entity.camera || !row) {
-    return (
-      <div className="cameraInspector">
-        <DetailsEmpty icon={<Camera size={22} />}>Click a camera in the viewport or the list to edit it</DetailsEmpty>
-      </div>
-    );
-  }
+  if (!entity || !entity.camera || !row) return <DetailsEmpty>Nothing selected</DetailsEmpty>;
 
-  const typeInfo = getCameraTypeInfo(row.type);
-  const menuSections: MenuSection[] = [
+  const role = getCameraRole(row.type);
+  const noViewport = 'The viewport is not ready yet';
+  const sections: MenuSection[] = [
     {
       id: 'look-at',
       title: 'Look-at points',
       items: [
-        {
-          id: 'look-start',
-          label: 'Put the look-at start here',
-          icon: <Crosshair size={14} />,
-          disabled: !hasViewport,
-          onSelect: () => onSetViewPointFromViewport('start'),
-        },
-        {
-          id: 'look-end',
-          label: 'Put the look-at end here',
-          icon: <Crosshair size={14} />,
-          disabled: !hasViewport,
-          onSelect: () => onSetViewPointFromViewport('end'),
-        },
+        { id: 'look-start', label: 'Put the look-at start here', icon: <Crosshair size={14} />, disabled: !hasViewport, disabledReason: noViewport, onSelect: () => onSetViewPointFromViewport('start') },
+        { id: 'look-end', label: 'Put the look-at end here', icon: <Crosshair size={14} />, disabled: !hasViewport, disabledReason: noViewport, onSelect: () => onSetViewPointFromViewport('end') },
       ],
     },
   ];
+  const actions: InspectorHeaderAction[] = [
+    ...(onPreview ? [{ id: 'preview', label: 'Play this shot', icon: <Play size={14} />, onClick: onPreview }] : []),
+    { id: 'look-from', label: 'Look through this camera', icon: <Eye size={14} />, onClick: onLookFromCamera, disabled: !hasViewport, disabledReason: noViewport },
+    { id: 'set-from', label: 'Move this camera to the current view', icon: <MapPin size={14} />, onClick: onSetFromViewport, disabled: !hasViewport, disabledReason: noViewport },
+  ];
+
   return (
-    <div className="cameraInspector">
-      <InspectorHeader
-        media={<Camera size={20} aria-hidden="true" />}
-        title={`Camera ${row.index}`}
-        typeName={typeInfo.label}
-        description={typeInfo.description}
-        chips={[
-          row.openingOrder > 0 ? `Opening shot ${row.openingOrder}` : null,
-          row.routeIndex === NO_CAMERA_LINK ? null : `Path ${row.routeIndex}`,
-          row.usedByAreas.length > 0 ? `Triggered by ${row.usedByAreas.map((index) => `area ${index}`).join(', ')}` : null,
-        ]}
-        actions={[
-          { id: 'preview', label: 'Preview this shot', icon: <Play size={14} />, onClick: onPreview },
-          { id: 'look-from', label: "Fly the viewport to this camera's view", icon: <Eye size={14} />, onClick: onLookFromCamera, disabled: !hasViewport },
-          { id: 'set-from', label: "Copy the viewport's view into this camera", icon: <MapPin size={14} />, onClick: onSetFromViewport, disabled: !hasViewport },
-        ]}
-        sections={menuSections}
+    <DetailsSheet
+      className="cameraInspector"
+      header={
+        <InspectorHeader
+          media={<KindIcon icon={KIND_ICONS.camera} />}
+          title={name ?? row.name ?? `Camera ${row.index + 1}`}
+          typeName={`Camera · ${role.label}`}
+          description={role.description}
+          onFocus={onFocus}
+          actions={actions}
+          sections={sections}
+        />
+      }
+    >
+      {issues.map((issue, index) => (
+        <p key={`${issue.code}-${index}`} className="detailsWarning" data-level={issue.level}>
+          <TriangleAlert size={13} aria-hidden="true" />
+          {issue.entityId ? (
+            <button type="button" className="detailsWarningLink" onClick={() => onJumpToIssue(issue)}>
+              {issue.message}
+            </button>
+          ) : (
+            <span>{issue.message}</span>
+          )}
+        </p>
+      ))}
+      <CameraFields
+        entity={entity}
+        cameraCount={cameraCount}
+        cameraNames={cameraNames}
+        routeCount={routeCount}
+        routePointCounts={routePointCounts}
+        onSelectCamera={onSelectCamera}
+        onChange={onChange}
       />
-
-      {issues.length > 0 && (
-        <DetailsCategory name="Problems" badge={`${issues.length}`}>
-          <div className="cameraIssues">
-            {issues.map((issue, index) => (
-              <div key={`${issue.code}-${index}`} className={issue.level === 'error' ? 'cameraIssue isError' : 'cameraIssue'}>
-                <TriangleAlert size={14} />
-                <span>{issue.message}</span>
-                {issue.entityId && (
-                  <button type="button" className="inlineAction" onClick={() => onJumpToIssue(issue)}>
-                    Show
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </DetailsCategory>
-      )}
-
-      <CameraFields entity={entity} cameraCount={cameraCount} routeCount={routeCount} routePointCounts={routePointCounts} onChange={onChange} />
-    </div>
+    </DetailsSheet>
   );
 }

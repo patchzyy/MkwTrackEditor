@@ -58,7 +58,7 @@ const documents = archives.length > 0 ? collectDocs() : [];
 
 function wire(nodes: GraphNode[], edges: Array<[string, string, string, string]>): ShaderGraph {
   return {
-    version: 1,
+    version: 2,
     nodes,
     edges: edges.map(([from, socket, to, input], index): GraphEdge => ({
       id: `e${index}`,
@@ -161,7 +161,7 @@ describe.skipIf(documents.length === 0)('decompile / compile round trip', () => 
   it('produces graphs the editor can lay out', () => {
     for (const { doc } of documents.slice(0, 30)) {
       const graph = decompileShader(doc);
-      expect(graph.version).toBe(1);
+      expect(graph.version).toBe(2);
       expect(graph.nodes.some((node) => node.type === 'output')).toBe(true);
       // Every wire has to name nodes that exist and sockets they really have.
       const ids = new Set(graph.nodes.map((node) => node.id));
@@ -726,8 +726,14 @@ describe('shader graph compiler', () => {
     const half = compileShaderGraph(lerpGraph({}, { b: 0, t: 0.5 }), material);
     expect(half.tevStages[0].alphaInC).toBe(GX.CA.KONST);
     expect(half.tevStages[0].konstAlphaSel).toBe(GX.KonstAlphaSel.KASEL_4_8);
-    // Two different fractions on one stage need two konst selections, which one stage cannot have.
-    expect(compileShaderGraph(lerpGraph({}, { b: 1, t: 0.5 }), material).ok).toBe(false);
+    // Two different fractions on one stage need two konst selections, which one stage cannot have:
+    // the second is loaded into a stored slot by a stage of its own, and read from there.
+    const both = compileShaderGraph(lerpGraph({}, { b: 1, t: 0.5 }), material);
+    expect(both.ok).toBe(true);
+    expect(both.tevStages).toHaveLength(2);
+    expect(both.tevStages[0].alphaInD).toBe(GX.CA.KONST);
+    expect(both.tevStages[0].alphaRegId).not.toBe(GX.Register.PREV);
+    expect(both.tevStages[1].alphaOp).toBe(GX.TevOp.ADD);
   });
 
   it('compiles a typed-in value exactly as a wired Value node, which still works', () => {
@@ -796,7 +802,10 @@ describe('inline values and foldLiteralNodes', () => {
     const lerp: GraphNode = { id: 'l', type: 'lerp', x: 0, y: 0 };
     expect(inlineInputValue(lerp, 't')).toBe(0.5);
     expect(inlineInputValue({ ...lerp, inputValues: { t: 1 } }, 't')).toBe(1);
-    expect(inlineInputValue({ ...lerp, inputValues: { t: 0.25 as GraphInlineValue } }, 't')).toBe(0.5);
+    // Any number is a value now (the compile pipeline puts it on a konst lane); garbage is not.
+    expect(inlineInputValue({ ...lerp, inputValues: { t: 0.25 } }, 't')).toBe(0.25);
+    expect(inlineInputValue({ ...lerp, inputValues: { t: 'half' as unknown as GraphInlineValue } }, 't')).toBe(0.5);
+    expect(inlineInputValue({ ...lerp, inputValues: { t: Number.NaN } }, 't')).toBe(0.5);
   });
 
   it('stores only values that differ from the default', () => {
@@ -859,7 +868,7 @@ describe('inline values and foldLiteralNodes', () => {
 });
 
 describe('layoutShaderGraph', () => {
-  const graph = SHADER_GRAPH_PRESETS.find((preset) => preset.id === 'texture-blend')!.graph;
+  const graph = SHADER_GRAPH_PRESETS.find((preset) => preset.id === 'water')!.graph;
 
   it('is deterministic and never moves a comment', () => {
     const withComment: ShaderGraph = {
@@ -917,7 +926,7 @@ describe('layoutShaderGraph', () => {
   });
 
   it('copes with an empty graph, a cycle and a node with no wires', () => {
-    expect(layoutShaderGraph({ version: 1, nodes: [], edges: [] })).toEqual({ version: 1, nodes: [], edges: [] });
+    expect(layoutShaderGraph({ version: 2, nodes: [], edges: [] })).toEqual({ version: 2, nodes: [], edges: [] });
     const loop = wire(
       [
         { id: 'a', type: 'add', x: 0, y: 0 },
@@ -1134,9 +1143,4 @@ describe('shader graph presets', () => {
     });
   }
 
-  it('offers the presets the material menus need', () => {
-    expect(SHADER_GRAPH_PRESETS.map((preset) => preset.id)).toEqual([
-      'unlit-texture', 'lit-texture', 'texture-blend', 'additive-glow', 'env-map', 'vertex-color-only',
-    ]);
-  });
 });

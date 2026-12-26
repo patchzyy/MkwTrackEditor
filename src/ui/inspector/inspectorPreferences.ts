@@ -8,8 +8,8 @@ import { useCallback, useEffect, useState } from 'react';
  */
 export const INSPECTOR_DISCLOSURE_STORAGE_KEY = 'mkwTrackEditor.inspector.disclosures.v1';
 
-/** The disclosures the inspector remembers: the two fixed ones plus one per details category name. */
-export type InspectorDisclosureId = 'advanced' | 'tips' | `category:${string}`;
+/** One remembered open/closed state per Details category name. */
+export type InspectorDisclosureId = `category:${string}`;
 
 function readAll(): Record<string, boolean> {
   if (typeof localStorage === 'undefined') return {};

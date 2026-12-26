@@ -55,7 +55,7 @@ import {
   type TrackDocument,
 } from '../track';
 import { parseU8 } from '../u8';
-import { decodeYaz0, encodeYaz0, isYaz0 } from '../yaz0';
+import { decodeYaz0, isYaz0 } from '../yaz0';
 
 export type StageStatus = 'pass' | 'fail' | 'skip';
 
@@ -451,7 +451,6 @@ export async function checkTrackPipeline(
 
   let track: TrackDocument | null = null;
   let sourceArchive: Uint8Array | null = null;
-  let baselineExportErrors: string[] = [];
 
   // --- 1. Load and parse -----------------------------------------------------
   await recorder.run('load', async () => {

@@ -59,14 +59,6 @@ export const ANISOTROPY_OPTIONS = options([
   [GX.Anisotropy._4, '4x'],
 ]);
 
-export const MAP_MODE_OPTIONS: Array<SelectOption<string>> = [
-  { value: 'texcoord', label: 'Texture coordinates' },
-  { value: 'envCamera', label: 'Camera reflection' },
-  { value: 'projection', label: 'Projected from a camera' },
-  { value: 'envLight', label: 'Light reflection' },
-  { value: 'envSpec', label: 'Specular reflection' },
-];
-
 // ---------------------------------------------------------------------------- texgens
 
 export const TEX_GEN_TYPE_OPTIONS = options([

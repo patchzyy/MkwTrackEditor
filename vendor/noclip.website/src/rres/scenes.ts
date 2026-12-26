@@ -1,5 +1,6 @@
 
 import * as Yaz0 from '../Common/Compression/Yaz0.js';
+import { yieldToHost } from '../../../../src/lib/trackLoadProgress.js';
 import * as BRRES from './brres.js';
 import * as U8 from './u8.js';
 import * as Viewer from '../viewer.js';
@@ -138,7 +139,7 @@ export async function createSceneFromU8Buffer(context: SceneContext, buffer: Arr
     // enough to drop a frame on its own, so say what is happening and let the page paint it.
     context.onProgress?.({ stage: 'scene-packing', label: 'Reading the packed track', fraction: 0.46 });
     if (context.onProgress !== undefined)
-        await new Promise<void>((resolve) => { requestAnimationFrame(() => { setTimeout(resolve, 0); }); });
+        await yieldToHost();
     const arc = U8.parse(buffer);
 
     // If we have a course.kmp, that means we're a Mario Kart Wii archive.

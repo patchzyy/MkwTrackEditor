@@ -66,7 +66,9 @@ private:
 
     /// @addr{0x806D0A14}
     void calcIntangible() {
-        m_workingPos = m_shipPos;
+        if (m_currentFrame == 100) {
+            m_workingPos = m_shipPos;
+        }
     }
 
     void calcFalling();

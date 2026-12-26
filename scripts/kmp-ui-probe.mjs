@@ -1,4 +1,4 @@
-// KMP-mode browser check.
+// Track data browser check.
 //
 //   node scripts/kmp-ui-probe.mjs <url> <scriptFile>
 //

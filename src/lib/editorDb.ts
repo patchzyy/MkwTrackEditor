@@ -15,10 +15,7 @@ export const ASSET_LIBRARY_STORE = 'asset-library';
 /** Files opened in the Model Studio, keyed by id, so "Recent" can reopen them offline. */
 export const STUDIO_RECENT_STORE = 'studio-recent';
 
-/** Create-mode track designs (`{ project, summary }`), keyed by project id. */
-export const CREATE_PROJECTS_STORE = 'create-projects';
-
-const ALL_STORES = [BINARY_ASSETS_STORE, ASSET_LIBRARY_STORE, STUDIO_RECENT_STORE, CREATE_PROJECTS_STORE] as const;
+const ALL_STORES = [BINARY_ASSETS_STORE, ASSET_LIBRARY_STORE, STUDIO_RECENT_STORE] as const;
 
 function createMissingStores(db: IDBDatabase): void {
   for (const name of ALL_STORES) {

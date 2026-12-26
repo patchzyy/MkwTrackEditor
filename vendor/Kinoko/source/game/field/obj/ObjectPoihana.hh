@@ -52,28 +52,47 @@ public:
 
     void init() override;
 
-    /// @addr{0x80748B70}
-    void calc() override {
-        ObjectPoihanaBase::calc();
+    Kart::Reaction onCollision(Kart::KartObject *kartObj, Kart::Reaction reactionOnKart,
+            Kart::Reaction reactionOnObj, EGG::Vector3f &hitDepth) override;
+
+    [[nodiscard]] bool isThrowing() const {
+        return m_currentStateId == Throw || m_currentStateId == MovingThrow;
+    }
+
+    [[nodiscard]] f32 animationFrame() const {
+        return m_animationFrame;
     }
 
 private:
-    void enterStateStub() {}
+    enum State : u16 {
+        Walk,
+        ResumeWalk,
+        Chase,
+        Throw,
+        MovingThrow,
+    };
 
     /// @addr{0x807498AC}
-    void enterState0() {
+    void enterWalk() {
         m_walkState = WalkState::NeedTarget;
+        enterResumeWalk();
     }
 
-    void calcStateStub() {}
-
-    /// @addr{0x80749924}
-    void calcState0And1() {
-        calcStep();
-        calcPosAndCollision();
-        calcOrthonormalBasis();
-        setTransform(m_workMat);
+    void enterResumeWalk() {
+        m_animationFrame = 0.0f;
     }
+
+    /// @addr{0x80749AE8}
+    void enterChase() {
+        m_chased = true;
+    }
+
+    void enterThrow();
+    void calcWalk();
+    void calcChase();
+    void calcThrow();
+    [[nodiscard]] bool canChase(const Kart::KartObject &kart) const;
+    [[nodiscard]] bool inRange() const;
 
     /// @addr{0x80747308}
     [[nodiscard]] EGG::Vector3f curPos() const {
@@ -84,8 +103,14 @@ private:
     void calcOrthonormalBasis();
     void calcCollision();
     void calcStep();
-    void calcDir();
-    void calcUp();
+    EGG::Vector3f calcDir();
+    void calcUp(f32 t);
+
+    void calcMovement() {
+        calcPosAndCollision();
+        calcOrthonormalBasis();
+        setTransform(m_workMat);
+    }
 
     /// @addr{0x80747324}
     [[nodiscard]] EGG::Vector3f collisionPos() const {
@@ -107,23 +132,21 @@ private:
         return v1 * scale;
     }
 
-    static constexpr std::array<StateManagerEntry, 8> STATE_ENTRIES = {{
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterState0, &ObjectPoihana::calcState0And1>(
-                    0)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcState0And1>(1)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcStateStub>(2)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcStateStub>(3)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcStateStub>(4)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcStateStub>(5)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcStateStub>(6)},
-            {StateEntry<ObjectPoihana, &ObjectPoihana::enterStateStub,
-                    &ObjectPoihana::calcStateStub>(7)},
+    EGG::Vector3f m_hitPos;
+    f32 m_range;
+    f32 m_animationFrame;
+    bool m_race;
+    bool m_hit;
+    bool m_chased;
+
+    static constexpr std::array<StateManagerEntry, 5> STATE_ENTRIES = {{
+            StateEntry<ObjectPoihana, &ObjectPoihana::enterWalk, &ObjectPoihana::calcWalk>(Walk),
+            StateEntry<ObjectPoihana, &ObjectPoihana::enterResumeWalk, &ObjectPoihana::calcWalk>(
+                    ResumeWalk),
+            StateEntry<ObjectPoihana, &ObjectPoihana::enterChase, &ObjectPoihana::calcChase>(Chase),
+            StateEntry<ObjectPoihana, &ObjectPoihana::enterThrow, &ObjectPoihana::calcThrow>(Throw),
+            StateEntry<ObjectPoihana, &ObjectPoihana::enterThrow, &ObjectPoihana::calcThrow>(
+                    MovingThrow),
     }};
 };
 

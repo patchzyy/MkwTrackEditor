@@ -76,6 +76,8 @@ export interface VisualRenderSettings {
   fog: boolean;
   bloom: boolean;
   depthOfField: boolean;
+  /** How the depth-of-field preview is drawn when it is on. */
+  dofQuality?: 'full' | 'reduced';
   wireframe: boolean;
   skybox: boolean;
   objects: boolean;
@@ -136,7 +138,7 @@ export function applyVisualRenderSettings(
   scene.setEditorLightingEnabled?.(settings.lighting);
   scene.setEditorFogEnabled?.(settings.fog);
   scene.setEditorBloomEnabled?.(settings.bloom);
-  scene.setEditorDOFMode?.(settings.depthOfField ? 'full' : 'off');
+  scene.setEditorDOFMode?.(settings.depthOfField ? settings.dofQuality ?? 'full' : 'off');
   scene.setEditorWireframe?.(settings.wireframe);
   scene.setEditorObjectPreviewsVisible?.(settings.objects);
   scene.setEditorSceneModelVisible?.(skyboxArchivePath, settings.skybox);

@@ -1,124 +1,80 @@
-import { CircleAlert, TriangleAlert, Wrench } from 'lucide-react';
-import { useState } from 'react';
+import { CircleAlert, CircleCheck, TriangleAlert, Wrench } from 'lucide-react';
 import type { TrackIssue } from '../../lib/kmpValidation';
-import { DetailsCategory } from './PropertySheet';
+import { Button, IconButton } from '../components/Button';
+import { Tooltip } from '../components/Tooltip';
+import { buildIssueRows, issueCounts, type IssueFix } from './issueRows';
+import './inspector.css';
 
-export interface TrackProblemFix {
-  label: string;
-  run: () => void;
-}
-
-interface Row {
-  key: string;
-  level: 'error' | 'warning';
-  message: string;
-  entityId?: string;
-  fix: TrackProblemFix | null;
-}
-
-/**
- * The "what is wrong with this track" summary shared by the empty Details panel and the Track
- * tab: error/warning counts, one "fix everything" button, and a short list of one-line issues
- * (errors first) with the rest behind "Show all".
- */
-export function TrackProblems({
-  name = 'Problems',
-  defaultOpen = true,
-  issues,
-  loadWarnings = [],
-  limit = 3,
-  quickFix,
-  onFixAll,
-  onSelectEntity,
-}: {
-  name?: string;
-  defaultOpen?: boolean;
+export interface IssuesListProps {
   issues: readonly TrackIssue[];
   /** Warnings raised while the archive was loaded. They have no record to jump to. */
   loadWarnings?: readonly string[];
-  /** How many issues show before "Show all". */
-  limit?: number;
   /** Maps an issue to its one-click repair, when there is one. */
-  quickFix?: (issue: TrackIssue) => TrackProblemFix | null;
+  quickFix?: (issue: TrackIssue) => IssueFix | null;
+  /** Applies every available repair in one undo step. */
   onFixAll?: () => void;
-  /** Called with the record an issue is about, so the author can jump to it. */
+  /** Selects (and frames) the record an issue is about. */
   onSelectEntity?: (entityId: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const rows: Row[] = [
-    ...issues.map((issue, index) => ({
-      key: `${issue.code}-${issue.entityId ?? ''}-${index}`,
-      level: issue.level,
-      message: issue.message,
-      entityId: issue.entityId,
-      fix: quickFix?.(issue) ?? null,
-    })),
-    ...loadWarnings.map((warning, index) => ({ key: `load-${index}`, level: 'warning' as const, message: warning, entityId: undefined, fix: null })),
-  ].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
-  const errorCount = rows.filter((row) => row.level === 'error').length;
-  const warningCount = rows.length - errorCount;
-  const visible = expanded ? rows : rows.slice(0, limit);
-  const canFixAny = rows.some((row) => row.fix);
+}
+
+/**
+ * The Issues tab: one line per problem, errors first. Clicking a line selects what it is about;
+ * the wrench repairs it when a repair exists.
+ */
+export function IssuesList({ issues, loadWarnings = [], quickFix, onFixAll, onSelectEntity }: IssuesListProps) {
+  const rows = buildIssueRows(issues, loadWarnings, quickFix);
+  const { errors, warnings } = issueCounts(rows);
+
+  if (rows.length === 0) {
+    return (
+      <p className="issuesEmpty">
+        <CircleCheck size={14} aria-hidden="true" />
+        No problems found.
+      </p>
+    );
+  }
 
   return (
-    <DetailsCategory
-      name={name}
-      defaultOpen={defaultOpen}
-      badge={
-        <>
-          <span className={`validationBadge${errorCount > 0 ? ' error' : ''}`}>{errorCount} errors</span>
-          <span className={`validationBadge${warningCount > 0 ? ' warning' : ''}`}>{warningCount} warnings</span>
-        </>
-      }
-    >
-      <div className="trackProblems">
-        {rows.length === 0 ? (
-          <p className="kmpReady">Nothing to fix. This track is ready to export.</p>
-        ) : (
-          <>
-            {onFixAll && (
-              <button
-                type="button"
-                className="inlineAction trackProblemsFixAll"
-                disabled={!canFixAny}
-                title="Applies every available fix in one undo step. Missing files and layout problems still need manual edits, and generated routes should be reviewed."
-                onClick={onFixAll}
-              >
-                Fix all repairable issues
-              </button>
-            )}
-            <ul className="trackProblemList">
-              {visible.map((row) => {
-                const Icon = row.level === 'error' ? CircleAlert : TriangleAlert;
-                return (
-                  <li className={`trackProblem ${row.level}`} key={row.key}>
-                    <Icon size={13} aria-hidden="true" />
-                    {row.entityId && onSelectEntity ? (
-                      <button type="button" className="trackProblemText kmpIssueLink" title={row.message} onClick={() => onSelectEntity(row.entityId!)}>
-                        {row.message}
-                      </button>
-                    ) : (
-                      <span className="trackProblemText" title={row.message}>
-                        {row.message}
-                      </span>
-                    )}
-                    {row.fix && (
-                      <button type="button" className="trackProblemFix" title={row.fix.label} aria-label={row.fix.label} onClick={row.fix.run}>
-                        <Wrench size={12} aria-hidden="true" />
-                      </button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-            {rows.length > limit && (
-              <button type="button" className="trackProblemsMore" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-                {expanded ? 'Show fewer' : `Show all ${rows.length}`}
-              </button>
-            )}
-          </>
+    <div className="issuesList">
+      <div className="issuesBar">
+        <span className="issuesCount" data-tone={errors > 0 ? 'error' : undefined}>
+          {errors} {errors === 1 ? 'error' : 'errors'}
+        </span>
+        <span className="issuesCount" data-tone={warnings > 0 ? 'warning' : undefined}>
+          {warnings} {warnings === 1 ? 'warning' : 'warnings'}
+        </span>
+        {onFixAll && rows.some((row) => row.fix) && (
+          <Button size="sm" variant="ghost" icon={<Wrench size={13} />} tooltip="Fix all" tooltipDescription="Applies every available repair in one step. You can undo it." onClick={onFixAll}>
+            Fix all
+          </Button>
         )}
       </div>
-    </DetailsCategory>
+      <ul className="issuesRows">
+        {rows.map((row) => {
+          const Icon = row.level === 'error' ? CircleAlert : TriangleAlert;
+          const clickable = row.entityId !== undefined && onSelectEntity !== undefined;
+          const text = (
+            <>
+              <Icon className="issueIcon" size={13} aria-label={row.level === 'error' ? 'Error' : 'Warning'} />
+              <span className="issueText">{row.text}</span>
+            </>
+          );
+          return (
+            <li className="issueRow" data-level={row.level} key={row.key}>
+              <Tooltip label={row.text} description={row.detail} side="top" className="issueMain">
+                {clickable ? (
+                  <button type="button" className="issueButton" onClick={() => onSelectEntity!(row.entityId!)}>
+                    {text}
+                  </button>
+                ) : (
+                  <span className="issueButton">{text}</span>
+                )}
+              </Tooltip>
+              {row.fix && <IconButton size="sm" variant="ghost" icon={<Wrench size={12} />} tooltip={row.fix.label} onClick={row.fix.run} />}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

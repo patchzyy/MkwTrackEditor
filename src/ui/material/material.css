@@ -1,110 +1,4 @@
-/*
- * Material mode: the archive/model/material outliner, the material inspector, and the shader
- * graph dock with its node editor.
- *
- * Tokens only — every colour and size comes from `:root` in `src/styles.css` (see `docs/UI.md`).
- * The two node-type accents below are the one exception: they are derived from the existing
- * accent/axis tokens so a node's category is readable at a glance without inventing new hues.
- */
 
-.materialPanel {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.materialPanelBody {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-/* ---------------------------------------------------------------- outliner */
-
-.materialSearch {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-2);
-  height: var(--control-height-sm);
-  background: var(--surface-input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-}
-
-.materialSearch input {
-  flex: 1;
-  min-width: 0;
-  background: none;
-  border: none;
-  color: var(--text);
-  font-size: var(--font-size-sm);
-  outline: none;
-}
-
-.materialArchive {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.materialArchiveHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  height: var(--control-height-sm);
-  padding: 0 var(--space-2);
-  background: var(--surface-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.materialArchiveHeader:hover {
-  background: var(--surface-3);
-  color: var(--text);
-}
-
-.materialArchiveName {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.materialArchiveCount {
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
-}
-
-.materialModel {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-left: var(--space-3);
-}
-
-.materialModelHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
 
 .materialRow {
   display: flex;
@@ -129,36 +23,6 @@
   background: var(--selection);
   border-color: var(--selection-border);
   color: var(--text);
-}
-
-.materialRowMain {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.materialRowMain strong {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.materialRowMeta {
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.materialRowTags {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
 }
 
 .materialTag {
@@ -186,24 +50,10 @@
   color: var(--text-dim);
 }
 
-.materialEmpty,
-.materialNote {
-  margin: 0;
-  padding: var(--space-2);
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
-}
-
-.materialNote {
-  background: var(--surface-2);
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-}
-
-.materialNote.error {
-  background: var(--danger-soft);
-  color: var(--danger-text);
+/* Something on the material moves. */
+.materialTag.animated {
+  background: var(--success-soft);
+  color: var(--success-text);
 }
 
 /* ---------------------------------------------------------------- inspector */
@@ -218,28 +68,6 @@
 
 .materialInspector > .inspectorHeader {
   padding: var(--space-1) var(--space-1) 0;
-}
-
-/* The name is the heading, so it is a heading-sized field with no chrome until it is hovered. */
-.materialNameInput {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  padding: 1px var(--space-1);
-  margin-left: calc(-1 * var(--space-1));
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  font: inherit;
-  text-overflow: ellipsis;
-}
-
-.materialNameInput:hover,
-.materialNameInput:focus {
-  background: var(--surface-input);
-  border-color: var(--border);
-  outline: none;
 }
 
 /* ---------------------------------------------------------------- advanced disclosures */
@@ -428,16 +256,6 @@
   border-radius: var(--radius-sm);
 }
 
-/* ---------------------------------------------------------------- "On this ..." strip */
-
-.materialDetailsColumn {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-height: 0;
-  min-width: 0;
-}
-
 .materialSlots {
   display: flex;
   flex-direction: column;
@@ -445,208 +263,6 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   overflow: hidden;
-}
-
-.materialSlotsHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.materialSlotsIcon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  background: var(--surface-4);
-  border-radius: var(--radius-sm);
-  color: var(--accent-text, var(--text-secondary));
-}
-
-.materialSlotsTitle {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.materialSlotsTitle strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.materialSlotsTitle span {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.materialSlotsShared {
-  margin-left: var(--space-2);
-  padding: 0 var(--space-2);
-  background: var(--surface-4);
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-  cursor: help;
-}
-
-.materialSlotsActions {
-  display: flex;
-  flex: none;
-  gap: 2px;
-}
-
-.materialSlotsNote {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
-}
-
-.materialSlotsLink {
-  display: block;
-  margin-top: var(--space-1);
-  padding: 0;
-  background: none;
-  border: none;
-  color: var(--accent-text, var(--text));
-  font-size: var(--font-size-xs);
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.materialSlotsFilter {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-2) var(--space-2) 0;
-  padding: 0 var(--space-2);
-  height: var(--control-height-sm);
-  background: var(--surface-input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-}
-
-.materialSlotsFilter input {
-  flex: 1;
-  min-width: 0;
-  background: none;
-  border: none;
-  color: var(--text);
-  font-size: var(--font-size-sm);
-  outline: none;
-}
-
-.materialSlotList {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin: 0;
-  padding: var(--space-1);
-  list-style: none;
-}
-
-.materialSlotList.is-scrolling {
-  max-height: 232px;
-  overflow-y: auto;
-}
-
-.materialSlotRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  height: 36px;
-  padding: 0 var(--space-2);
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.materialSlotRow:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.materialSlotRow.is-active {
-  background: var(--selection);
-  border-color: var(--selection-border);
-  color: var(--text);
-}
-
-.materialSlotThumb {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  overflow: hidden;
-  background: var(--surface-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text-dim);
-}
-
-.materialSlotThumb > * {
-  width: 100%;
-  height: 100%;
-}
-
-.materialSlotThumb > svg {
-  width: 12px;
-  height: 12px;
-}
-
-.materialSlotText {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.materialSlotText strong {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.materialSlotText span {
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.materialSlotCount {
-  color: var(--text-dim);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* The outliner's single-model folders (Course, Sky) read as the folder itself. */
-.materialGroup {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.materialGroup > .materialArchive {
-  padding-left: var(--space-3);
 }
 
 /* ---------------------------------------------------------------- preview state (dock header) */
@@ -774,7 +390,8 @@
   color: var(--danger-text);
 }
 
-/* The graph surface is `position: relative` and fills this; the help card floats over it. */
+/* The graph surface is `position: relative` and fills this. With the compiled steps shown they
+   sit in a column on the right. */
 .materialDockBody {
   flex: 1;
   min-height: 0;
@@ -782,6 +399,172 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.materialDockBody.has-stages {
+  flex-direction: row;
+}
+
+.materialDockBody.has-stages > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.materialDockStages {
+  flex: 0 0 min(420px, 45%);
+  min-width: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+/* "Steps 4/16 · Textures 2/8": the budgets the shader uses, opening the stats card. */
+.materialStatsButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.materialStatsButton:hover,
+.materialStatsButton.active {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.materialStatsButton.active {
+  border-color: var(--border-strong);
+}
+
+.materialStatChip {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.materialStatChip + .materialStatChip::before {
+  content: '·';
+  margin-right: var(--space-2);
+  color: var(--text-dim);
+}
+
+.materialStatChip.is-warn {
+  color: var(--warning-text);
+}
+
+.materialStatChip.is-over {
+  color: var(--danger-text);
+}
+
+.materialStats {
+  position: absolute;
+  top: calc(var(--panel-header-height) + var(--space-2));
+  right: var(--space-3);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 300px;
+  max-height: calc(100% - var(--panel-header-height) - var(--space-4));
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-menu);
+  box-shadow: var(--shadow-2);
+  color: var(--text);
+  font-size: var(--font-size-xs);
+}
+
+.materialStatsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-strong);
+  font-size: var(--font-size-sm);
+}
+
+.materialStatsBudgets,
+.materialStatsMessages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.materialStatsBudgets li {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.materialStatsBar {
+  height: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  overflow: hidden;
+}
+
+.materialStatsBar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.materialStatsBudgets li.is-warn .materialStatsBar i {
+  background: var(--warning);
+}
+
+.materialStatsBudgets li.is-over .materialStatsBar i {
+  background: var(--danger);
+}
+
+.materialStatsCount {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.materialStatsTitle {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.materialStatsMessages li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.materialStatsMessages li.is-error {
+  color: var(--danger-text);
+}
+
+.materialStatsMessages li.is-warning {
+  color: var(--warning-text);
+}
+
+.materialStatsMessages button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.materialStatsMessages button:hover {
+  text-decoration: underline;
 }
 
 /* One preset in the "Start from…" menu: its name, and what it makes underneath. */
@@ -849,24 +632,28 @@
 /* Unreal-style canvas: a dark grid with a fine line every 16px and a stronger one every 128px.
    The grid is drawn in screen space; it is a backdrop, not a ruler. */
 .graphSurface {
-  --graph-bg: #14171c;
-  --graph-node-bg: rgb(24 27 33 / 96%);
-  --graph-pin-colour: #8fc3ff;
-  --graph-pin-alpha: #b9c0cb;
-  --graph-header-source: #2b5c8f;
-  --graph-header-texture: #7a3d2a;
-  --graph-header-math: #3f6b3a;
-  --graph-header-output: #6a4a1c;
-  --graph-header-raw: #6b2f45;
+  --graph-bg: var(--surface-recessed);
+  --graph-node-bg: var(--surface-1);
+  --graph-pin-colour: var(--accent-text);
+  --graph-pin-alpha: var(--text-muted);
+  /* Texture coordinates are their own wire type, so they get their own colour. */
+  --graph-pin-uv: var(--success-text);
+  /* Node headers are tinted by category, Unreal style: a dash of a theme hue over the header grey. */
+  --graph-header-source: color-mix(in srgb, var(--accent) 40%, var(--surface-2));
+  --graph-header-coordinate: color-mix(in srgb, var(--success) 30%, var(--surface-2));
+  --graph-header-texture: color-mix(in srgb, var(--danger) 30%, var(--surface-2));
+  --graph-header-math: color-mix(in srgb, var(--play) 25%, var(--surface-2));
+  --graph-header-output: color-mix(in srgb, var(--warning) 30%, var(--surface-2));
+  --graph-header-raw: color-mix(in srgb, var(--danger) 18%, var(--surface-4));
   position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
   background:
-    linear-gradient(rgb(255 255 255 / 4.5%) 1px, transparent 1px) 0 0 / 128px 128px,
-    linear-gradient(90deg, rgb(255 255 255 / 4.5%) 1px, transparent 1px) 0 0 / 128px 128px,
-    linear-gradient(rgb(255 255 255 / 2%) 1px, transparent 1px) 0 0 / 16px 16px,
-    linear-gradient(90deg, rgb(255 255 255 / 2%) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(var(--surface-2) 1px, transparent 1px) 0 0 / 128px 128px,
+    linear-gradient(90deg, var(--surface-2) 1px, transparent 1px) 0 0 / 128px 128px,
+    linear-gradient(var(--surface-1) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(90deg, var(--surface-1) 1px, transparent 1px) 0 0 / 16px 16px,
     var(--graph-bg);
   outline: none;
   touch-action: none;
@@ -898,16 +685,21 @@
 
 .graphWire {
   fill: none;
-  stroke: color-mix(in srgb, var(--graph-pin-colour) 70%, transparent);
+  stroke: color-mix(in srgb, var(--pin, var(--graph-pin-colour)) var(--pin-mix, 70%), transparent);
   stroke-width: 2;
 }
 
-.graphWire--alpha {
+/* Fallbacks for a wire drawn without the socket-type table's custom properties. */
+.graphWire--alpha:not([style*="--pin"]) {
   stroke: color-mix(in srgb, var(--graph-pin-alpha) 55%, transparent);
 }
 
+.graphWire--uv:not([style*="--pin"]) {
+  stroke: color-mix(in srgb, var(--graph-pin-uv) 70%, transparent);
+}
+
 .graphWire.selected {
-  stroke: #ffb648;
+  stroke: var(--selection-viewport);
   stroke-width: 2.5;
 }
 
@@ -917,14 +709,14 @@
 }
 
 .graphWire.dragging {
-  stroke: #ffb648;
+  stroke: var(--selection-viewport);
   stroke-dasharray: 5 4;
 }
 
 .graphMarquee {
   position: absolute;
-  background: rgb(255 182 72 / 8%);
-  border: 1px solid rgb(255 182 72 / 60%);
+  background: color-mix(in srgb, var(--selection-viewport) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--selection-viewport) 60%, transparent);
   pointer-events: none;
 }
 
@@ -938,8 +730,8 @@
   flex-direction: column;
   box-sizing: border-box;
   background: var(--graph-node-bg);
-  border-radius: 6px;
-  box-shadow: 0 0 0 1px #050608, 0 6px 16px rgb(0 0 0 / 45%);
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-2);
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
   cursor: grab;
@@ -947,7 +739,7 @@
 }
 
 .graphNode.selected {
-  box-shadow: 0 0 0 2px #ffb648, 0 6px 16px rgb(0 0 0 / 45%);
+  box-shadow: 0 0 0 2px var(--selection-viewport), var(--shadow-2);
 }
 
 .graphNode.unused {
@@ -973,22 +765,24 @@
   flex: 0 0 22px;
   height: 22px;
   padding: 0 var(--space-3);
-  border-radius: 6px 6px 0 0;
-  background: linear-gradient(90deg, var(--graph-header) 0%, color-mix(in srgb, var(--graph-header) 45%, transparent) 100%);
-  color: #f3f5f8;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--graph-header);
+  color: var(--text-strong);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
 
 .graphNode--source .graphNodeHeader { --graph-header: var(--graph-header-source); }
 .graphNode--math .graphNodeHeader { --graph-header: var(--graph-header-math); }
+.graphNode--coordinate .graphNodeHeader { --graph-header: var(--graph-header-coordinate); }
 .graphNode--output .graphNodeHeader { --graph-header: var(--graph-header-output); }
 .graphNode--raw .graphNodeHeader { --graph-header: var(--graph-header-raw); }
-.graphNode[data-node-type="texture"] .graphNodeHeader { --graph-header: var(--graph-header-texture); }
+.graphNode[data-node-type="texture"] .graphNodeHeader,
+.graphNode[data-node-type="flipbook"] .graphNodeHeader { --graph-header: var(--graph-header-texture); }
 
 /* The Material node is the result: wider, warmer, and a size up in its title. */
 .graphNode--result {
-  background: rgb(30 27 22 / 97%);
+  background: var(--surface-1);
 }
 
 .graphNode--result .graphNodeHeader {
@@ -1006,13 +800,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-shadow: 0 1px 1px rgb(0 0 0 / 50%);
 }
 
 /* "Texture 1 · road_tex": the second half is which one, dimmed, and is the first thing to be
    clipped when the name is long. The whole title is in the header's tooltip. */
 .graphNodeCaption {
-  color: rgb(255 255 255 / 55%);
+  color: var(--text-muted);
   font-weight: 400;
 }
 
@@ -1084,6 +877,19 @@
 }
 
 /* The pin: a hollow ring when free, filled once something is wired to it. */
+.graphSocket {
+  --pin-colour: var(--pin, var(--graph-pin-colour));
+}
+
+.graphSocket--alpha:not([style*="--pin"]) {
+  --pin-colour: var(--graph-pin-alpha);
+}
+
+.graphSocket--uv:not([style*="--pin"]) {
+  --pin-colour: var(--graph-pin-uv);
+}
+
+/* The pin's colour comes from the socket-type table (`SOCKET_TYPE_STYLES`), as `--pin`. */
 .graphSocket i {
   flex: 0 0 auto;
   display: block;
@@ -1091,21 +897,18 @@
   height: 10px;
   box-sizing: border-box;
   border-radius: 50%;
-  border: 2px solid var(--graph-pin-colour);
+  border: 2px solid var(--pin-colour);
   background: var(--graph-node-bg);
   transition: transform var(--dur-fast) var(--ease);
 }
 
-.graphSocket--alpha i {
-  border-color: var(--graph-pin-alpha);
-}
-
 .graphSocket.wired i {
-  background: var(--graph-pin-colour);
+  background: var(--pin-colour);
 }
 
-.graphSocket--alpha.wired i {
-  background: var(--graph-pin-alpha);
+/* A pin that does nothing right now (`NodeUiDef.socketDimmed`); still wireable. */
+.graphSocket.dimmed {
+  opacity: 0.45;
 }
 
 .graphSocket:hover i {
@@ -1116,7 +919,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: var(--font-size-2xs);
   pointer-events: none;
 }
 
@@ -1129,9 +932,9 @@
 .graphInline {
   display: inline-flex;
   height: 15px;
-  border-radius: 3px;
-  background: #0b0d10;
-  box-shadow: inset 0 0 0 1px #2b323c;
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   overflow: hidden;
   cursor: default;
 }
@@ -1142,7 +945,7 @@
   background: none;
   border: none;
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
   line-height: 15px;
   cursor: pointer;
@@ -1150,12 +953,12 @@
 
 .graphInline button:hover {
   color: var(--text);
-  background: rgb(255 255 255 / 6%);
+  background: var(--surface-hover);
 }
 
 .graphInline button.active {
-  background: #3a4350;
-  color: #fff;
+  background: var(--surface-4);
+  color: var(--text-strong);
   font-weight: 600;
 }
 
@@ -1178,13 +981,86 @@
   flex: 0 0 52px;
   width: 52px;
   height: 52px;
-  border-radius: 3px;
-  box-shadow: 0 0 0 1px #050608;
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--border);
 }
 
 .graphNodeMeta {
+  overflow: hidden;
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The coordinate and animation cards: one glyph that shows the motion, then a word or two. */
+.graphNodeBody--motion {
+  gap: var(--space-2);
+}
+
+.graphMotionGlyph {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--graph-pin-uv);
+}
+
+/* The panner's arrow slides through a clipped box the way the texture scrolls. */
+.graphPannerGlyph {
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--success-soft);
+}
+
+.graphPannerArrow {
+  display: inline-flex;
+}
+
+.graphPannerArrow.moving {
+  animation: graphPan var(--glyph-period, 2s) linear infinite;
+}
+
+@keyframes graphPan {
+  from { transform: translateX(-14px); }
+  to { transform: translateX(14px); }
+}
+
+.graphRotatorGlyph {
+  animation: graphSpin var(--glyph-period, 4s) linear infinite;
+}
+
+@keyframes graphSpin {
+  to { transform: rotate(360deg); }
+}
+
+.graphSparkline {
+  flex: 0 0 64px;
+  overflow: visible;
+}
+
+.graphSparkline polyline {
+  fill: none;
+  stroke: var(--graph-pin-uv);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.graphGradientStrip {
+  flex: 1;
+  min-width: 0;
+  height: 12px;
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graphPannerArrow.moving,
+  .graphRotatorGlyph {
+    animation: none;
+  }
 }
 
 .graphNodeBody .uiColorField {
@@ -1203,7 +1079,7 @@
   padding: var(--space-1) var(--space-3) 0;
   overflow: hidden;
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   font-style: italic;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1214,7 +1090,7 @@
   margin: 0;
   overflow: hidden;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: var(--font-size-2xs);
   line-height: 13px;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
@@ -1227,7 +1103,7 @@
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-sm);
   color: var(--accent-text);
-  font-size: 10.5px;
+  font-size: var(--font-size-2xs);
   cursor: pointer;
 }
 
@@ -1236,12 +1112,12 @@
 }
 
 .graphComment {
-  background: rgb(255 255 255 / 4%);
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 14%);
+  background: var(--surface-hover);
+  box-shadow: 0 0 0 1px var(--border-overlay);
 }
 
 .graphComment.selected {
-  box-shadow: 0 0 0 2px #ffb648;
+  box-shadow: 0 0 0 2px var(--selection-viewport);
 }
 
 .graphCommentText {
@@ -1289,7 +1165,7 @@
   gap: var(--space-4);
   margin: 0;
   color: var(--text-dim);
-  font-size: 10.5px;
+  font-size: var(--font-size-2xs);
   opacity: 0.75;
   pointer-events: none;
 }
@@ -1298,11 +1174,11 @@
   margin-right: 3px;
   padding: 0 4px;
   border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  background: rgb(0 0 0 / 25%);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
 }
 
 .graphReject {
@@ -1363,7 +1239,7 @@
   background: var(--accent);
   border: none;
   border-radius: var(--radius-sm);
-  color: #04111f;
+  color: var(--selection-text);
   font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
@@ -1424,7 +1300,7 @@
   display: block;
   padding: var(--space-3) var(--space-3) var(--space-1);
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1464,80 +1340,6 @@
   padding: var(--space-4);
   color: var(--text-dim);
   font-size: var(--font-size-xs);
-}
-
-/* ------------------------------------------------- help card */
-
-.graphHelp {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-3);
-  bottom: var(--space-3);
-  width: 330px;
-  max-height: 540px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4) var(--space-4);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--surface-overlay);
-  backdrop-filter: blur(6px);
-  border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
-  z-index: 4;
-}
-
-.graphHelpHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.graphHelpHeader strong,
-.graphHelpTitle {
-  color: var(--text);
-  font-size: var(--font-size-sm);
-}
-
-.graphHelpTitle {
-  margin-top: var(--space-3);
-}
-
-.graphHelpControls {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0;
-}
-
-.graphHelpControls div {
-  display: grid;
-  grid-template-columns: 124px 1fr;
-  gap: var(--space-3);
-  align-items: baseline;
-}
-
-.graphHelpControls dt {
-  white-space: nowrap;
-}
-
-.graphHelpControls dd {
-  margin: 0;
-  color: var(--text-muted);
-}
-
-.graphHelpTips {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin: 0;
-  padding-left: var(--space-5);
-  color: var(--text-muted);
-  line-height: 1.45;
 }
 
 /* ------------------------------------------------- node details (Details panel) */
@@ -1606,9 +1408,86 @@
   color: var(--warning-text);
 }
 
+.materialLightWarning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-sm);
+  color: var(--warning-text);
+  font-size: var(--font-size-xs);
+}
+
 .materialIssues ul {
   margin: 0;
   padding-left: var(--space-4);
   font-size: var(--font-size-xs);
   line-height: 1.5;
 }
+
+/* ------------------------------------------------- organisation nodes */
+
+/* A reroute: a dot on the wire. Drag the dot to move it; its edges are its two pins. */
+.graphReroute {
+  position: absolute;
+  --pin: var(--graph-pin-colour);
+  display: grid;
+  place-items: center;
+  cursor: move;
+}
+
+.graphRerouteDot {
+  display: block;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--pin);
+  background: var(--graph-node-bg);
+  pointer-events: none;
+}
+
+.graphRerouteDot.wired {
+  background: var(--pin);
+}
+
+.graphReroute.selected .graphRerouteDot {
+  box-shadow: 0 0 0 2px var(--selection-viewport);
+}
+
+.graphReroute.invalid .graphRerouteDot {
+  border-color: var(--danger);
+}
+
+.graphReroute.shake {
+  animation: graphShake 0.32s var(--ease);
+}
+
+.graphReroutePin {
+  position: absolute;
+  top: 0;
+  width: 7px;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.graphReroutePin--in {
+  left: -3px;
+}
+
+.graphReroutePin--out {
+  right: -3px;
+}
+
+/* A named reroute's tag colour, under its pins. */
+.graphNamedRerouteTag {
+  display: block;
+  height: 4px;
+  margin: 2px var(--space-3) 0;
+  border-radius: var(--radius-sm);
+}
+
+.graphNode--organisation .graphNodeHeader { --graph-header: var(--surface-4); }

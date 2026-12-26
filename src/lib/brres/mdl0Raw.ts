@@ -22,6 +22,9 @@
 
 import type { BrresStringRef } from './brresRaw';
 import { readCString } from './stringPool';
+import { materialFields, MAT_LAYER_SIZE, TEV_BLOCK_SIZE } from './mdl0Material';
+import { moveStringRefs, readUserData } from './userData';
+import { MAT_DL_SIZE } from '../gxMaterial/gxRegisters';
 import { readResDic, resDicSize, writeResDic, type ResDicEntryRaw } from './resDic';
 import {
   GX_ATTR,
@@ -41,7 +44,10 @@ import {
 
 export type Mdl0DicKey =
   | 'byteCode' | 'node' | 'vtxPos' | 'vtxNrm' | 'vtxClr' | 'vtxTxc'
-  | 'furVec' | 'furPos' | 'material' | 'tev' | 'shape' | 'texture' | 'palette' | 'userData';
+  | 'furVec' | 'furPos' | 'material' | 'tev' | 'shape' | 'texture' | 'palette';
+
+type SamplerKind = 'texture' | 'palette';
+type SamplerLinks = Map<string, Array<{ materialOffset: number; samplerOffset: number }>>;
 
 export interface Mdl0DicEntry {
   name: string;
@@ -120,6 +126,8 @@ export interface BakeIssue {
   message: string;
 }
 
+export class MaterialCopyError extends Error {}
+
 const DRAW_LIST_NAMES = { opaque: 'DrawOpa', translucent: 'DrawXlu' } as const;
 export type Mdl0DrawList = keyof typeof DRAW_LIST_NAMES;
 
@@ -155,7 +163,8 @@ export class Mdl0Editor {
   private dirtyDics = new Set<Mdl0DicKey>();
   private extraStringRefs: BrresStringRef[] = [];
   private queuedDrawOps: Record<Mdl0DrawList, Mdl0DrawOp[]> = { opaque: [], translucent: [] };
-  private pendingTextureLinks = new Map<string, Array<{ materialOffset: number; samplerOffset: number }>>();
+  private pendingLinks: Record<SamplerKind, SamplerLinks> = { texture: new Map(), palette: new Map() };
+  private relocatedNames?: BrresStringRef[];
   /** Issues raised while flushing deferred blocks; read them with `takeIssues`. */
   private issues: BakeIssue[] = [];
 
@@ -174,7 +183,6 @@ export class Mdl0Editor {
     const order: Mdl0DicKey[] = ['byteCode', 'node', 'vtxPos', 'vtxNrm', 'vtxClr', 'vtxTxc'];
     if (this.version >= 0x0a) order.push('furVec', 'furPos');
     order.push('material', 'tev', 'shape', 'texture', 'palette');
-    if (this.version >= 0x0b) order.push('userData');
     this.dicOrder = order;
 
     let field = 0x10;
@@ -194,7 +202,8 @@ export class Mdl0Editor {
       }
       field += 4;
     }
-    this.nameFieldOffset = field;
+    // A v11 model points to ResUserData, whose dictionary starts after its size.
+    this.nameFieldOffset = field + (this.version >= 11 ? 4 : 0);
     this.name = readName(this.view.getUint32(this.nameFieldOffset));
     this.appendedRegionStart = this.buffer.length;
   }
@@ -262,11 +271,15 @@ export class Mdl0Editor {
    * noclip (which resolves by name) shows it fine. Flushed by `finish`.
    */
   public addTextureLink(textureName: string, materialOffset: number, samplerOffset: number): void {
-    const list = this.pendingTextureLinks.get(textureName) ?? [];
+    this.addSamplerLink('texture', textureName, materialOffset, samplerOffset);
+  }
+
+  private addSamplerLink(kind: SamplerKind, name: string, materialOffset: number, samplerOffset: number): void {
+    const list = this.pendingLinks[kind].get(name) ?? [];
     if (!list.some((entry) => entry.materialOffset === materialOffset && entry.samplerOffset === samplerOffset)) {
       list.push({ materialOffset, samplerOffset });
     }
-    this.pendingTextureLinks.set(textureName, list);
+    this.pendingLinks[kind].set(name, list);
     this.dirty = true;
   }
 
@@ -289,13 +302,17 @@ export class Mdl0Editor {
    * Re-emits every texture-link block that gained an entry. Blocks are variable length, so a
    * changed one is appended and its dictionary entry repointed, like everything else here.
    */
-  private flushTextureLinks(): BakeIssue[] {
-    if (this.pendingTextureLinks.size === 0) return [];
-    const dic = this.ensureDic('texture');
-    if (!dic) return [{ code: 'model.no-texture-section', message: 'This model has no texture section, so imported geometry may render untextured in game.' }];
+  private flushSamplerLinks(kind: SamplerKind): void {
+    const pending = this.pendingLinks[kind];
+    if (pending.size === 0) return;
+    const dic = this.ensureDic(kind);
+    if (!dic) {
+      this.issues.push({ code: `model.no-${kind}-section`, message: `This model has no ${kind} section, so imported geometry may render untextured in game.` });
+      return;
+    }
 
     let entries = [...dic.entries];
-    for (const [textureName, added] of this.pendingTextureLinks) {
+    for (const [textureName, added] of pending) {
       const index = entries.findIndex((entry) => entry.name === textureName);
       const existing = index >= 0 ? this.readTextureLink(entries[index].offset) : [];
       const merged = [...existing];
@@ -319,11 +336,10 @@ export class Mdl0Editor {
       if (index >= 0) entries[index] = { ...entries[index], offset };
       else entries = [...entries, { name: textureName, offset }];
     }
-    this.pendingTextureLinks.clear();
+    pending.clear();
     if (entries.length !== dic.entries.length || entries.some((entry, i) => entry.offset !== dic.entries[i]?.offset)) {
-      this.writeDic('texture', entries);
+      this.writeDic(kind, entries);
     }
-    return [];
   }
 
   // ------------------------------------------------------------------ appending
@@ -417,10 +433,8 @@ export class Mdl0Editor {
    * "distance back to the model" field, and the dictionary entries — all rewritten here.
    */
   private insertGap(at: number, length: number): void {
-    // Captured before anything moves: which materials came from the source file (an appended one
-    // declares its names through `addStringRef` instead) and where they were.
-    const appendedRegionBefore = this.appendedRegionStart;
-    const materialsBefore = (this.dics.get('material')?.entries ?? []).map((entry) => entry.offset);
+    // Resolve names through the original archive before moving the blocks that own them.
+    const names = this.relocatedNames ?? this.sourceNames();
 
     const next = new Uint8Array(this.buffer.length + length);
     next.set(this.buffer.subarray(0, at), 0);
@@ -450,26 +464,13 @@ export class Mdl0Editor {
     const nodeTable = this.view.getInt32(info + 0x24);
     if (nodeTable !== 0 && info + nodeTable >= at) this.view.setInt32(info + 0x24, nodeTable + length);
 
-    // A name pointer is stored relative to the field holding it and aims *out* of the model, at
-    // the archive's string pool. Moving the block that holds one therefore invalidates it, and
-    // `collectStringRefs` reads a material's sampler names back through exactly these pointers —
-    // so a stale one does not merely misplace a name, it makes every sampler in the file read as
-    // empty and the exported track lose its textures. Re-relativize them against the new home.
-    for (let i = 0; i < materialsBefore.length; i++) {
-      const before = materialsBefore[i];
-      if (before < at) continue; // did not move
-      if (before >= appendedRegionBefore) continue; // appended: names are declared explicitly
-      const offset = before + length;
-      const samplerCount = this.view.getUint32(offset + 0x2c);
-      const samplerOffset = this.view.getUint32(offset + 0x30);
-      for (let s = 0; s < samplerCount; s++) {
-        const sampler = offset + samplerOffset + s * 0x34;
-        for (const field of [0x00, 0x04]) {
-          const relative = this.view.getInt32(sampler + field);
-          if (relative !== 0) this.view.setInt32(sampler + field, relative - length);
-        }
-      }
+    if (this.version >= 11) {
+      const field = this.nameFieldOffset - 4;
+      this.view.setUint32(field, shift(this.view.getUint32(field)));
     }
+    this.relocatedNames = names.map((ref) => ({
+      ...ref, offset: shift(ref.offset), base: shift(ref.base!),
+    }));
 
     // Names declared for blocks the editor appended were recorded at their pre-move offsets.
     this.extraStringRefs = this.extraStringRefs.map((ref) => ({
@@ -785,6 +786,98 @@ export class Mdl0Editor {
     }));
   }
 
+  /** Copies the original blocks and gives the new material its own TEV, even within one model. */
+  public appendMaterialCopy(
+    source: Mdl0Editor,
+    offset: number,
+    name: string,
+    mapSampler?: (texture: string, palette: string) => { texture: string; palette: string },
+  ): number {
+    const src = materialFields(source.version);
+    const dst = materialFields(this.version);
+    const view = source.view;
+    if (offset < 0 || offset + src.layerTable > source.data.length) {
+      throw new MaterialCopyError('Truncated material header.');
+    }
+    const size = view.getUint32(offset);
+    if (size < src.layerTable || offset + size > source.data.length) {
+      throw new MaterialCopyError('Truncated material block.');
+    }
+    const shader = offset + view.getInt32(offset + src.tevOffset);
+    if (shader < 0 || shader + TEV_BLOCK_SIZE > source.data.length || view.getUint32(shader) !== TEV_BLOCK_SIZE ||
+        (shader < offset + size && shader + TEV_BLOCK_SIZE > offset)) {
+      throw new MaterialCopyError('Invalid TEV shader block.');
+    }
+
+    const count = view.getUint32(offset + src.numLayers);
+    const layers = view.getUint32(offset + src.layerOffset);
+    const dl = view.getUint32(offset + src.dlOffset);
+    if (count > 8 || dl < src.layerTable || dl % 4 || dl + MAT_DL_SIZE > size ||
+        (count && (layers < src.layerTable || layers % 4 || layers + count * MAT_LAYER_SIZE > dl))) {
+      throw new MaterialCopyError('Invalid sampler table or material display list.');
+    }
+    if (source.version >= 10 && this.version < 10 && view.getUint32(offset + src.furOffset)) {
+      throw new MaterialCopyError(`MDL0 v${this.version} cannot store material fur data.`);
+    }
+    let userData;
+    try {
+      userData = source.materialUserData(offset);
+    } catch (error) {
+      throw new MaterialCopyError(error instanceof Error ? error.message : 'Invalid material user data.', { cause: error });
+    }
+    const samplers = Array.from({ length: count }, (_, i) => {
+      const at = offset + layers + i * MAT_LAYER_SIZE;
+      const tex = view.getInt32(at);
+      const plt = view.getInt32(at + 4);
+      const texture = tex ? source.readNameAt(at + tex) : '';
+      const palette = plt ? source.readNameAt(at + plt) : '';
+      if ((tex && !texture) || (plt && !palette)) throw new MaterialCopyError('Invalid texture or palette name.');
+      return { texture, palette };
+    });
+
+    // Insert or remove only the fur pointer. Keep the entire tail, including exporter padding.
+    const delta = dst.userDataOffset - src.userDataOffset;
+    const prefix = -(dl + delta) & 0x1f;
+    const block = new Uint8Array(prefix + size + delta);
+    block.set(source.data.subarray(offset, offset + Math.min(src.userDataOffset, dst.userDataOffset)), prefix);
+    block.set(source.data.subarray(offset + src.userDataOffset, offset + size), prefix + dst.userDataOffset);
+    const materials = this.ensureDic('material')!;
+    const shaders = this.ensureDic('tev')!;
+    const material = this.append(block, 0x20) + prefix;
+    const tev = this.append(source.data.subarray(shader, shader + TEV_BLOCK_SIZE), 0x20);
+    const index = materials.entries.length;
+    this.view.setUint32(material + dst.size, size + delta);
+    this.view.setInt32(material + dst.mdl0Offset, -material);
+    this.view.setUint32(material + dst.index, index);
+    this.view.setUint32(material + dst.tevOffset, tev - material);
+    this.view.setUint32(material + dst.layerOffset, layers ? layers + delta : 0);
+    this.view.setUint32(material + dst.dlOffset, dl + delta);
+    if (userData) {
+      this.view.setUint32(material + dst.userDataOffset, userData.offset - offset + delta);
+      this.extraStringRefs.push(...moveStringRefs(userData.refs, material - offset + delta));
+    }
+    this.view.setInt32(tev + 0x04, -tev);
+    this.view.setUint32(tev + 0x08, shaders.entries.length);
+    this.writeDic('material', [...materials.entries, { name, offset: material }]);
+    this.writeDic('tev', [...shaders.entries, { name, offset: tev }]);
+
+    for (const [i, original] of samplers.entries()) {
+      const at = material + layers + delta + i * MAT_LAYER_SIZE;
+      const sampler = mapSampler?.(original.texture, original.palette) ?? original;
+      this.view.setUint32(at, 0);
+      this.view.setUint32(at + 4, 0);
+      if (sampler.texture) {
+        this.addStringRef({ offset: at, base: at, value: sampler.texture });
+        this.addTextureLink(sampler.texture, material, at);
+      }
+      if (sampler.palette) {
+        this.addStringRef({ offset: at + 4, base: at, value: sampler.palette });
+        this.addSamplerLink('palette', sampler.palette, material, at);
+      }
+    }
+    return index;
+  }
+
   // ------------------------------------------------------------------ draw bytecode
 
   public readDrawOps(list: Mdl0DrawList): Mdl0DrawOp[] | null {
@@ -854,14 +947,16 @@ export class Mdl0Editor {
 
   /** Rewrites the size field and returns the final bytes plus their outbound string pointers. */
   public finish(): { data: Uint8Array; stringRefs: BrresStringRef[] } {
-    this.issues.push(...this.flushTextureLinks());
+    this.flushSamplerLinks('texture');
+    this.flushSamplerLinks('palette');
     this.relayoutDictionaries();
     // Readers over-read the tail of a block on purpose: noclip runs a fixed 384-byte display
     // list out of every material and reads four bytes past every vertex array (to cope with
     // malformed custom tracks). In the source file the next block always covers that; a block
     // the editor appended can be the last one, so an edited model keeps slack behind it.
     if (this.dirty) this.append(new Uint8Array(TRAILING_SLACK), 0x20);
-    const size = alignUp(this.buffer.length, 0x20);
+    // Keep later archive resources aligned when the source ends mid-cache-line.
+    const size = this.appendedRegionStart + alignUp(this.buffer.length - this.appendedRegionStart, 0x20);
     if (size !== this.buffer.length) {
       const next = new Uint8Array(size);
       next.set(this.buffer, 0);
@@ -892,32 +987,66 @@ export class Mdl0Editor {
       dic.entries.forEach((entry, index) => {
         refs.push({ offset: dic.tableOffset + 0x08 + (index + 1) * 0x10 + 0x08, base: dic.tableOffset, value: entry.name });
       });
-      if (key === 'node' || key === 'material' || key === 'shape' || key === 'vtxPos' || key === 'vtxNrm' || key === 'vtxClr' || key === 'vtxTxc') {
+      if (key === 'node' || key === 'material' || key === 'shape' || key === 'vtxPos' || key === 'vtxNrm' || key === 'vtxClr' || key === 'vtxTxc' || key === 'furVec' || key === 'furPos') {
         const nameField = key === 'shape' ? 0x38 : key === 'node' || key === 'material' ? 0x08 : 0x0c;
         for (const entry of dic.entries) {
           refs.push({ offset: entry.offset + nameField, base: entry.offset, value: entry.name });
         }
       }
-      if (key === 'material') {
-        for (const entry of dic.entries) {
-          // Appended materials declare their sampler names through `addStringRef`.
-          if (entry.offset >= this.appendedRegionStart) continue;
-          const samplerCount = this.view.getUint32(entry.offset + 0x2c);
-          const samplerOffset = this.view.getUint32(entry.offset + 0x30);
-          for (let i = 0; i < samplerCount; i++) {
-            const at = entry.offset + samplerOffset + i * 0x34;
-            const texName = this.view.getInt32(at + 0x00);
-            if (texName !== 0) refs.push({ offset: at + 0x00, base: at, value: this.readName(at + texName) });
-            const pltName = this.view.getInt32(at + 0x04);
-            if (pltName !== 0) refs.push({ offset: at + 0x04, base: at, value: this.readName(at + pltName) });
-          }
+    }
+    return [...refs, ...(this.relocatedNames ?? this.sourceNames()), ...this.extraStringRefs];
+  }
+
+  public materialUserData(offset: number) {
+    const fields = materialFields(this.version);
+    const user = this.view.getUint32(offset + fields.userDataOffset);
+    const fur = this.version >= 10 ? this.view.getUint32(offset + fields.furOffset) : 0;
+    if (!user && !fur) return null;
+    const size = this.view.getUint32(offset);
+    const dl = this.view.getUint32(offset + fields.dlOffset);
+    const count = this.view.getUint32(offset + fields.numLayers);
+    const layersEnd = count ? this.view.getUint32(offset + fields.layerOffset) + count * MAT_LAYER_SIZE : fields.layerTable;
+    const endOf = (start: number) => {
+      if (start % 4 || start < Math.max(layersEnd, fields.layerTable) || (start >= dl && start < dl + MAT_DL_SIZE)) {
+        throw new Error('MDL0: invalid fur or user data offset.');
+      }
+      return Math.min(size, start < dl ? dl : size, start < user ? user : size, start < fur ? fur : size);
+    };
+    // The game reads the layer count, rate mode and two exponents through +0x13.
+    if (fur && fur + 0x14 > endOf(fur)) throw new Error('MDL0: truncated material fur data.');
+    if (fur && user === fur) throw new Error('MDL0: overlapping fur and user data.');
+    if (user) {
+      return readUserData(this.data, offset + user, offset + endOf(user), this.readName, this.appendedRegionStart);
+    }
+    return null;
+  }
+
+  private sourceNames(): BrresStringRef[] {
+    const refs: BrresStringRef[] = [];
+    if (this.version >= 11) {
+      const user = this.view.getUint32(this.nameFieldOffset - 4);
+      if (user) refs.push(...readUserData(this.data, user, this.appendedRegionStart, this.readName, this.appendedRegionStart).refs);
+    }
+    for (const { offset } of this.dics.get('node')?.entries ?? []) {
+      if (offset >= this.appendedRegionStart) continue;
+      const user = this.view.getUint32(offset + 0x6c);
+      if (user) refs.push(...readUserData(this.data, offset + user, offset + this.view.getUint32(offset), this.readName, this.appendedRegionStart).refs);
+    }
+    for (const { offset } of this.dics.get('material')?.entries ?? []) {
+      if (offset >= this.appendedRegionStart) continue;
+      const user = this.materialUserData(offset);
+      if (user) refs.push(...user.refs);
+      const samplerCount = this.view.getUint32(offset + 0x2c);
+      const samplerOffset = this.view.getUint32(offset + 0x30);
+      for (let i = 0; i < samplerCount; i++) {
+        const at = offset + samplerOffset + i * MAT_LAYER_SIZE;
+        for (const field of [0, 4]) {
+          const relative = this.view.getInt32(at + field);
+          if (relative) refs.push({ offset: at + field, base: at, value: this.readName(at + relative) });
         }
       }
     }
-    if (this.dics.has('userData')) {
-      throw new Error('MDL0: models with user data cannot be re-emitted yet.');
-    }
-    return [...refs, ...this.extraStringRefs];
+    return refs;
   }
 
   /** All names this model references, so the caller can make sure the pool has them. */

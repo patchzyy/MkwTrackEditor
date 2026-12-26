@@ -1,14 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { KmpEntity } from '../../lib/kmp';
-import {
-  describeKmpRecord,
-  isAdvancedField,
-  isEssentialField,
-  kmpRecordKind,
-  recordFieldPlan,
-  KMP_RECORD_KINDS,
-  type InspectorFieldId,
-} from './recordSummary';
+import { describeKmpRecord, describeMultiSelection, kmpRecordKind, KMP_RECORD_KINDS } from './recordSummary';
 
 const origin = { x: 0, y: 0, z: 0 };
 
@@ -38,101 +30,30 @@ describe('kmpRecordKind', () => {
   });
 });
 
-describe('field plans', () => {
-  it('never lists a field as both essential and advanced', () => {
-    for (const kind of KMP_RECORD_KINDS) {
-      const plan = recordFieldPlan(kind);
-      const overlap = plan.essential.filter((field) => plan.advanced.includes(field));
-      expect(overlap, `${kind} lists ${overlap.join(', ')} twice`).toEqual([]);
-    }
+describe('describeKmpRecord', () => {
+  it('names every kind in plain words with a one-line description', () => {
+    for (const kind of KMP_RECORD_KINDS) expect(kind).toMatch(/^[a-zA-Z]+$/);
+    const summary = describeKmpRecord(entityOf('GOBJ', { index: 11 }));
+    expect(summary).toMatchObject({ kind: 'object', typeName: 'Object', ordinal: 12 });
+    expect(describeKmpRecord(entityOf('ENPT')).typeName).toBe('Driver route point');
+    expect(describeKmpRecord(entityOf('CNPT')).typeName).toBe('Cannon target');
+    expect(describeKmpRecord(entityOf('KTPT')).typeName).toBe('Start position');
   });
 
-  it('gives every record kind at least one essential field and a plain-language name', () => {
-    for (const kind of KMP_RECORD_KINDS) {
-      const plan = recordFieldPlan(kind);
-      expect(plan.essential.length, `${kind} has nothing to show`).toBeGreaterThan(0);
-      expect(plan.typeName).not.toMatch(/^[A-Z]{4}$/);
-      expect(plan.description.length).toBeGreaterThan(10);
-    }
-  });
-
-  it('keeps raw object data out of the essentials and in the advanced list', () => {
-    const raw: InspectorFieldId[] = ['objectType', 'objectRawSettings', 'objectRawPresence'];
-    for (const field of raw) {
-      expect(isEssentialField('object', field)).toBe(false);
-      expect(isAdvancedField('object', field)).toBe(true);
-    }
-  });
-
-  it('keeps the controls an author reaches for first in the essentials', () => {
-    for (const field of ['position', 'objectRoute', 'objectSettings', 'objectPresence'] as InspectorFieldId[]) {
-      expect(isEssentialField('object', field)).toBe(true);
-      expect(isAdvancedField('object', field)).toBe(false);
-    }
-    expect(isEssentialField('checkpoint', 'checkpointRespawn')).toBe(true);
-    expect(isAdvancedField('checkpoint', 'checkpointLinks')).toBe(true);
-    expect(isEssentialField('enemyPoint', 'pathPointSettings')).toBe(true);
-    expect(isAdvancedField('enemyPoint', 'pathGroupLinks')).toBe(true);
-    expect(isEssentialField('stage', 'stageSettings')).toBe(true);
-    expect(isAdvancedField('stage', 'stageReserved')).toBe(true);
-  });
-
-  it('claims every field id somewhere, so nothing is silently unreachable', () => {
-    const claimed = new Set<InspectorFieldId>();
-    for (const kind of KMP_RECORD_KINDS) {
-      const plan = recordFieldPlan(kind);
-      for (const field of [...plan.essential, ...plan.advanced]) claimed.add(field);
-    }
-    const allFields: InspectorFieldId[] = [
-      'position',
-      'rotation',
-      'scale',
-      'objectVariant',
-      'objectSettings',
-      'objectRoute',
-      'objectPresence',
-      'objectType',
-      'objectRawSettings',
-      'objectRawPresence',
-      'checkpointEndpoints',
-      'checkpointRespawn',
-      'checkpointLinks',
-      'pathPointSettings',
-      'pathPointExtras',
-      'routeShape',
-      'routeNodeSettings',
-      'areaType',
-      'areaTargets',
-      'areaTuning',
-      'cameraBasics',
-      'cameraChain',
-      'respawnTuning',
-      'cannonSettings',
-      'battleFinishSettings',
-      'startPlayer',
-      'stageSettings',
-      'stageReserved',
-      'pathGroupLinks',
-    ];
-    expect(allFields.filter((field) => !claimed.has(field))).toEqual([]);
+  it('calls a gravity area a gravity field', () => {
+    const summary = describeKmpRecord({ section: 'AREA', index: 0, area: { type: 71 } });
+    expect(summary.typeName).toBe('Gravity field');
   });
 });
 
-describe('describeKmpRecord', () => {
-  it('describes an object with a 1-based ordinal and its transform capabilities', () => {
-    const summary = describeKmpRecord(entityOf('GOBJ', { index: 11, rotation: origin, scale: { x: 1, y: 1, z: 1 } }));
-    expect(summary.kind).toBe('object');
-    expect(summary.typeName).toBe('Object');
-    expect(summary.ordinal).toBe(12);
-    expect(summary.hasPosition).toBe(true);
-    expect(summary.hasRotation).toBe(true);
-    expect(summary.hasScale).toBe(true);
+describe('describeMultiSelection', () => {
+  it('counts records of one kind', () => {
+    const objects = Array.from({ length: 12 }, () => ({ section: 'GOBJ' }));
+    expect(describeMultiSelection(objects)).toEqual({ kind: 'object', title: '12 objects', typeName: 'Objects' });
   });
 
-  it('does not offer a position for the track settings record', () => {
-    const summary = describeKmpRecord(entityOf('STGI'));
-    expect(summary.hasPosition).toBe(false);
-    expect(summary.hasRotation).toBe(false);
-    expect(summary.hasScale).toBe(false);
+  it('lists the kinds when the selection mixes them', () => {
+    const mixed = [{ section: 'GOBJ' }, { section: 'CKPT' }, { section: 'JGPT' }];
+    expect(describeMultiSelection(mixed)).toEqual({ kind: 'unknown', title: '3 items', typeName: 'Objects, checkpoints and respawn points' });
   });
 });

@@ -5,10 +5,12 @@ import {
   beginGesture,
   cameraLookDelta,
   cameraModeForButton,
+  capturesOnPress,
   cursorForGesture,
   endsOnLostPointerCapture,
   isAdditiveSelection,
   isCollisionSnap,
+  isContextClick,
   movedBeyondSlop,
   readModifiers,
   shouldCommitOnEnd,
@@ -100,12 +102,32 @@ describe('camera gestures', () => {
   const perspective = { orthographic: false, mouseLookAllowed: true };
   const ortho = { orthographic: true, mouseLookAllowed: true };
 
-  it('turns in place with a perspective camera and orbits an orthographic one', () => {
+  it('uses the Unreal scheme in perspective views', () => {
+    const alt = { ...noModifiers, altKey: true };
     expect(cameraModeForButton('right', perspective)).toBe('look');
-    expect(cameraModeForButton('left', perspective)).toBe('look');
-    expect(cameraModeForButton('middle', perspective)).toBe('look');
-    expect(cameraModeForButton('right', ortho)).toBe('orbit');
+    expect(cameraModeForButton('left', perspective)).toBe('drive');
+    expect(cameraModeForButton('middle', perspective)).toBe('pan');
+    expect(cameraModeForButton('left', { ...perspective, modifiers: alt })).toBe('orbit');
+    expect(cameraModeForButton('right', { ...perspective, modifiers: alt })).toBe('dolly');
+    expect(cameraModeForButton('middle', { ...perspective, modifiers: alt })).toBe('pan');
+  });
+
+  it('pans orthographic views with every button and orbits them with Alt+left', () => {
+    expect(cameraModeForButton('left', ortho)).toBe('pan');
+    expect(cameraModeForButton('right', ortho)).toBe('pan');
     expect(cameraModeForButton('middle', ortho)).toBe('pan');
+    expect(cameraModeForButton('left', { ...ortho, modifiers: { ...noModifiers, altKey: true } })).toBe('orbit');
+  });
+
+  it('treats an unmoved right press as a context click and never captures it up front', () => {
+    const rightClick = gesture({ button: 'right' });
+    expect(isContextClick(rightClick, 'pointerup')).toBe(true);
+    expect(isContextClick({ ...rightClick, moved: true }, 'pointerup')).toBe(false);
+    expect(isContextClick(rightClick, 'escape')).toBe(false);
+    expect(isContextClick(gesture(), 'pointerup')).toBe(false);
+    expect(capturesOnPress('right')).toBe(false);
+    expect(capturesOnPress('left')).toBe(true);
+    expect(capturesOnPress('middle')).toBe(true);
   });
 
   it('refuses to move the camera while something else owns it', () => {
@@ -136,6 +158,9 @@ describe('camera gestures', () => {
 
   it('locks the pointer only for the right-button first-person look', () => {
     expect(usesPointerLock(gesture({ kind: 'camera', button: 'right', camera: 'look' }))).toBe(true);
+    // A right press promoted to a look once it travelled.
+    expect(usesPointerLock(gesture({ kind: 'select', button: 'right', camera: 'look' }))).toBe(true);
+    expect(usesPointerLock(gesture({ kind: 'select', button: 'right', camera: null }))).toBe(false);
     // A left-drag look uses capture and a cursor change, so it can never eat the user's mouse.
     expect(usesPointerLock(gesture({ kind: 'select', button: 'left', camera: 'look' }))).toBe(false);
     expect(usesPointerLock(gesture({ kind: 'camera', button: 'right', camera: 'orbit' }))).toBe(false);

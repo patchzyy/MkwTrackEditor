@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   createDefaultMaterialDoc,
   type GxMaterialDoc,
@@ -9,12 +9,15 @@ import {
   type ShaderGraphPreset,
 } from '../../lib/gxMaterial';
 import { MaterialInspector } from './MaterialInspector';
-import { MaterialOutliner } from './MaterialOutliner';
 import { ShaderGraphDock } from './ShaderGraphDock';
 import { StagesTable } from './StagesTable';
 import { addLayer } from './materialDoc';
-import { buildMaterialTree, listMaterialArchives } from './materialOutlinerModel';
-import type { TrackDocument } from '../../lib/track';
+import { setBlendMode } from './materialSimple';
+import { loadMaterialLibrary } from './materialLibrary';
+
+beforeAll(async () => {
+  await loadMaterialLibrary();
+});
 
 const noop = () => {};
 const ref: GxMaterialRef = { archivePath: 'course_model.brres', modelName: 'course', materialName: 'road' };
@@ -56,11 +59,12 @@ function renderInspector(
   materialRef: GxMaterialRef | null = ref,
   hasTrack = true,
   issues: MaterialIssue[] = [],
-  selection: { graph?: ShaderGraph; selectedNodeIds?: string[] } = {},
+  selection: { graph?: ShaderGraph; selectedNodeIds?: string[]; displayName?: string } = {},
 ): string {
   return renderToStaticMarkup(
     <MaterialInspector
       materialRef={materialRef}
+      displayName={selection.displayName}
       doc={doc}
       issues={issues}
       summary={null}
@@ -82,7 +86,7 @@ function renderInspector(
 /** A small graph with one node of each kind the Details panel treats differently. */
 function detailsGraph(): ShaderGraph {
   return {
-    version: 1,
+    version: 2,
     nodes: [
       { id: 'out', type: 'output', x: 400, y: 0 },
       { id: 'tex', type: 'texture', x: 0, y: 0, sampler: 0, texCoord: 0 },
@@ -102,33 +106,39 @@ function renderSelected(...selectedNodeIds: string[]): string {
 }
 
 describe('MaterialInspector', () => {
-  it('asks for a track before anything else', () => {
-    const markup = renderInspector(null, null, false);
-    expect(markup).toContain('No track loaded');
+  it('keeps the studio label in the header and node back button while retaining the real name', () => {
+    const selection = { graph: detailsGraph(), displayName: 'Lightmap (2)' };
+    const markup = renderInspector(docWithLayer(), ref, true, [], selection);
+    expect(markup).toContain('value="Lightmap (2)"');
+    expect(markup).toContain('title="road"');
+    expect(renderInspector(docWithLayer(), ref, true, [], { ...selection, selectedNodeIds: ['tex'] })).toContain('Lightmap (2)');
   });
 
+  it('asks for a file before anything else', () => {
+    const markup = renderInspector(null, null, false);
+    expect(markup).toContain('No file open');
+  });
   it('asks for a selection when a track is open but nothing is picked', () => {
     expect(renderInspector(null, null)).toContain('No material selected');
   });
 
-  it('shows the five plain-language sections for a selected material', () => {
+  it('shows Look, Textures, Appearance and a closed Advanced for a selected material', () => {
     const markup = renderInspector(docWithLayer());
-    for (const title of ['Textures', 'Transparency', 'Lighting', 'Colours', 'Surface']) {
-      expect(markup).toContain(title);
+    for (const title of ['Look', 'Textures', 'Appearance', 'Advanced']) {
+      expect(markup).toContain(`data-category="${title}"`);
     }
+    expect(markup).not.toContain('data-category="Colours"');
   });
-
   it('leads with the simple choices, in words', () => {
     const markup = renderInspector(docWithLayer());
-    for (const choice of ['Opaque', 'Cutout', 'Transparent', 'Two-sided']) {
+    for (const choice of ['Tint', 'Blend', 'Opaque', 'Cutout', 'See-through', 'Additive', 'Two-sided', 'Lit', 'Standard', 'Glow', 'Shiny']) {
       expect(markup).toContain(choice);
     }
     const texture = renderSelected('tex');
-    for (const choice of ['Repeat', 'Mirror', 'Clamp', 'Smooth', 'Pixelated', 'Environment map']) {
+    for (const choice of ['Repeat', 'Mirror', 'Clamp', 'Smooth', 'Pixelated']) {
       expect(texture).toContain(choice);
     }
   });
-
   it('keeps the hardware controls behind closed disclosures', () => {
     const markup = renderInspector(docWithLayer());
     // The Advanced blocks are collapsed, so their contents are not even rendered...
@@ -139,18 +149,14 @@ describe('MaterialInspector', () => {
     }
   });
 
-  it('shows only the colours the shader actually reads', () => {
-    // `sampleStage` reads no konst colour and no register, so there is nothing to show.
-    expect(renderInspector(docWithLayer())).toContain('No colours in the shader');
-
+  it('keeps hardware colour names out of the simple view', () => {
     const tinted = docWithLayer();
-    // Konst as the C input, selecting K1: exactly one swatch, named "Colour 2".
     tinted.tevStages = [{ ...tinted.tevStages[0], colorInC: 14, konstColorSel: 0x0d }];
     const markup = renderInspector(tinted);
-    expect(markup).toContain('Colour 2');
-    expect(markup).not.toContain('Colour 4');
+    for (const word of ['Colour 2', 'Colour 4', 'Start colour', 'No colours in the shader', 'Track lights']) {
+      expect(markup).not.toContain(word);
+    }
   });
-
   it('names the material and how much of the model it draws', () => {
     const markup = renderInspector(docWithLayer());
     expect(markup).toContain('road');
@@ -163,37 +169,42 @@ describe('MaterialInspector', () => {
     const doc = { ...docWithLayer(), cullMode: 0 as never, translucent: true, blend: { ...docWithLayer().blend, mode: 1 as never } };
     const markup = renderInspector(doc);
     // The name is the inspector's heading field, and the simple controls read the document.
-    expect(markup).toContain('value="road"');
+    expect(markup).toContain('value="Road"');
+    expect(markup).toContain('title="road"');
     expect(markup).toContain('Both sides');
-    expect(markup).toContain('See-through');
+    expect(markup).toContain('<option value="translucent" selected="">');
+    // A blended material gets the Translucency category.
+    expect(markup).toContain('Hides what is behind');
   });
 
-  it('lists the textures compactly when nothing in the graph is selected', () => {
+  it('shows one card per texture, with Replace and Save PNG and a closed Mapping', () => {
     const markup = renderSelected();
-    expect(markup).toContain('detailsTextureRow');
+    expect(markup).toContain('textureCard');
     expect(markup).toContain('asphalt');
-    // Categories, not uppercase section headers.
+    expect(markup).toContain('Replace');
+    expect(markup).toContain('Save PNG');
+    expect(markup).toContain('Mapping');
+    expect(markup).toContain('Add texture layer');
     expect(markup).toContain('detailsCategoryBar');
     expect(markup).not.toContain('Click a node in the shader graph');
-    // The per-texture settings are not dumped into the overview.
     expect(markup).not.toContain('Placement');
-    expect(markup).not.toContain('Save PNG');
   });
-
   it('shows one texture in full when its node is selected', () => {
     const markup = renderSelected('tex');
-    expect(markup).toContain('detailsCrumbs');
+    expect(markup).toContain('materialBackBar');
     expect(markup).toContain('Texture 1');
-    expect(markup).toContain('Placement');
-    expect(markup).toContain('45');
+    // Where it sits is the graph's: a summary of its coordinate nodes, not fields that would fight them.
+    expect(markup).toContain('Coordinates');
+    expect(markup).toContain('UV set 1, as the mesh has it');
+    expect(markup).not.toContain('Placement');
     expect(markup).toContain('Replace…');
     expect(markup).toContain('Save PNG');
     expect(markup).toContain('Drop an image to replace this texture');
     // The node's own fields follow the layer's.
     expect(markup).toContain('graphDetails');
     // The material sections are not shown for a node.
-    expect(markup).not.toContain('Transparency');
-    // The texgen fields live in the layer's own Advanced block, which starts closed.
+    expect(markup).not.toContain('Blend Mode');
+    // The generator is the Texture coordinate node's business, not the layer's.
     expect(markup).not.toContain('Generated as');
   });
 
@@ -211,15 +222,14 @@ describe('MaterialInspector', () => {
   });
 
   it('shows the lighting a vertex colour node reads', () => {
-    expect(renderSelected('vtx')).toContain('Shading');
+    expect(renderSelected('vtx')).toContain('Light from');
   });
 
   it('shows the material itself for the output node, as Unreal does', () => {
     const markup = renderSelected('out');
-    expect(markup).toContain('Transparency');
-    expect(markup).not.toContain('detailsCrumbs');
+    expect(markup).toContain('data-category="Appearance"');
+    expect(markup).not.toContain('materialBackBar');
   });
-
   it('counts a multi-selection and offers each node on its own', () => {
     const markup = renderSelected('tex', 'mul');
     expect(markup).toContain('2 nodes selected');
@@ -228,26 +238,22 @@ describe('MaterialInspector', () => {
   });
 
   it('ignores selected ids the graph no longer has', () => {
-    expect(renderSelected('gone')).toContain('Transparency');
+    expect(renderSelected('gone')).toContain('data-category="Appearance"');
   });
-
-  it('says so when a material has no layers and no colours', () => {
+  it('offers a texture layer when a material has none, and keeps lighting out of the way', () => {
     const markup = renderInspector({ ...createDefaultMaterialDoc('flat', 0), channels: [], samplers: [], tevStages: [] });
-    expect(markup).toContain('No textures');
-    expect(markup).toContain('No lighting channels');
-    expect(markup).toContain('No colours in the shader');
+    expect(markup).not.toContain('textureCard');
+    expect(markup).toContain('Add texture layer');
+    expect(markup).not.toContain('Light from');
   });
-
-  it('shows the defects the library reports, without blocking the edit', () => {
+  it('lists the defects the library reports under Advanced, without blocking the edit', () => {
     const markup = renderInspector(docWithLayer(), ref, true, [
       { code: 'stage.texmap', message: 'Stage 0 samples texture slot 3, which has no layer.' },
     ]);
     expect(markup).toContain('Stage 0 samples texture slot 3, which has no layer.');
-    expect(markup).toContain('materialIssues');
-    // A clean material shows no strip at all.
-    expect(renderInspector(docWithLayer())).not.toContain('materialIssues');
+    expect(markup).toContain('1 note');
+    expect(renderInspector(docWithLayer())).not.toContain('1 note');
   });
-
   it('hides the palette slot unless the layer samples a paletted texture', () => {
     // No textures are handed in, so no layer can be paletted.
     expect(renderInspector(docWithLayer())).not.toContain('Palette slot');
@@ -257,6 +263,119 @@ describe('MaterialInspector', () => {
     const markup = renderInspector(docWithLayer());
     for (const jargon of ['RASC', 'TEXC', 'KCSEL', 'LIN_MIP_LIN', 'INVSRCALPHA', 'CompareType', 'GX.']) {
       expect(markup).not.toContain(jargon);
+    }
+  });
+});
+
+/** A road that scrolls, with every coordinate and animation node wired in. */
+function animatedGraph(): ShaderGraph {
+  return {
+    version: 2,
+    nodes: [
+      { id: 'out', type: 'output', x: 600, y: 0 },
+      { id: 'uv', type: 'texCoord', x: -400, y: 0, source: { kind: 'uvSet', set: 0 }, tilingU: 2, tilingV: 2, offsetU: 0, offsetV: 0, rotation: 0 },
+      { id: 'pan', type: 'panner', x: -200, y: 0, speedU: 0.1, speedV: 0 },
+      { id: 'tex', type: 'texture', x: 0, y: 0, sampler: 0, texCoord: 0 },
+      { id: 'spin', type: 'rotator', x: -200, y: 120, speed: 45 },
+      {
+        id: 'wobble',
+        type: 'uvAnimation',
+        x: -200,
+        y: 240,
+        duration: 120,
+        loop: true,
+        tracks: { offsetU: { kind: 'keys', keys: [{ frame: 0, value: 0, tangent: 0 }, { frame: 120, value: 1, tangent: 0 }] } },
+      },
+      { id: 'book', type: 'flipbook', x: 0, y: 240, sampler: 0, texCoord: 0, duration: 60, loop: true, frames: [{ frame: 0, texture: 'asphalt', palette: '' }, { frame: 30, texture: 'asphalt', palette: '' }] },
+      {
+        id: 'pulse',
+        type: 'animatedColor',
+        x: 0,
+        y: 400,
+        target: { kind: 'konst', slot: 1 },
+        duration: 120,
+        loop: true,
+        keys: [{ frame: 0, color: { r: 1, g: 0, b: 0, a: 1 } }, { frame: 60, color: { r: 1, g: 1, b: 1, a: 1 } }],
+        animateRgb: true,
+        animateAlpha: false,
+      },
+    ],
+    edges: [
+      { id: 'e0', from: { node: 'uv', socket: 'uv' }, to: { node: 'pan', socket: 'uv' } },
+      { id: 'e1', from: { node: 'pan', socket: 'uv' }, to: { node: 'tex', socket: 'uv' } },
+      { id: 'e2', from: { node: 'tex', socket: 'rgb' }, to: { node: 'out', socket: 'color' } },
+    ],
+  };
+}
+
+function renderAnimated(...selectedNodeIds: string[]): string {
+  return renderInspector(docWithLayer(), ref, true, [], { graph: animatedGraph(), selectedNodeIds });
+}
+
+describe('MaterialInspector: coordinates and animation', () => {
+  it('summarises a texture\'s coordinate chain in words, source first', () => {
+    const markup = renderAnimated('tex');
+    expect(markup).toContain('UV set 1 · ×2 tiling');
+    expect(markup).toContain('Scrolls 0.1 tiles/s →');
+    expect(markup.indexOf('×2 tiling')).toBeLessThan(markup.indexOf('Scrolls'));
+  });
+
+  it('edits a texture coordinate in tiles and degrees, with the hardware behind Advanced', () => {
+    const markup = renderAnimated('uv');
+    for (const label of ['Comes from', 'Tiling', 'Offset', 'Rotation', 'Reflection (shiny)', 'Projected']) expect(markup).toContain(label);
+    expect(markup).not.toContain('Generated as');
+  });
+
+  it('edits a panner in tiles per second and says what it plays', () => {
+    const markup = renderAnimated('pan');
+    expect(markup).toContain('tiles/s');
+    expect(markup).toContain('Loop length');
+    expect(markup).toContain('Automatic');
+    // Without a compile there is nothing to report yet, and it says so plainly.
+    expect(markup).toContain('Not drawn yet');
+  });
+
+  it('edits a rotator in degrees per second', () => {
+    expect(renderAnimated('spin')).toContain('°/s');
+  });
+
+  it('lists what a UV animation moves and draws the keyed one as a curve', () => {
+    const markup = renderAnimated('wobble');
+    for (const label of ['Offset across', 'Offset down', 'Rotation', 'Tiling across', 'Tiling down', 'not moved', '2 keys']) expect(markup).toContain(label);
+    expect(markup).toContain('animCurve');
+    for (const preset of ['Linear', 'Smooth', 'Ease']) expect(markup).toContain(preset);
+    expect(markup).toContain('Loops every 2 s');
+  });
+
+  it('lists a flipbook\'s images with their times and a rate', () => {
+    const markup = renderAnimated('book');
+    expect(markup).toContain('Images per second');
+    expect(markup).toContain('Image 2 starts at');
+    expect(markup).toContain('Add image');
+    expect(markup).toContain('Loops every 1 s');
+  });
+
+  it('offers a texture of its own when another flipbook pages the same one differently', () => {
+    expect(renderAnimated('book')).not.toContain('Use texture 2');
+    const graph = animatedGraph();
+    graph.nodes.push({ id: 'book2', type: 'flipbook', x: 0, y: 600, sampler: 0, texCoord: 0, duration: 30, loop: true, frames: [{ frame: 0, texture: 'asphalt', palette: '' }] });
+    const markup = renderInspector(docWithLayer(), ref, true, [], { graph, selectedNodeIds: ['book'] });
+    expect(markup).toContain('A texture can only flip one way');
+    expect(markup).toContain('Use texture 2');
+  });
+
+  it('edits an animated colour as a gradient over time', () => {
+    const markup = renderAnimated('pulse');
+    expect(markup).toContain('Animated colour 2');
+    expect(markup).toContain('animGradientStrip');
+    expect(markup).toContain('linear-gradient');
+    expect(markup).toContain('Stop 2 colour');
+  });
+
+  it('never names an animation file, a texgen or a texture matrix', () => {
+    for (const id of ['tex', 'uv', 'pan', 'spin', 'wobble', 'book', 'pulse']) {
+      const markup = renderAnimated(id);
+      for (const jargon of ['SRT0', 'PAT0', 'CLR0', 'texgen', 'TEXMTX', 'Hermite', 'tangent']) expect(markup).not.toContain(jargon);
     }
   });
 });
@@ -281,7 +400,7 @@ function renderDock(
   tab: 'graph' | 'stages',
   open = true,
   doc: GxMaterialDoc | null = docWithLayer(),
-  extra: { graph?: ShaderGraph; presets?: ShaderGraphPreset[]; convertible?: boolean } = {},
+  extra: { graph?: ShaderGraph; presets?: ShaderGraphPreset[]; convertible?: boolean; hideHistory?: boolean } = {},
 ): string {
   return renderToStaticMarkup(
     <ShaderGraphDock
@@ -296,11 +415,12 @@ function renderDock(
       onChangeTab={noop}
       materialRef={doc ? ref : null}
       doc={doc}
-      graph={extra.graph ?? { version: 1, nodes: [{ id: 'o', type: 'output', x: 0, y: 0 }], edges: [] }}
+      graph={extra.graph ?? { version: 2, nodes: [{ id: 'o', type: 'output', x: 0, y: 0 }], edges: [] }}
       compiled={null}
       graphDrivesMaterial={false}
       presets={extra.presets ?? []}
       historyState={{ undo: 0, redo: 0 }}
+      hideHistory={extra.hideHistory}
       textures={[]}
       archivePath="course_model.brres"
       archiveBytes={null}
@@ -318,24 +438,20 @@ function renderDock(
 }
 
 describe('ShaderGraphDock', () => {
-  it('offers the Graph and Stages tabs', () => {
+  it('has no view tabs: the compiled steps are a toggle inside the graph', () => {
     const markup = renderDock('graph');
-    expect(markup).toContain('Graph');
-    expect(markup).toContain('Stages');
-    expect(markup).toContain('role="tablist"');
+    expect(markup).not.toContain('role="tablist"');
+    expect(markup).toContain('Show the steps the graph compiles to');
   });
-
-  it('marks the active tab and renders its panel', () => {
-    expect(renderDock('stages')).toContain('aria-label="TEV stages"');
-    expect(renderDock('graph')).toContain('aria-label="Shader graph"');
+  it('shows the steps beside the graph when the toggle is on', () => {
+    expect(renderDock('stages')).toContain('materialDockStages');
+    expect(renderDock('graph')).not.toContain('materialDockStages');
   });
-
-  it('shows the graph surface on the Graph tab and the table on the Stages tab', () => {
+  it('keeps the graph surface on screen with the steps open', () => {
     expect(renderDock('graph')).toContain('graphSurface');
     expect(renderDock('stages')).toContain('materialStagesTable');
-    expect(renderDock('stages')).not.toContain('graphSurface');
+    expect(renderDock('stages')).toContain('graphSurface');
   });
-
   it('reports the stage and texture count from the material when nothing has compiled yet', () => {
     expect(renderDock('graph')).toContain('1 stage · 1 texture');
   });
@@ -357,48 +473,45 @@ describe('ShaderGraphDock', () => {
     expect(markup).toContain('height:260px');
   });
 
-  it('offers the presets from one "Start from…" menu, on the graph tab only', () => {
+  it('offers the looks from one menu', () => {
     const presets: ShaderGraphPreset[] = [
-      { id: 'unlit-texture', title: 'Texture x vertex colour', description: 'What most road materials do.', samplerCount: 1, graph: { version: 1, nodes: [], edges: [] } },
+      { id: 'unlit-texture', title: 'Texture x vertex colour', description: 'What most road materials do.', samplerCount: 1, graph: { version: 2, nodes: [], edges: [] } },
     ];
     const markup = renderDock('graph', true, docWithLayer(), { presets });
-    expect(markup).toContain('Start from…');
+    expect(markup).toContain('Looks');
     expect(markup).toContain('aria-haspopup="menu"');
-    // No strip of chips eating the graph's height any more.
     expect(markup).not.toContain('materialPresetBar');
-    expect(renderDock('stages', true, docWithLayer(), { presets })).not.toContain('Start from…');
   });
-
-  it('keeps the graph tools in one toolbar: undo, redo, layout, frame, reset, help, fullscreen', () => {
+  it('keeps the graph tools in one toolbar, and leaves undo to a host that owns it', () => {
     const markup = renderDock('graph');
     expect(markup).toContain('role="toolbar"');
-    for (const name of ['Undo', 'Redo', 'Auto layout', 'Frame the whole graph', 'Reset: rebuild the graph', 'Controls and tips', 'Fullscreen graph']) {
+    for (const name of ['Undo', 'Redo', 'Auto layout', 'Frame the whole graph', 'Reset: rebuild the graph', 'Fullscreen graph']) {
       expect(markup).toContain(name);
     }
+    expect(markup).not.toContain('Controls and tips');
+    const hosted = renderDock('graph', true, docWithLayer(), { hideHistory: true });
+    expect(hosted).not.toContain('aria-label="Undo"');
+    expect(hosted).not.toContain('aria-label="Redo"');
   });
-
-  it('greets an empty graph with how to start, and the preset menu', () => {
+  it('greets an empty graph with the add-node button and the looks, no prose', () => {
     const presets: ShaderGraphPreset[] = [
-      { id: 'unlit-texture', title: 'Texture x vertex colour', description: 'What most road materials do.', samplerCount: 1, graph: { version: 1, nodes: [], edges: [] } },
+      { id: 'unlit-texture', title: 'Texture x vertex colour', description: 'What most road materials do.', samplerCount: 1, graph: { version: 2, nodes: [], edges: [] } },
     ];
     const markup = renderDock('graph', true, docWithLayer(), { presets });
     expect(markup).toContain('graphEmpty');
-    expect(markup).toContain('Right-click the grid to add a node');
     expect(markup).toContain('Add a node');
-    // A graph with something in it does not.
-    const graph: ShaderGraph = { version: 1, nodes: [{ id: 'tex', type: 'texture', sampler: 0, texCoord: 0, x: 0, y: 0 }, { id: 'o', type: 'output', x: 300, y: 0 }], edges: [] };
+    expect(markup).not.toContain('Right-click the grid');
+    const graph: ShaderGraph = { version: 2, nodes: [{ id: 'tex', type: 'texture', sampler: 0, texCoord: 0, x: 0, y: 0 }, { id: 'o', type: 'output', x: 300, y: 0 }], edges: [] };
     expect(renderDock('graph', true, docWithLayer(), { graph })).not.toContain('graphEmpty');
   });
-
-  it('shows how to move around in a hint strip', () => {
+  it('has no help card and no hint strip', () => {
     const markup = renderDock('graph');
-    expect(markup).toContain('graphHints');
-    expect(markup).toContain('Right-drag');
+    expect(markup).not.toContain('graphHints');
+    expect(markup).not.toContain('graphHelp');
   });
-
   it('types an unwired input value into the node itself, and hides it once wired', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         { id: 'tex', type: 'texture', sampler: 0, texCoord: 0, x: 0, y: 0 },
         { id: 'm', type: 'multiply', x: 200, y: 0, inputValues: { b: 0.5 } },
@@ -419,7 +532,7 @@ describe('ShaderGraphDock', () => {
 
   it('names the nodes after what they are, not after the hardware', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         { id: 'tex', type: 'texture', sampler: 0, texCoord: 0, x: 0, y: 0 },
         { id: 'vc', type: 'vertexColor', channel: 0, x: 0, y: 120 },
@@ -431,14 +544,30 @@ describe('ShaderGraphDock', () => {
     const markup = renderDock('graph', true, docWithLayer(), { graph });
     expect(markup).toContain('Texture 1');
     expect(markup).toContain('asphalt');
-    expect(markup).toContain('Vertex colour');
+    // The vertex colour node says what its lighting channel hands over: this material is lit.
+    expect(markup).toContain('Lighting');
     expect(markup).toContain('Colour 3');
     for (const jargon of ['TEXMAP', 'TEXCOORD', 'KCSEL', 'RASC']) expect(markup).not.toContain(jargon);
   });
 
+  it("names the Material node's pins for the shading model and the blend mode", () => {
+    const graph = (output: Record<string, unknown>) => ({ version: 2 as const, nodes: [{ id: 'o', type: 'output' as const, x: 0, y: 0, ...output }], edges: [] });
+    const unlit = renderDock('graph', true, docWithLayer(), { graph: graph({}) });
+    expect(unlit).toContain('Unlit · Opaque');
+    expect(unlit).toContain('Emissive');
+    // An opaque material ignores its alpha: the pin says so and is dimmed, but stays wireable.
+    expect(unlit).toContain('Opacity (not used)');
+    expect(unlit).toMatch(/graphSocket--alpha dimmed/);
+    const lit = renderDock('graph', true, setBlendMode(docWithLayer(), 'masked'), { graph: graph({ shadingModel: 'lit', lightingScale: 2 }) });
+    expect(lit).toContain('Lit · Masked');
+    expect(lit).toContain('Base Color');
+    expect(lit).toContain('Opacity Mask');
+    expect(lit).toContain('Light ×2');
+  });
+
   it('explains the read-only stage in the sentence the decompiler wrote', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         {
           id: 'raw',
@@ -460,7 +589,7 @@ describe('ShaderGraphDock', () => {
 
   it('offers to redraw a Special step the editor has since learned', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         { id: 'raw', type: 'rawStage', stage: sampleStage(), x: 0, y: 0 },
         { id: 'o', type: 'output', x: 300, y: 0 },
@@ -476,7 +605,7 @@ describe('ShaderGraphDock', () => {
 
   it('names the new nodes in words, and keeps their settings off the card', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         { id: 'sv', type: 'storedValue', slot: 'prev', x: 0, y: 0 },
         { id: 'aac', type: 'alphaAsColor', x: 160, y: 0 },
@@ -496,9 +625,24 @@ describe('ShaderGraphDock', () => {
     for (const jargon of ['APREV', 'CPREV', 'RASA', 'TEXA', 'COLOR_ZERO']) expect(markup).not.toContain(jargon);
   });
 
+  it('draws the coordinate and animation nodes as small cards that show their motion', () => {
+    const markup = renderDock('graph', true, docWithLayer(), { graph: animatedGraph() });
+    expect(markup).toContain('UV set 1 · ×2 tiling');
+    expect(markup).toContain('0.1 tiles/s');
+    expect(markup).toContain('graphPannerArrow moving');
+    expect(markup).toContain('graphRotatorGlyph');
+    expect(markup).toContain('graphSparkline');
+    expect(markup).toContain('graphGradientStrip');
+    expect(markup).toContain('Flipbook 1');
+    // Coordinates are their own wire type, with their own pin and wire colour.
+    expect(markup).toContain('graphSocket--uv');
+    expect(markup).toContain('graphWire--uv');
+    expect(markup).toContain('data-node-type="texCoord"');
+  });
+
   it('explains the read-only stage it cannot draw', () => {
     const graph: ShaderGraph = {
-      version: 1,
+      version: 2,
       nodes: [
         { id: 'raw', type: 'rawStage', stage: sampleStage(), x: 0, y: 0 },
         { id: 'o', type: 'output', x: 300, y: 0 },
@@ -508,102 +652,5 @@ describe('ShaderGraphDock', () => {
     const markup = renderDock('graph', true, docWithLayer(), { graph });
     expect(markup).toContain('Special step');
     expect(markup).toContain('cannot draw');
-  });
-});
-
-describe('MaterialOutliner', () => {
-  const track = {
-    archiveEntries: [
-      { type: 'file' as const, path: 'course_model.brres', data: new Uint8Array(4) },
-      { type: 'file' as const, path: 'vrcorn_model.brres', data: new Uint8Array(4) },
-    ],
-  } as unknown as TrackDocument;
-
-  function render(query = '', archives = new Map()): string {
-    return renderToStaticMarkup(
-      <MaterialOutliner
-        tree={buildMaterialTree(listMaterialArchives(track), archives, query)}
-        query={query}
-        onChangeQuery={noop}
-        expandedGroups={['course']}
-        onChangeExpandedGroups={noop}
-        expanded={['course_model.brres']}
-        onChangeExpanded={noop}
-        selected={null}
-        onSelect={noop}
-        onHover={noop}
-        loading={false}
-        error={null}
-        hasTrack
-      />,
-    );
-  }
-
-  it('groups the models as Course and Sky instead of file names', () => {
-    const markup = render();
-    expect(markup).toContain('All materials');
-    expect(markup).toContain('Course');
-    expect(markup).toContain('Sky');
-    expect(markup).not.toContain('vrcorn_model.brres');
-  });
-
-  it('shows an unopened archive as still loading', () => {
-    expect(render()).toContain('Reading');
-  });
-
-  it('keeps the Objects folder closed until it is opened', () => {
-    const withObject = {
-      archiveEntries: [
-        { type: 'file' as const, path: 'course_model.brres', data: new Uint8Array(4) },
-        { type: 'file' as const, path: 'itembox.brres', data: new Uint8Array(4) },
-      ],
-    } as unknown as TrackDocument;
-    const tree = buildMaterialTree(listMaterialArchives(withObject, [], new Map([['itembox.brres', 'Item Box']])), new Map(), '');
-    const outliner = (groups: string[]) =>
-      renderToStaticMarkup(
-        <MaterialOutliner
-          tree={tree}
-          query=""
-          onChangeQuery={noop}
-          expandedGroups={groups}
-          onChangeExpandedGroups={noop}
-          expanded={[]}
-          onChangeExpanded={noop}
-          selected={null}
-          onSelect={noop}
-          onHover={noop}
-          loading={false}
-          error={null}
-          hasTrack
-        />,
-      );
-    expect(outliner([])).toContain('Objects');
-    expect(outliner([])).not.toContain('Item Box');
-    expect(outliner(['objects'])).toContain('Item Box');
-  });
-
-  it('offers a search box', () => {
-    expect(render()).toContain('aria-label="Search materials"');
-  });
-
-  it('asks for a track when there is none', () => {
-    const markup = renderToStaticMarkup(
-      <MaterialOutliner
-        tree={[]}
-        query=""
-        onChangeQuery={noop}
-        expandedGroups={[]}
-        onChangeExpandedGroups={noop}
-        expanded={[]}
-        onChangeExpanded={noop}
-        selected={null}
-        onSelect={noop}
-        onHover={noop}
-        loading={false}
-        error={null}
-        hasTrack={false}
-      />,
-    );
-    expect(markup).toContain('No track loaded');
   });
 });

@@ -43,10 +43,22 @@ export const PLAYTEST_CONTROL_HINTS: ReadonlyArray<PlaytestControlHint> = [
   { action: 'Steer', keys: '← →  or  A D' },
   { action: 'Hop / drift', keys: 'Shift  (brakes when not accelerating)' },
   { action: 'Stand-still mini-turbo', keys: 'Hold accelerate + Shift, then release' },
-  { action: 'Trick', keys: 'E / Q' },
+  { action: 'Trick / wheelie up or down', keys: 'E / Q' },
   { action: 'Item', keys: 'C' },
   { action: 'Restart', keys: 'R' },
   { action: 'Exit', keys: 'Esc' },
+];
+
+/** The short key line the HUD shows for a few seconds when a session starts. */
+export const PLAYTEST_HUD_HINTS: ReadonlyArray<PlaytestControlHint> = [
+  { action: 'drive', keys: 'Space' },
+  { action: 'brake', keys: 'Z' },
+  { action: 'steer', keys: '← →' },
+  { action: 'drift', keys: 'Shift' },
+  { action: 'item', keys: 'C' },
+  { action: 'trick / wheelie', keys: 'E / Q' },
+  { action: 'restart', keys: 'R' },
+  { action: 'stop', keys: 'Esc' },
 ];
 
 /** Every code the session consumes, so the listener can swallow it before the editor sees it. */
@@ -67,6 +79,34 @@ export const PLAYTEST_KEY_CODES: ReadonlySet<string> = new Set([
 
 export function isPlaytestKeyCode(code: string): boolean {
   return PLAYTEST_KEY_CODES.has(code);
+}
+
+/** Keep short taps until a physics step sees them, even on displays faster than 60 Hz. */
+export class PlaytestKeyboard {
+  private readonly held = new Set<string>();
+  private readonly pending = new Set<string>();
+
+  press(code: string): void {
+    this.held.add(code);
+    this.pending.add(code);
+  }
+
+  release(code: string): void {
+    this.held.delete(code);
+  }
+
+  read(): PlaytestInput {
+    return playtestInputFromKeys(this.pending.size ? new Set([...this.held, ...this.pending]) : this.held);
+  }
+
+  consume(): void {
+    this.pending.clear();
+  }
+
+  clear(): void {
+    this.held.clear();
+    this.consume();
+  }
 }
 
 function anyPressed(pressed: ReadonlySet<string>, codes: readonly string[]): boolean {
@@ -112,6 +152,8 @@ const GAMEPAD_DRIFT_BUMPER = 5;
 const GAMEPAD_DRIFT_TRIGGER = 7;
 const GAMEPAD_DPAD_UP = 12;
 const GAMEPAD_DPAD_DOWN = 13;
+const GAMEPAD_DPAD_LEFT = 14;
+const GAMEPAD_DPAD_RIGHT = 15;
 
 export const PLAYTEST_GAMEPAD_DEAD_ZONE = 0.2;
 
@@ -141,6 +183,8 @@ export function playtestInputFromGamepad(
   if (!gamepad || gamepad.connected === false) return null;
   const trickUp = buttonPressed(gamepad, GAMEPAD_DPAD_UP);
   const trickDown = buttonPressed(gamepad, GAMEPAD_DPAD_DOWN);
+  const trickLeft = buttonPressed(gamepad, GAMEPAD_DPAD_LEFT);
+  const trickRight = buttonPressed(gamepad, GAMEPAD_DPAD_RIGHT);
   return {
     accelerate: buttonPressed(gamepad, GAMEPAD_ACCELERATE),
     brake: buttonPressed(gamepad, GAMEPAD_BRAKE),
@@ -149,7 +193,7 @@ export function playtestInputFromGamepad(
     stickX: applyDeadZone(gamepad.axes[0] ?? 0, deadZone),
     // Browsers report the Y axis positive-down; the contract wants up positive.
     stickY: applyDeadZone(-(gamepad.axes[1] ?? 0), deadZone),
-    trick: trickUp ? 'up' : trickDown ? 'down' : 'none',
+    trick: trickUp ? 'up' : trickDown ? 'down' : trickLeft ? 'left' : trickRight ? 'right' : 'none',
   };
 }
 

@@ -15,8 +15,12 @@
 
 import { BRRES_MODELS_GROUP, makeSubFileNameReader, readBrresRaw, writeBrres, type BrresRaw, type BrresSubFileRaw } from './brres/brresRaw';
 import { Mdl0Editor, type Mdl0DrawList, type Mdl0DrawOp } from './brres/mdl0Raw';
-import { internString } from './brres/stringPool';
-import { MATERIAL_FIELDS as MAT, MAT_LAYER_SIZE } from './gxMaterial/materialCodec';
+import { materialFields, MATERIAL_FIELDS as MAT, MAT_LAYER_SIZE, TEV_BLOCK_SIZE } from './brres/mdl0Material';
+import { internString, isStringRecord } from './brres/stringPool';
+import { MAT_DL_SIZE } from './gxMaterial/gxRegisters';
+import { renameMaterialAnimations } from './gxMaterial/materialAnim';
+import { deriveStringRefs } from './gxMaterial/materialAnimRaw';
+import { GX_LIMITS } from './gxMaterial/materialCodec';
 
 /** One draw call of a model. */
 export interface ModelSlot {
@@ -241,12 +245,16 @@ export function setDrawOpMaterialDetailed(brres: Uint8Array, modelName: string, 
     : [...toOps, target, ...keptFrom];
   const indexMap = locations.map((location) => order.indexOf(location));
 
+  return { bytes: writeModel(raw, subFile, editor), changed: true, drawOpIndex: indexMap[drawOpIndex], moved: true, indexMap };
+}
+
+function writeModel(raw: BrresRaw, subFile: BrresSubFileRaw, editor: Mdl0Editor): Uint8Array {
   const finished = editor.finish();
   if (finished.data.length !== subFile.data.length) declareNamesBefore(raw, subFile);
   subFile.data = finished.data;
   subFile.stringRefs = finished.stringRefs;
   for (const ref of finished.stringRefs) internString(raw.pool, ref.value);
-  return { bytes: writeBrres(raw), changed: true, drawOpIndex: indexMap[drawOpIndex], moved: true, indexMap };
+  return writeBrres(raw);
 }
 
 /**
@@ -259,11 +267,103 @@ function declareNamesBefore(raw: BrresRaw, grown: BrresSubFileRaw): void {
   for (let i = 0; i < index; i++) {
     const subFile = raw.layout[i];
     if (subFile.stringRefs !== null) continue;
-    if (subFile.magic !== 'MDL0') {
-      throw new MaterialSlotError(`This archive stores "${subFile.name}" ahead of the model, so the draw call cannot change pass here.`);
+    const refs = deriveStringRefs(raw, subFile);
+    if (!refs) {
+      throw new MaterialSlotError(`This archive stores "${subFile.name}" ahead of the model, so the model cannot grow here.`);
     }
-    subFile.stringRefs = new Mdl0Editor(subFile.data, makeSubFileNameReader(raw, subFile)).collectStringRefs();
+    subFile.stringRefs = refs;
   }
+}
+
+/** Adds an independent material and shader. Draw calls and texture resources stay as they are. */
+export function duplicateModelMaterial(
+  bytes: Uint8Array,
+  modelName: string,
+  materialName: string,
+): { bytes: Uint8Array; materialName: string } {
+  try {
+    return copyMaterial(readBrresRaw(bytes), modelName, materialName);
+  } catch (error) {
+    if (error instanceof MaterialSlotError) throw error;
+    throw new MaterialSlotError(error instanceof Error ? error.message : 'Invalid material data.', { cause: error });
+  }
+}
+
+function copyMaterial(raw: BrresRaw, modelName: string, materialName: string) {
+  const { subFile, editor } = openModel(raw, modelName);
+  const MAT = materialFields(editor.version);
+  const materials = editor.getDic('material')?.entries ?? [];
+  const shaders = editor.getDic('tev')?.entries ?? [];
+  const source = materials.find((entry) => entry.name === materialName);
+  if (!source) throw new MaterialSlotError(`Model "${modelName}" has no material called "${materialName}".`);
+  if (materials.some((entry) => entry !== source && entry.name === materialName)) {
+    throw new MaterialSlotError(`Model "${modelName}" has multiple materials called "${materialName}".`);
+  }
+  if (materials.length >= 0xffff || shaders.length >= 0xffff) throw new MaterialSlotError('The material or shader dictionary is full.');
+
+  const { offset } = source;
+  const data = editor.data;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (offset < 0 || offset + MAT.layerTable > data.length) throw new MaterialSlotError(`Material "${materialName}" is truncated.`);
+  const size = view.getUint32(offset + MAT.size);
+  const dl = view.getUint32(offset + MAT.dlOffset);
+  const count = view.getUint32(offset + MAT.numLayers);
+  const layers = view.getUint32(offset + MAT.layerOffset);
+  if (offset + size > data.length || dl < MAT.layerTable || dl + MAT_DL_SIZE > size || (offset + dl) % 32 !== 0) {
+    throw new MaterialSlotError(`Material "${materialName}" has an invalid display list.`);
+  }
+  if (count > GX_LIMITS.samplers || (count > 0 && (layers % 4 || layers < MAT.layerTable || layers + count * MAT_LAYER_SIZE > dl))) {
+    throw new MaterialSlotError(`Material "${materialName}" has an invalid sampler table.`);
+  }
+  const shader = offset + view.getUint32(offset + MAT.tevOffset);
+  if (shader < offset + size || shader + TEV_BLOCK_SIZE > data.length || view.getUint32(shader) !== TEV_BLOCK_SIZE ||
+      !shaders.some((entry) => entry.offset === shader)) {
+    throw new MaterialSlotError(`Material "${materialName}" has a missing or invalid TEV shader.`);
+  }
+  const owners = new Set(materials.map((entry) => entry.offset));
+  const checked = new Set<number>();
+  for (let i = 0; i < count; i++) {
+    const at = offset + layers + i * MAT_LAYER_SIZE;
+    for (const [kind, field] of [['texture', 0], ['palette', 4]] as const) {
+      const relative = view.getInt32(at + field);
+      if (!relative) continue;
+      const name = editor.readNameAt(at + relative);
+      if (!name || !isStringRecord(raw.sourceFile, subFile.sourceOffset + at + relative)) {
+        throw new MaterialSlotError(`Sampler ${i + 1} has an invalid ${kind} name.`);
+      }
+      const entries = editor.getDic(kind)?.entries ?? [];
+      const links = entries.filter((entry) => entry.name === name);
+      if (links.length > 1 || (!links.length && entries.length >= 0xffff)) {
+        throw new MaterialSlotError(`Cannot add a link for ${kind} "${name}".`);
+      }
+      if (links.length === 0) continue;
+      const block = links[0].offset;
+      if (checked.has(block)) continue;
+      checked.add(block);
+      const damaged = () => new MaterialSlotError(`The ${kind} "${name}" has a damaged material link table.`);
+      if (block < 0 || block % 4 || block + 4 > data.length) throw damaged();
+      const n = view.getUint32(block);
+      if (block + 4 + n * 8 > data.length) throw damaged();
+      for (let j = 0; j < n; j++) {
+        const owner = block + view.getInt32(block + 4 + j * 8);
+        const sampler = block + view.getInt32(block + 8 + j * 8);
+        if (!owners.has(owner)) throw damaged();
+        const index = (sampler - owner - view.getUint32(owner + MAT.layerOffset)) / MAT_LAYER_SIZE;
+        if (!Number.isInteger(index) || index < 0 || index >= view.getUint32(owner + MAT.numLayers) ||
+            sampler + MAT_LAYER_SIZE > owner + view.getUint32(owner) || sampler + MAT_LAYER_SIZE > data.length) throw damaged();
+      }
+    }
+  }
+
+  // Animation entries share names across models, so reserve names across the whole archive.
+  const taken = new Set([...materials, ...shaders].map((entry) => entry.name));
+  const base = materialName.replace(/ Copy(?: \d+)?$/, '') + ' Copy';
+  let name = base;
+  for (let n = 2; raw.pool.offsets.has(name) || taken.has(name); n++) name = `${base} ${n}`;
+  editor.appendMaterialCopy(editor, offset, name);
+  const copy = writeModel(raw, subFile, editor);
+  const animations = renameMaterialAnimations(copy, materialName, name, { keepOld: true });
+  return { bytes: animations.brres, materialName: name };
 }
 
 /** `setDrawOpMaterialDetailed`, returning just the new archive bytes. */

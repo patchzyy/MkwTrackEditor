@@ -19,13 +19,29 @@
 // konst, the swap tables, the indirect setup — come from `node.stageTemplate` when there is one.
 // That is what lets `compileShaderGraph(decompileShader(m), m)` reproduce a retail material's
 // stages exactly rather than approximately.
+//
+// Texture coordinates (`uv` wires) never reach a stage. With a `GraphCompileContext`, the chains
+// wired into texture `uv` inputs, the flipbooks and the animated colours are lowered first by
+// `lowerAnimation` (`graphAnimation.ts`) into generators, texture matrices, layers and animation
+// entries; the stages here then bind the generator each texture was given. Without a context the
+// compile is TEV-only, exactly as before coordinates were nodes: a texture binds the generator
+// its chain was decompiled from, or `texCoord` when it has none.
+//
+// Before any of that, the compile pipeline (compilePipeline.ts) rewrites what exists only for the
+// author: reroutes are spliced out, macro nodes replaced by their expansion, and so on. The
+// compiler below only ever sees nodes it can lower, and the pipeline maps what it reports back to
+// the node on the canvas.
 
 import * as GX from '../../../vendor/noclip.website/src/gx/gx_enum';
 import { createPassThroughStage } from './defaults';
-import { inlineInputValue } from './graphLiterals';
-import { GRAPH_NODE_SOCKETS } from './types';
+import { freeInlineValue, inlineInputValue } from './graphLiterals';
+import { distortionBindingFromTemplate, isCoordinateConsumer, lowerAnimation, reachableNodes, resolveChain } from './graphAnimation';
+import type { CoordinateChain, CoordinatePassResult } from './graphAnimation';
+import { graphNodeSpec, isPolymorphicNodeType, nodeCore, nodeTypeEmitsStage } from './nodes';
+import type { NodeLowerApi, NodeOperand, NodeStageOptions } from './nodes';
 import type {
   CompiledShader,
+  GraphCompileContext,
   GraphDiagnostic,
   GraphEdge,
   GraphNode,
@@ -35,6 +51,8 @@ import type {
   ShaderGraph,
 } from './types';
 import { GX_LIMITS } from './materialCodec';
+import { allocateSwapTables, mergeSwapLanes, type SwapLanes, type SwapStageInput } from './swapTables';
+import type { GraphChannel } from './nodes/math';
 
 const MAX_STAGES = GX_LIMITS.tevStages;
 
@@ -62,6 +80,60 @@ interface Bindings {
   /** `GX.KonstColorSel` in the colour pipeline, `GX.KonstAlphaSel` in the alpha one. */
   konstSel?: number;
   indirect?: IndirectBinding;
+  /**
+   * Swap-table lanes a channel node (Break out channels, Swizzle) needs from the texture / raster
+   * read: a *requirement*. Only these make the compiler choose a swap table (`swapTables.ts`).
+   */
+  texSwap?: SwapLanes;
+  rasSwap?: SwapLanes;
+  /**
+   * The lanes a plain read uses (`TEXC` reads R, G, B; `TEXA` reads A). They ask for nothing on
+   * their own — a stage with no requirement keeps the table its template names, which is what keeps
+   * decompiled graphs exact — but a requirement on the same stage has to agree with them.
+   */
+  texRead?: SwapLanes;
+  rasRead?: SwapLanes;
+}
+
+const IDENTITY_RGB: SwapLanes = [0, 1, 2, undefined] as unknown as SwapLanes;
+const IDENTITY_A: SwapLanes = [undefined, undefined, undefined, 3] as unknown as SwapLanes;
+const CHANNEL_INDEX: Record<GraphChannel, number> = { r: 0, g: 1, b: 2, a: 3 };
+const laneSplat = (channel: GraphChannel): SwapLanes => {
+  const index = CHANNEL_INDEX[channel];
+  return [index, index, index, undefined] as unknown as SwapLanes;
+};
+const laneAlpha = (channel: GraphChannel): SwapLanes => [undefined, undefined, undefined, CHANNEL_INDEX[channel]] as unknown as SwapLanes;
+
+/** Whether the swap lanes of a set of bindings can be met by one table. */
+function swapAgrees(bindings: readonly Bindings[], hardKey: 'texSwap' | 'rasSwap', softKey: 'texRead' | 'rasRead'): boolean {
+  let hard: SwapLanes | undefined;
+  let soft: SwapLanes | undefined;
+  for (const entry of bindings) {
+    const merged = mergeSwapLanes(hard, entry[hardKey]);
+    if (merged === null) return false;
+    hard = merged;
+    soft = mergeSwapLanes(soft, entry[softKey]) ?? soft;
+  }
+  return !hard || mergeSwapLanes(hard, soft) !== null;
+}
+
+/** What one more operand's bindings would clash with in a half that has `merged` so far. */
+function bindingConflict(merged: Bindings, next: Bindings): boolean {
+  for (const key of ['texture', 'channel', 'konstSel', 'indirect'] as const) {
+    if (merged[key] === undefined || next[key] === undefined) continue;
+    if (JSON.stringify(merged[key]) !== JSON.stringify(next[key])) return true;
+  }
+  return !swapAgrees([merged, next], 'texSwap', 'texRead') || !swapAgrees([merged, next], 'rasSwap', 'rasRead');
+}
+
+function mergeBindingsInto(merged: Bindings, next: Bindings): void {
+  for (const key of ['texture', 'channel', 'konstSel', 'indirect'] as const) {
+    if (merged[key] === undefined && next[key] !== undefined) (merged as Record<string, unknown>)[key] = next[key];
+  }
+  for (const key of ['texSwap', 'rasSwap', 'texRead', 'rasRead'] as const) {
+    const lanes = mergeSwapLanes(merged[key], next[key]);
+    if (lanes) merged[key] = lanes;
+  }
 }
 
 /** One half of a TEV stage: the colour side or the alpha side. */
@@ -76,6 +148,8 @@ interface HalfOp {
   template?: GxTevStageDoc;
   /** Set by the decompiler so the two halves of one original stage find each other again. */
   group?: number;
+  /** The nodes whose work this half is, for `CompiledShader.nodeStages`. */
+  nodes?: string[];
 }
 
 interface Slot {
@@ -126,10 +200,22 @@ const COLOR_REGISTER_ALPHA_INPUT: Record<GX.Register, GX.CC> = {
 const KONST_COLOR_FOR_SLOT = [GX.KonstColorSel.KCSEL_K0, GX.KonstColorSel.KCSEL_K1, GX.KonstColorSel.KCSEL_K2, GX.KonstColorSel.KCSEL_K3];
 const KONST_ALPHA_FOR_SLOT = [GX.KonstAlphaSel.KASEL_K0_A, GX.KonstAlphaSel.KASEL_K1_A, GX.KonstAlphaSel.KASEL_K2_A, GX.KonstAlphaSel.KASEL_K3_A];
 
-const MATH_TYPES = new Set(['multiply', 'add', 'subtract', 'lerp', 'scale', 'compare', 'rawStage']);
+// The pipeline (`compilePipeline.ts`) is the entry point; it is re-exported here because this is
+// where callers have always found it.
+export { compileShaderGraph } from './compilePipeline';
 
-export function compileShaderGraph(graph: ShaderGraph, material: GxMaterialDoc): CompiledShader {
-  return new Compiler(graph, material).run();
+/**
+ * The TEV lowering on its own, for a graph the compile passes have already rewritten: no reroutes,
+ * no macros. `displayName` is how messages name a node (the pipeline passes one that names the
+ * node on the canvas). Call `compileShaderGraph` instead unless you are the pipeline.
+ */
+export function lowerShaderGraph(
+  graph: ShaderGraph,
+  material: GxMaterialDoc,
+  context?: GraphCompileContext,
+  displayName?: (node: GraphNode) => string,
+): CompiledShader {
+  return new Compiler(graph, material, context, displayName).run();
 }
 
 function emptyUsage(): CompiledShader['usage'] {
@@ -161,9 +247,24 @@ class Compiler {
   private lastPlaced: HalfOp | undefined;
   /** Nodes whose stage this pipeline has already emitted, including the ones fused into a parent. */
   private emittedNodes = new Set<string>();
+  /** The coordinate chain behind each texture / flipbook, and the generator it binds. */
+  private chains = new Map<string, CoordinateChain>();
+  private texCoordOf = new Map<string, number>();
+  private animation: CoordinatePassResult | null = null;
 
-  constructor(private readonly graph: ShaderGraph, private readonly material: GxMaterialDoc) {
+  constructor(
+    private readonly graph: ShaderGraph,
+    private readonly material: GxMaterialDoc,
+    private readonly context?: GraphCompileContext,
+    /** How a message names a node; the node on the canvas when the graph was flattened. */
+    private readonly displayName: (node: GraphNode) => string = (node) => node.label ?? graphNodeSpec(node.type).title,
+  ) {
     for (const node of graph.nodes) this.nodes.set(node.id, node);
+  }
+
+  /** A node type's generic title, for messages about one of its sockets. */
+  private typeTitle(node: GraphNode | undefined): string {
+    return graphNodeSpec(node?.type ?? 'output').title;
   }
 
   public run(): CompiledShader {
@@ -173,6 +274,7 @@ class Compiler {
       return this.result();
     }
     this.checkEdges();
+    this.prepareCoordinates();
 
     const colorRoot = this.incoming(output.id, 'color');
     const alphaRoot = this.incoming(output.id, 'alpha');
@@ -191,12 +293,120 @@ class Compiler {
   }
 
   private result(): CompiledShader {
-    const ok = !this.failed && !this.diagnostics.some((diagnostic) => diagnostic.severity === 'error');
-    const tevStages = ok ? this.slots.map((slot) => assembleStage(slot)) : [];
+    const lowered = !this.failed && !this.diagnostics.some((diagnostic) => diagnostic.severity === 'error');
+    const assembled = lowered ? this.slots.map((slot) => assembleStage(slot)) : [];
+    // Choosing swap tables can still fail (more shuffles than tables), so `ok` is decided after it.
+    const swapTables = lowered ? this.assignSwapTables(assembled) : null;
+    const ok = lowered && !this.failed;
+    const tevStages = ok ? assembled : [];
     for (const key of Object.keys(this.usage) as Array<keyof CompiledShader['usage']>) {
       this.usage[key] = [...new Set(this.usage[key])].sort((a, b) => a - b);
     }
-    return { tevStages, diagnostics: this.diagnostics, ok, usage: this.usage };
+    const compiled: CompiledShader = { tevStages, diagnostics: this.diagnostics, ok, usage: this.usage };
+    if (ok && swapTables) compiled.swapTables = swapTables;
+    if (ok) compiled.nodeStages = this.nodeStages();
+    if (ok && this.animation) {
+      compiled.materialPatch = this.animation.patch;
+      compiled.animations = this.animation.animations;
+      compiled.textureCoordinates = Object.fromEntries(this.texCoordOf);
+    }
+    return compiled;
+  }
+
+  /**
+   * Gives every stage that shuffles channels (Break out channels, Swizzle, Desaturation) a swap
+   * table, and returns the material's tables when one had to change. A stage with no requirement
+   * keeps the table it names; when no stage has one at all, nothing here runs.
+   */
+  private assignSwapTables(stages: GxTevStageDoc[]): GxMaterialDoc['swapTables'] | null {
+    const requirement = (slot: Slot, hard: 'texSwap' | 'rasSwap', soft: 'texRead' | 'rasRead'): SwapLanes | undefined => {
+      const halves = [slot.color?.bindings, slot.alpha?.bindings].filter((entry): entry is Bindings => entry !== undefined);
+      let lanes: SwapLanes | undefined;
+      for (const half of halves) lanes = mergeSwapLanes(lanes, half[hard]) ?? lanes;
+      if (!lanes) return undefined;
+      for (const half of halves) lanes = mergeSwapLanes(lanes, half[soft]) ?? lanes;
+      return lanes;
+    };
+    if (!this.slots.some((slot) => requirement(slot, 'texSwap', 'texRead') || requirement(slot, 'rasSwap', 'rasRead'))) return null;
+    const readsAny = (stage: GxTevStageDoc, colour: number[], alpha: number) =>
+      [stage.colorInA, stage.colorInB, stage.colorInC, stage.colorInD].some((input) => colour.includes(input))
+      || [stage.alphaInA, stage.alphaInB, stage.alphaInC, stage.alphaInD].includes(alpha);
+    const inputs: SwapStageInput[] = this.slots.map((slot, index) => ({
+      tex: requirement(slot, 'texSwap', 'texRead'),
+      ras: requirement(slot, 'rasSwap', 'rasRead'),
+      texTable: stages[index].texSwapTable,
+      rasTable: stages[index].rasSwapTable,
+      readsTex: readsAny(stages[index], [GX.CC.TEXC, GX.CC.TEXA], GX.CA.TEXA),
+      readsRas: readsAny(stages[index], [GX.CC.RASC, GX.CC.RASA], GX.CA.RASA),
+    }));
+    const allocation = allocateSwapTables(this.material.swapTables, inputs);
+    if (allocation.error) {
+      this.error(allocation.error, undefined);
+      return null;
+    }
+    stages.forEach((stage, index) => {
+      stage.texSwapTable = allocation.texTable[index];
+      stage.rasSwapTable = allocation.rasTable[index];
+    });
+    return allocation.changed ? (allocation.tables.map((table) => [...table]) as GxMaterialDoc['swapTables']) : null;
+  }
+
+  /** Which stages each node put work on, read off the halves after the slots took their final order. */
+  private nodeStages(): Record<string, number[]> {
+    const stages: Record<string, number[]> = {};
+    this.slots.forEach((slot, index) => {
+      for (const half of [slot.color, slot.alpha]) {
+        for (const id of half?.nodes ?? []) {
+          const list = (stages[id] ??= []);
+          if (!list.includes(index)) list.push(index);
+        }
+      }
+    });
+    return stages;
+  }
+
+  /**
+   * Which generator each texture binds. With a context the coordinate chains, flipbooks and
+   * animated colours are lowered here, before any stage exists, so a stage can name the generator
+   * its texture was given. Without one nothing but the TEV is compiled: a texture reads the
+   * generator its chain was decompiled from, or its `texCoord`.
+   */
+  private prepareCoordinates(): void {
+    const incoming = (node: string, socket: string) => this.incoming(node, socket);
+    if (this.context) {
+      const sink = {
+        error: (message: string, nodeId?: string, edgeId?: string) => this.error(message, nodeId, edgeId),
+        warn: (message: string, nodeId?: string, edgeId?: string) => this.warn(message, nodeId, edgeId),
+      };
+      this.animation = lowerAnimation(this.graph, this.material, this.context, sink, incoming);
+      this.chains = this.animation.chains;
+      this.texCoordOf = this.animation.texCoordOf;
+      for (const id of this.animation.used) this.lowered.add(id);
+      return;
+    }
+    const reached = reachableNodes(this.graph);
+    for (const node of this.graph.nodes) {
+      // A card the decompiler kept for its animation alone is the animation; without a context
+      // there is nothing to write, but it is not dangling either.
+      if (node.unusedResult === true && (node.type === 'flipbook' || node.type === 'animatedColor')) this.lowered.add(node.id);
+      if (!reached.has(node.id) || !isCoordinateConsumer(node)) continue;
+      const chain = resolveChain(this.graph, node, incoming);
+      this.chains.set(node.id, chain);
+      for (const problem of chain.problems) this.error(problem.message, problem.nodeId, problem.edgeId);
+      for (const entry of chain.nodes) this.lowered.add(entry.id);
+      if (chain.warp) this.lowered.add(chain.warp.id);
+      this.texCoordOf.set(node.id, chain.template?.index ?? node.texCoord);
+    }
+  }
+
+  /** The generator a texture or flipbook node binds. */
+  private coordinateOf(node: GraphNode & { texCoord: number }): number {
+    return this.texCoordOf.get(node.id) ?? node.texCoord;
+  }
+
+  /** The generators the compiled material will have, for the "you only have N" warnings. */
+  private texGenCount(): number {
+    return this.animation ? this.animation.patch.texGens.length : this.material.texGens.length;
   }
 
   // ------------------------------------------------------------------------------ graph helpers
@@ -224,12 +434,12 @@ class Compiler {
         this.error('A wire connects a node that is not in this shader.', undefined, edge.id);
         continue;
       }
-      if (!GRAPH_NODE_SOCKETS[from.type].outputs.some((socket) => socket.name === edge.from.socket)) {
-        this.error(`"${GRAPH_NODE_SOCKETS[from.type].title}" has no output called "${edge.from.socket}".`, from.id, edge.id);
+      if (!graphNodeSpec(from.type).outputs.some((socket) => socket.name === edge.from.socket)) {
+        this.error(`"${this.typeTitle(from)}" has no output called "${edge.from.socket}".`, from.id, edge.id);
         continue;
       }
-      if (!GRAPH_NODE_SOCKETS[to.type].inputs.some((socket) => socket.name === edge.to.socket)) {
-        this.error(`"${GRAPH_NODE_SOCKETS[to.type].title}" has no input called "${edge.to.socket}".`, to.id, edge.id);
+      if (!graphNodeSpec(to.type).inputs.some((socket) => socket.name === edge.to.socket)) {
+        this.error(`"${this.typeTitle(to)}" has no input called "${edge.to.socket}".`, to.id, edge.id);
         continue;
       }
       const key = `${edge.to.node}:${edge.to.socket}`;
@@ -241,9 +451,9 @@ class Compiler {
   /** Nodes that exist but cannot reach the output do nothing; say so instead of failing. */
   private reportDanglingNodes(): void {
     for (const node of this.graph.nodes) {
-      if (node.type === 'output' || node.type === 'comment') continue;
+      if (node.type === 'output' || nodeCore(node.type)?.inert) continue;
       if (this.lowered.has(node.id)) continue;
-      this.warn(`"${node.label ?? GRAPH_NODE_SOCKETS[node.type].title}" is not wired to the material output, so it does nothing.`, node.id);
+      this.warn(`"${this.displayName(node)}" is not wired to the material output, so it does nothing.`, node.id);
     }
   }
 
@@ -264,6 +474,7 @@ class Compiler {
     // Slots the graph names by hand have to survive; the spill allocator never takes one.
     for (const node of this.graph.nodes) {
       if (node.type === 'register') this.reservedRegisters.add(registerOfSlot(node.slot));
+      if (node.type === 'animatedColor' && node.target.kind === 'register') this.reservedRegisters.add(registerOfSlot(node.target.slot));
       if (node.type === 'storedValue' && node.slot !== 'prev') this.reservedRegisters.add(registerOfSlot(node.slot));
       const requested = (node as { outputRegister?: 'prev' | 0 | 1 | 2 }).outputRegister;
       if (requested !== undefined && requested !== 'prev') this.reservedRegisters.add(registerOfSlot(requested));
@@ -276,6 +487,7 @@ class Compiler {
       if (!result.produced) {
         const zero = this.literal(0);
         this.place({
+          nodes: [root.from.node],
           inputs: [zero.input, zero.input, zero.input, result.input],
           op: GX.TevOp.ADD,
           bias: GX.TevBias.ZERO,
@@ -379,7 +591,9 @@ class Compiler {
   private lowerInput(nodeId: string, socket: string): Operand {
     const edge = this.incoming(nodeId, socket);
     if (edge) return this.lowerEdgeValue(edge, nodeId, socket);
-    return this.literal(inlineInputValue(this.nodes.get(nodeId)!, socket));
+    // The pipeline's `allocateConstants` pass turns every non-free value into a konst read, so what
+    // is still inline here is 0, ½ or 1; `freeInlineValue` only guards a direct call.
+    return this.literal(freeInlineValue(inlineInputValue(this.nodes.get(nodeId)!, socket)));
   }
 
   private lowerEdgeValue(edge: GraphEdge, toNode: string, toSocket: string): Operand {
@@ -388,9 +602,12 @@ class Compiler {
     const sourceType = this.socketDomain(from, edge.from.socket);
     if (sourceType !== this.domain) {
       const to = this.nodes.get(toNode);
+      const what = (type: Domain) => (type === 'rgb' ? 'a colour' : type === 'alpha' ? 'an alpha' : 'a texture coordinate');
       this.error(
-        `"${GRAPH_NODE_SOCKETS[from.type].title}.${edge.from.socket}" is ${sourceType === 'rgb' ? 'a colour' : 'an alpha'} value, ` +
-        `but "${GRAPH_NODE_SOCKETS[to?.type ?? 'output'].title}.${toSocket}" takes ${this.domain === 'rgb' ? 'a colour' : 'an alpha'} one.`,
+        sourceType === 'uv'
+          ? `"${this.typeTitle(from)}" makes a texture coordinate; wire it into a texture's UV input, not into "${this.typeTitle(to)}.${toSocket}".`
+          : `"${this.typeTitle(from)}.${edge.from.socket}" is ${what(sourceType)} value, ` +
+            `but "${this.typeTitle(to)}.${toSocket}" takes ${what(this.domain)} one.`,
         from.id,
         edge.id,
       );
@@ -401,18 +618,26 @@ class Compiler {
 
   /** A source node's socket has a fixed type; a math node takes the type of the pipeline. */
   private socketDomain(node: GraphNode, socket: string): Domain {
-    if (MATH_TYPES.has(node.type) && node.type !== 'rawStage') return this.domain;
+    if (isPolymorphicNodeType(node.type)) return this.domain;
+    // Break out's channels are one number each: grey in a colour input, an alpha in an alpha one.
+    if (graphNodeSpec(node.type).outputs.find((output) => output.name === socket)?.adapts) return this.domain;
     if (node.type === 'rawStage') return socket === 'alpha' ? 'alpha' : 'rgb';
-    return GRAPH_NODE_SOCKETS[node.type].outputs.find((output) => output.name === socket)?.type ?? this.domain;
+    return graphNodeSpec(node.type).outputs.find((output) => output.name === socket)?.type ?? this.domain;
   }
 
   /** The same question for an input socket: `rawStage.prevAlpha` is an alpha wire, `prev` is not. */
   private inputDomain(node: GraphNode, socket: string): Domain {
-    if (MATH_TYPES.has(node.type) && node.type !== 'rawStage') return this.domain;
-    return GRAPH_NODE_SOCKETS[node.type].inputs.find((input) => input.name === socket)?.type ?? this.domain;
+    if (isPolymorphicNodeType(node.type)) return this.domain;
+    return graphNodeSpec(node.type).inputs.find((input) => input.name === socket)?.type ?? this.domain;
   }
 
   private lowerNode(nodeId: string, _consumerId: string, socket: string): Operand {
+    const channelNode = this.nodes.get(nodeId);
+    if (channelNode && (channelNode.type === 'breakOut' || channelNode.type === 'swizzle')) {
+      // A read of a source, not a value a stage made: nothing to remember, and each socket differs.
+      this.lowered.add(nodeId);
+      return this.channelNodeOperand(channelNode, socket);
+    }
     const cached = this.memo.get(nodeId);
     if (cached) {
       this.consumeMemo(nodeId);
@@ -459,7 +684,18 @@ class Compiler {
       case 'value':
         return this.literal(node.value);
       case 'texture':
-        return this.textureOperand(node.sampler, node.texCoord, socket === 'alpha' || this.domain === 'alpha', node.id);
+      case 'flipbook':
+        return this.textureOperand(node.sampler, this.coordinateOf(node), socket === 'alpha' || this.domain === 'alpha', node.id);
+      case 'animatedColor':
+        return node.target.kind === 'konst'
+          ? this.konstOperand({ slot: node.target.slot, colorSel: node.colorSel, alphaSel: node.alphaSel }, socket)
+          : this.registerOperand(node.target.slot, node.id);
+      case 'texCoord':
+      case 'panner':
+      case 'rotator':
+      case 'uvAnimation':
+        // `lowerEdgeValue` already refused the wire; there is nothing to lower.
+        return this.literal(0);
       case 'vertexColor':
         return this.channelOperand(node.channel, node.id);
       case 'constant':
@@ -485,9 +721,40 @@ class Compiler {
         return this.mathOperand(node);
       case 'output':
       case 'comment':
-      default:
         return this.literal(0);
+      default: {
+        // A type a node area registered with a `lower` hook. (Macros never get here: the pipeline's
+        // `expandMacros` pass has already replaced them by their expansion.)
+        const lower = nodeCore(node.type)?.lower;
+        if (!lower) return this.literal(0);
+        return lower(node as never, socket, this.lowerApi(node, socket)) as unknown as Operand;
+      }
     }
+  }
+
+  /** What a registered node's `lower` hook may ask of the compiler, scoped to that node. */
+  private lowerApi(node: GraphNode, socket: string): NodeLowerApi {
+    const wrap = (operand: Operand) => operand as unknown as NodeOperand;
+    const unwrap = (operand: NodeOperand) => operand as unknown as Operand;
+    return {
+      domain: this.domain === 'alpha' ? 'alpha' : 'rgb',
+      socket,
+      material: this.material,
+      input: (name) => {
+        // As for the maths steps: a sibling that emits stages would clobber the working slot.
+        if (this.subtreeEmitsStages(node.id, name)) this.spillLivePrev();
+        return wrap(this.lowerInput(node.id, name));
+      },
+      literal: (value) => wrap(this.literal(value)),
+      konst: (slot, colorSel, alphaSel) => wrap(this.konstOperand({ slot, colorSel, alphaSel }, socket)),
+      stage: (a, b, c, d, options: NodeStageOptions = {}) => {
+        const operands = [a, b, c, d].map(unwrap);
+        const inputs: [number, number, number, number] = [operands[0].input, operands[1].input, operands[2].input, operands[3].input];
+        return wrap(this.emitMath(node, inputs, options.op ?? GX.TevOp.ADD, operands, options));
+      },
+      warn: (message) => this.warn(message, node.id),
+      error: (message) => this.error(message, node.id),
+    };
   }
 
   // ---------------------------------------------------------------------------------- operands
@@ -509,31 +776,38 @@ class Compiler {
     // wall of read-only cards for a file they cannot fix from here. `applyMaterial` is the backstop
     // that refuses a defect an *edit* introduced.
     const knownSampler = sampler >= 0 && sampler < this.material.samplers.length;
-    const knownCoord = texCoord >= 0 && texCoord < this.material.texGens.length;
+    const knownCoord = texCoord >= 0 && texCoord < this.texGenCount();
     if (!knownSampler) {
       this.warn(`This texture reads slot ${sampler + 1}, but the material only has ${this.material.samplers.length}.`, nodeId);
     }
     if (!knownCoord) {
-      this.warn(`This texture uses coordinate ${texCoord + 1}, but the material only generates ${this.material.texGens.length}.`, nodeId);
+      this.warn(`This texture uses coordinate ${texCoord + 1}, but the material only generates ${this.texGenCount()}.`, nodeId);
     }
     if (knownSampler) this.usage.samplers.push(sampler);
     if (knownCoord) this.usage.texCoords.push(texCoord);
-    const bindings: Bindings = { texture: { texMap: sampler, texCoord } };
+    const bindings: Bindings = { texture: { texMap: sampler, texCoord }, texRead: alpha || this.domain === 'alpha' ? IDENTITY_A : IDENTITY_RGB };
     const warp = this.indirectBindingFor(nodeId);
     if (warp) bindings.indirect = warp;
     return { input: alpha ? GX.CA.TEXA : GX.CC.TEXC, bindings, register: null };
   }
 
-  /** An `indirectWarp` wired into a texture's UV input becomes that stage's indirect setup. */
+  /** An `indirectWarp` on the way into a texture's UV input becomes that stage's indirect setup. */
   private indirectBindingFor(textureNodeId: string): IndirectBinding | undefined {
-    const edge = this.incoming(textureNodeId, 'uv');
-    if (!edge) return undefined;
-    const warp = this.nodes.get(edge.from.node);
-    if (!warp || warp.type !== 'indirectWarp') {
-      this.error('Only an indirect warp can drive a texture\'s UV input.', textureNodeId, edge.id);
-      return undefined;
-    }
+    const warp = this.chains.get(textureNodeId)?.warp;
+    if (!warp) return undefined;
     this.lowered.add(warp.id);
+    if (warp.type === 'distortion') {
+      // The coordinate pass allocated its indirect stage and matrix. Without a compile context the
+      // material's are kept, so the Distortion names the ones it was read from.
+      if (!this.animation) {
+        const map = resolveChain(this.graph, warp, (node, socket) => this.incoming(node, socket), 'mapUv');
+        for (const entry of map.nodes) this.lowered.add(entry.id);
+      }
+      const fields = this.animation ? this.animation.indirectOf.get(warp.id) : distortionBindingFromTemplate(warp);
+      if (!fields) return undefined;
+      this.usage.indTexStages.push(fields.indTexStage);
+      return { ...fields };
+    }
     if (warp.indStage < 0 || warp.indStage >= this.material.indTexStages.length) {
       this.error(`This warp reads indirect stage ${warp.indStage + 1}, but the material only has ${this.material.indTexStages.length}.`, warp.id);
       return undefined;
@@ -567,12 +841,12 @@ class Compiler {
     if (known) this.usage.channels.push(channel);
     return {
       input: this.domain === 'rgb' ? GX.CC.RASC : GX.CA.RASA,
-      bindings: { channel },
+      bindings: { channel, rasRead: this.domain === 'rgb' ? IDENTITY_RGB : IDENTITY_A },
       register: null,
     };
   }
 
-  private konstOperand(node: Extract<GraphNode, { type: 'constant' }>, socket: string): Operand {
+  private konstOperand(node: Pick<Extract<GraphNode, { type: 'constant' }>, 'slot' | 'colorSel' | 'alphaSel'>, socket: string): Operand {
     const slot = Math.max(0, Math.min(3, node.slot));
     const alpha = socket === 'alpha' || this.domain === 'alpha';
     const sel = alpha ? node.alphaSel ?? KONST_ALPHA_FOR_SLOT[slot] : node.colorSel ?? KONST_COLOR_FOR_SLOT[slot];
@@ -626,13 +900,25 @@ class Compiler {
     }
     this.lowered.add(from.id);
     switch (from.type) {
-      case 'texture': {
-        const base = this.textureOperand(from.sampler, from.texCoord, false, from.id);
-        return { ...base, input: GX.CC.TEXA };
+      case 'texture':
+      case 'flipbook': {
+        const base = this.textureOperand(from.sampler, this.coordinateOf(from), false, from.id);
+        return { ...base, input: GX.CC.TEXA, bindings: { ...base.bindings, texRead: IDENTITY_A } };
+      }
+      case 'animatedColor': {
+        if (from.target.kind === 'konst') {
+          const slot = Math.max(0, Math.min(3, from.target.slot));
+          const sel = from.colorSel ?? ((GX.KonstColorSel.KCSEL_K0_A + slot) as GX.KonstColorSel);
+          if (sel >= 0x0c) this.usage.konstColors.push(slot);
+          return { input: GX.CC.KONST, bindings: { konstSel: sel }, register: null };
+        }
+        const register = registerOfSlot(from.target.slot);
+        this.usage.registers.push(register - GX.Register.REG0);
+        return { input: COLOR_REGISTER_ALPHA_INPUT[register], bindings: {}, register };
       }
       case 'vertexColor': {
         const base = this.channelOperand(from.channel, from.id);
-        return { ...base, input: GX.CC.RASA };
+        return { ...base, input: GX.CC.RASA, bindings: { ...base.bindings, rasRead: IDENTITY_A } };
       }
       case 'constant': {
         // K0..K3 read as a colour, all three channels taken from the register's alpha.
@@ -653,13 +939,107 @@ class Compiler {
       }
       default:
         this.error(
-          '"Alpha as colour" can read a texture, a vertex colour, a constant, a start colour or a stored value. '
+          '"Alpha as colour" can read a texture, a flipbook, a vertex colour, a constant, an animated colour, a start colour or a stored value. '
           + 'To use a step\'s result, set that step to store into a slot and read the slot here.',
           node.id,
           edge.id,
         );
         return this.literal(0);
     }
+  }
+
+  /**
+   * Break out channels and Swizzle: a source read through a swap table. The hardware can only pick
+   * channels as it reads a texture or the vertex colour (or by naming one lane of a konst colour),
+   * so the source has to be wired straight in; a step's result has no channels left to pick.
+   */
+  private channelNodeOperand(node: Extract<GraphNode, { type: 'breakOut' | 'swizzle' }>, socket: string): Operand {
+    const edge = this.incoming(node.id, 'in');
+    const from = edge ? this.nodes.get(edge.from.node) : undefined;
+    const title = node.type === 'breakOut' ? 'Break out channels' : 'Swizzle';
+    if (!edge || !from) {
+      this.warn(`"${title}" has nothing wired into it, so it reads zero.`, node.id);
+      return this.literal(0);
+    }
+    this.lowered.add(from.id);
+    // What this socket asks for: one channel read as a number, or (Swizzle's colour) three.
+    let rgb: [GraphChannel, GraphChannel, GraphChannel] | null = null;
+    let channel: GraphChannel;
+    if (node.type === 'swizzle') {
+      if (socket === 'alpha') channel = node.alpha;
+      else {
+        rgb = node.channels;
+        channel = node.channels[0];
+      }
+    } else {
+      channel = (['r', 'g', 'b', 'a'] as const).includes(socket as GraphChannel) ? (socket as GraphChannel) : 'r';
+    }
+    const viaAlphaLane = this.domain === 'alpha' || channel === 'a' || (node.type === 'breakOut' && node.lane === 'alpha');
+    const hardLanes = (): SwapLanes => (rgb ? [CHANNEL_INDEX[rgb[0]], CHANNEL_INDEX[rgb[1]], CHANNEL_INDEX[rgb[2]], undefined] as unknown as SwapLanes
+      : viaAlphaLane ? laneAlpha(channel) : laneSplat(channel));
+
+    switch (from.type) {
+      case 'texture':
+      case 'flipbook': {
+        const base = this.textureOperand(from.sampler, this.coordinateOf(from), viaAlphaLane && !rgb, from.id);
+        const { texRead: _plain, ...bindings } = base.bindings;
+        const input = this.domain === 'alpha' ? GX.CA.TEXA : viaAlphaLane && !rgb ? GX.CC.TEXA : GX.CC.TEXC;
+        return { input, bindings: { ...bindings, texSwap: hardLanes() }, register: null };
+      }
+      case 'vertexColor': {
+        const base = this.channelOperand(from.channel, from.id);
+        const { rasRead: _plain, ...bindings } = base.bindings;
+        const input = this.domain === 'alpha' ? GX.CA.RASA : viaAlphaLane && !rgb ? GX.CC.RASA : GX.CC.RASC;
+        return { input, bindings: { ...bindings, rasSwap: hardLanes() }, register: null };
+      }
+      case 'constant':
+      case 'animatedColor': {
+        if (from.type === 'animatedColor' && from.target.kind !== 'konst') break;
+        const slot = Math.max(0, Math.min(3, from.type === 'constant' ? from.slot : from.target.slot));
+        const colorSel = from.colorSel ?? KONST_COLOR_FOR_SLOT[slot];
+        const alphaSel = from.alphaSel ?? KONST_ALPHA_FOR_SLOT[slot];
+        // A konst colour's RGB can be read whole, or one lane splatted: nothing in between.
+        const laneSel = (pick: GraphChannel): number => {
+          const base = pick === 'a' ? alphaSel : colorSel;
+          return base >= 0x0c && base <= 0x0f ? 0x10 + CHANNEL_INDEX[pick] * 4 + (base - 0x0c) : base;
+        };
+        let sel: number;
+        if (rgb && this.domain === 'rgb') {
+          if (rgb[0] === 'r' && rgb[1] === 'g' && rgb[2] === 'b') sel = colorSel;
+          else if (rgb[0] === rgb[1] && rgb[1] === rgb[2]) sel = laneSel(rgb[0]);
+          else {
+            this.error('A Swizzle of a colour can keep its channels in order or repeat one of them, but not reorder them: the hardware reads a constant colour whole or one channel at a time.', node.id);
+            return this.literal(0);
+          }
+        } else {
+          sel = laneSel(channel);
+        }
+        if (sel >= 0x0c) this.usage.konstColors.push(slot);
+        return { input: this.domain === 'rgb' ? GX.CC.KONST : GX.CA.KONST, bindings: { konstSel: sel }, register: null };
+      }
+      case 'value':
+        return this.literal(freeInlineValue(from.value));
+      case 'register':
+      case 'storedValue': {
+        if (channel !== 'a' || rgb) break;
+        const register = from.type === 'register' ? registerOfSlot(from.slot) : from.slot === 'prev' ? GX.Register.PREV : registerOfSlot(from.slot);
+        if (register !== GX.Register.PREV) this.usage.registers.push(register - GX.Register.REG0);
+        return {
+          input: this.domain === 'rgb' ? COLOR_REGISTER_ALPHA_INPUT[register] : ALPHA_REGISTER_INPUT[register],
+          bindings: {},
+          register,
+        };
+      }
+      default:
+        break;
+    }
+    this.error(
+      `"${title}" needs a texture, a vertex colour or a constant wired straight into it: the hardware can only pick `
+      + 'channels as it reads one of those, so the channels of a step\'s result cannot be picked apart.',
+      node.id,
+      edge.id,
+    );
+    return this.literal(0);
   }
 
   private rawStageOperand(nodeId: string): Operand {
@@ -688,6 +1068,7 @@ class Compiler {
       bindings: {},
       template: stage,
       group: groupOf(node),
+      nodes: [nodeId],
     });
     if (stage.texMap !== GX.TexMapID.TEXMAP_NULL) {
       if (stage.texMap >= this.material.samplers.length) {
@@ -726,7 +1107,7 @@ class Compiler {
   private mathOperand(node: GraphNode): Operand {
     if (node.type === 'scale') return this.scaleOperand(node);
 
-    const inputNames = GRAPH_NODE_SOCKETS[node.type].inputs.map((input) => input.name);
+    const inputNames = graphNodeSpec(node.type).inputs.map((input) => input.name);
     const fused = node.type === 'add' || node.type === 'subtract' ? this.fusibleSecondOperand(node.id) : null;
     const refs = fused ? ['a'] : inputNames;
 
@@ -754,7 +1135,7 @@ class Compiler {
       const [a, b, c] = fused.kind === 'lerp' ? rest : [zero, rest[0], rest[1]];
       inputs = [a.input, b.input, c.input, d.input];
       op = node.type === 'subtract' ? GX.TevOp.SUB : GX.TevOp.ADD;
-      return this.emitMath(node, inputs, op, [a, b, c, d]);
+      return this.emitMath(node, inputs, op, [a, b, c, d], { alsoNodes: [fused.node.id] });
     }
 
     switch (node.type) {
@@ -815,7 +1196,7 @@ class Compiler {
 
     const edge = this.incoming(node.id, 'x');
     const producer = edge ? this.nodes.get(edge.from.node) : null;
-    const canFuse = producer !== null && producer !== undefined && MATH_TYPES.has(producer.type) && producer.type !== 'rawStage'
+    const canFuse = producer !== null && producer !== undefined && nodeTypeEmitsStage(producer.type) && producer.type !== 'rawStage'
       && (this.consumers.get(producer.id) ?? 1) === 1;
 
     const operand = this.lowerInput(node.id, 'x');
@@ -824,6 +1205,7 @@ class Compiler {
       half.bias = bias;
       half.scale = scale;
       half.clamp = node.clamp;
+      (half.nodes ??= []).push(node.id);
       if (node.stageTemplate) half.template = node.stageTemplate;
       if (groupOf(node) !== undefined) half.group = groupOf(node);
       if (node.outputRegister === undefined) return operand;
@@ -862,12 +1244,19 @@ class Compiler {
     return this.lastPlaced;
   }
 
-  private emitMath(node: GraphNode, inputs: [number, number, number, number], op: GX.TevOp, operands: Operand[]): Operand {
+  private emitMath(
+    node: GraphNode,
+    inputs: [number, number, number, number],
+    op: GX.TevOp,
+    operands: Operand[],
+    extra: Omit<NodeStageOptions, 'op'> & { alsoNodes?: string[] } = {},
+  ): Operand {
+    const loads = this.materialiseClashes(node, inputs, operands);
     const bindings = this.mergeOperandBindings(operands, node.id);
     const template = node.stageTemplate;
     // An explicit choice wins over the stage the decompiler copied, which wins over "the working
     // slot". Honouring the request is what makes a hand-built graph that stores into C1 round trip.
-    const requested = (node as { outputRegister?: 'prev' | 0 | 1 | 2 }).outputRegister;
+    const requested = extra.outputRegister ?? (node as { outputRegister?: 'prev' | 0 | 1 | 2 }).outputRegister;
     const half: HalfOp = {
       inputs,
       op,
@@ -880,11 +1269,16 @@ class Compiler {
       bindings,
       template,
       group: groupOf(node),
+      nodes: [node.id, ...(extra.alsoNodes ?? [])],
     };
     if (op >= GX.TevOp.COMP_R8_GT) {
       half.bias = GX.TevBias.$HWB_COMPARE;
       half.scale = ((op - GX.TevOp.COMP_R8_GT) >>> 1) as GX.TevScale;
+    } else {
+      if (extra.bias !== undefined) half.bias = extra.bias;
+      if (extra.scale !== undefined) half.scale = extra.scale;
     }
+    if (extra.clamp !== undefined) half.clamp = extra.clamp;
     if (half.regId === GX.Register.PREV) this.preserveLivePrev();
     this.place(half);
 
@@ -898,7 +1292,52 @@ class Compiler {
       produced: true,
     };
     if (half.regId === GX.Register.PREV) this.prevOperands.push(result);
+    // The slots a load borrowed are free again once the step that read them is down.
+    for (const register of loads) if (this.registerOwner.get(register)?.startsWith('load:')) this.registerOwner.delete(register);
     return result;
+  }
+
+  /**
+   * One stage reads one texture, one vertex colour, one constant and one shuffle of each. When a
+   * step needs two — two different constants, say, which a value typed into each input easily asks
+   * for, or ½ and 1 in the alpha pipeline, which both cost a constant there — the extra ones are
+   * loaded into a stored slot by a stage of their own just before, and read from there. Returns
+   * the slots it borrowed, released once the step is placed. A material the decompiler read never
+   * has a clash (its stages were possible), so this never changes one.
+   */
+  private materialiseClashes(node: GraphNode, inputs: [number, number, number, number], operands: Operand[]): GX.Register[] {
+    const borrowed: GX.Register[] = [];
+    const merged: Bindings = {};
+    const loaded = new Map<Operand, Operand>();
+    operands.forEach((operand, index) => {
+      if (!bindingConflict(merged, operand.bindings)) {
+        mergeBindingsInto(merged, operand.bindings);
+        return;
+      }
+      let moved = loaded.get(operand);
+      if (!moved) {
+        const register = this.allocateRegister(`load:${node.id}:${index}`);
+        if (register === null) return; // mergeOperandBindings reports the clash
+        borrowed.push(register);
+        this.usage.registers.push(register - GX.Register.REG0);
+        const zero = this.literal(0);
+        this.place({
+          inputs: [zero.input, zero.input, zero.input, operand.input],
+          op: GX.TevOp.ADD,
+          bias: GX.TevBias.ZERO,
+          scale: GX.TevScale.SCALE_1,
+          clamp: true,
+          regId: register,
+          bindings: operand.bindings,
+          nodes: [node.id],
+        });
+        moved = { input: this.domain === 'rgb' ? COLOR_REGISTER_INPUT[register] : ALPHA_REGISTER_INPUT[register], bindings: {}, register, produced: true };
+        loaded.set(operand, moved);
+      }
+      operands[index] = moved;
+      inputs[index] = moved.input;
+    });
+    return borrowed;
   }
 
   /**
@@ -959,7 +1398,7 @@ class Compiler {
       if (seen.has(id)) continue;
       seen.add(id);
       const node = this.nodes.get(id);
-      if (node && MATH_TYPES.has(node.type) && !this.emittedNodes.has(id) && !this.rawSlots.has(id)
+      if (node && nodeTypeEmitsStage(node.type) && !this.emittedNodes.has(id) && !this.rawSlots.has(id)
         && this.nodeWritesPrev(node)) return true;
       for (const inbound of this.graph.edges) if (inbound.to.node === id) stack.push(inbound.from.node);
     }
@@ -1021,6 +1460,8 @@ class Compiler {
       clamp: true,
       regId: register,
       bindings: {},
+      // Keeping a value alive is a cost of the node that made it.
+      nodes: ownerId !== undefined && this.nodes.has(ownerId) ? [ownerId] : undefined,
     };
     this.place(half);
     const moved: Operand = {
@@ -1058,7 +1499,15 @@ class Compiler {
 
   private mergeOperandBindings(operands: readonly Operand[], nodeId: string): Bindings {
     const merged: Bindings = {};
+    if (!swapAgrees(operands.map((operand) => operand.bindings), 'texSwap', 'texRead')
+      || !swapAgrees(operands.map((operand) => operand.bindings), 'rasSwap', 'rasRead')) {
+      this.error('One step can only read the channels of a texture (or of the vertex colour) one way.', nodeId);
+    }
     for (const operand of operands) {
+      for (const key of ['texSwap', 'rasSwap', 'texRead', 'rasRead'] as const) {
+        const lanes = mergeSwapLanes(merged[key], operand.bindings[key]);
+        if (lanes) merged[key] = lanes;
+      }
       for (const key of ['texture', 'channel', 'konstSel', 'indirect'] as const) {
         const value = operand.bindings[key];
         if (value === undefined) continue;
@@ -1126,6 +1575,7 @@ function clusterDomain(node: GraphNode): Domain | null {
 
 function bindingsCompatible(a: Bindings, b: Bindings | undefined): boolean {
   if (!b) return true;
+  if (!swapAgrees([a, b], 'texSwap', 'texRead') || !swapAgrees([a, b], 'rasSwap', 'rasRead')) return false;
   for (const key of ['texture', 'channel', 'indirect'] as const) {
     const left = a[key];
     const right = b[key];

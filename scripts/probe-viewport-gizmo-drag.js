@@ -5,13 +5,13 @@
 // area it would (1) desync the model from where it can be selected and (2) instantly lose gizmo
 // control. It would be nicer to keep gizmo control until you let go of the mouse."
 //
-//   1. Model mode: grab a translate handle, drag across the canvas edge into the inspector dock
+//   1. A track mesh: grab a translate handle, drag across the canvas edge into the inspector dock
 //      and then outside the window, release out there. The drag must follow the whole way, the
 //      document's transform must equal the rendered one, the mesh must be pickable where it is
 //      drawn, and Ctrl+Z must put it back.
 //   2. Escape mid-drag must put the mesh back instead of leaving the renderer ahead of the
 //      document.
-//   3. KMP mode: the same off-canvas drag on an object marker.
+//   3. The same off-canvas drag on a KMP marker.
 
 const results = {};
 const rect = JSON.parse(await evaluate('JSON.stringify(window.__canvasRect())'));
@@ -32,16 +32,14 @@ const findHandle = (fx, fy, axis) => evaluate(`(() => {
   return null;
 })()`);
 
-// ============================================================ 1. Model mode
-await evaluate(`window.__clickText('Model')`);
-await sleep(2000);
+// ============================================================ 1. Track mesh
 
 const meshSpot = await evaluate(`(() => {
   const r = window.__canvasRect();
   for (let sy = 0.35; sy <= 0.8; sy += 0.02)
     for (let sx = 0.3; sx <= 0.7; sx += 0.02) {
       const x = r.left + r.width * sx, y = r.top + r.height * sy;
-      if (window.__mkwViewport.pickMeshAt(x, y)) return { x, y, fx: sx, fy: sy };
+      if (!window.__mkwViewport.pickHandleAt(x, y) && window.__mkwViewport.pickMeshAt(x, y)) return { x, y, fx: sx, fy: sy };
     }
   return null;
 })()`);
@@ -147,7 +145,7 @@ const escSpot = await evaluate(`(() => {
   for (let sy = 0.35; sy <= 0.8; sy += 0.02)
     for (let sx = 0.3; sx <= 0.7; sx += 0.02) {
       const x = r.left + r.width * sx, y = r.top + r.height * sy;
-      if (window.__mkwViewport.pickMeshAt(x, y)) return { x, y, fx: sx, fy: sy };
+      if (!window.__mkwViewport.pickHandleAt(x, y) && window.__mkwViewport.pickMeshAt(x, y)) return { x, y, fx: sx, fy: sy };
     }
   return null;
 })()`);
@@ -183,9 +181,7 @@ if (escSpot) {
   }
 }
 
-// ============================================================ 3. KMP mode object drag
-await evaluate(`window.__clickText('KMP')`);
-await sleep(1800);
+// ============================================================ 3. KMP marker drag
 const marker = await evaluate(`(() => {
   const r = window.__canvasRect();
   for (let sy = 0.15; sy <= 0.9; sy += 0.015)
@@ -235,14 +231,12 @@ if (marker) {
 // ============================================================ 4. The window loses focus mid-drag
 // A drag interrupted by anything other than Escape must still land its edit and let go of the
 // mouse, or the renderer and the document drift apart with no way back.
-await evaluate(`window.__clickText('Model')`);
-await sleep(1800);
 const blurSpot = await evaluate(`(() => {
   const r = window.__canvasRect();
   for (let sy = 0.35; sy <= 0.8; sy += 0.02)
     for (let sx = 0.3; sx <= 0.7; sx += 0.02) {
       const x = Math.round(r.left + r.width * sx), y = Math.round(r.top + r.height * sy);
-      if (window.__mkwViewport.pickMeshAt(x, y)) return { x, y, fx: sx, fy: sy };
+      if (!window.__mkwViewport.pickHandleAt(x, y) && window.__mkwViewport.pickMeshAt(x, y)) return { x, y, fx: sx, fy: sy };
     }
   return null;
 })()`);

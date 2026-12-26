@@ -1,8 +1,10 @@
-// AREA inspector configuration: per-area-type labels, notes, and the preset pickers that are
-// derived from the track's post-effect files. Extracted from src/ui/App.tsx.
+// What each area type means, in plain words, and the pickers its settings get. The fog and glow
+// pickers are built from the track's own post-effect files.
+import { GRAVITY_AREA_TYPE } from '../../lib/gravityField';
 import type { RgbColor } from '../../lib/posteffects';
 import type { TrackDocument } from '../../lib/track';
-import { formatCompactFloat, getFogTypeLabel, getTrackPostEffectResources, type AreaFogPreset } from '../inspector/postEffectResources';
+import { getTrackPostEffectResources, type AreaFogPreset } from '../inspector/postEffectResources';
+import { formatDistance } from '../visual/environment';
 
 export interface AreaInspectorOption {
   value: number;
@@ -22,6 +24,8 @@ export interface AreaInspectorResources {
   fogPresets: AreaFogPreset[];
   bloomPresets: AreaBloomPreset[];
 }
+
+/** The fields one area type reads, each with the plain-language name it gets in Details. */
 export interface AreaInspectorConfig {
   cameraLabel?: string;
   routeLabel?: string;
@@ -29,7 +33,38 @@ export interface AreaInspectorConfig {
   setting1Label?: string;
   setting2Label?: string;
   setting1Options?: AreaInspectorOption[];
-  notes?: string[];
+  setting2Unit?: string;
+}
+
+export interface AreaTypeInfo {
+  value: number;
+  /** Short name for the type picker and the Details header. */
+  label: string;
+  /** One sentence on what the area does in the game. */
+  summary: string;
+}
+
+/** Every area type, in the order the picker lists them. */
+export const AREA_TYPES: readonly AreaTypeInfo[] = [
+  { value: 0, label: 'Camera trigger', summary: 'Switches to its camera while a driver is inside, for replays and the opening pan.' },
+  { value: 2, label: 'Fog change', summary: 'Fades to another fog setting while the driver is inside.' },
+  { value: 6, label: 'Glow change', summary: 'Fades to another glow (bloom) setting while the driver is inside.' },
+  { value: 10, label: 'Fall boundary', summary: 'Drivers who enter it fall out and are put back on the road by Lakitu.' },
+  { value: GRAVITY_AREA_TYPE, label: 'Gravity field', summary: 'Gives the space inside its own gravity, so karts drive on walls, ceilings or loops (Retro Rewind).' },
+  { value: 3, label: 'Moving water', summary: 'Pushes drivers along a route, like the current in a river.' },
+  { value: 4, label: 'CPU redirect', summary: 'Sends computer drivers who get lost here back to a chosen driver route point.' },
+  { value: 8, label: 'Object group', summary: 'Marks the objects inside as one group that an unload area can switch off.' },
+  { value: 9, label: 'Object unload', summary: 'Switches off an object group while a driver is inside, to save memory.' },
+  { value: 7, label: 'Boo zone', summary: 'Where the flying Boos can appear.' },
+  { value: 1, label: 'Falling leaves', summary: 'Changes the falling-leaves effect while a driver is inside.' },
+  { value: 5, label: 'Minimap control', summary: 'Changes how the minimap is drawn while a driver is inside.' },
+];
+
+/** Picker entries for the area type, sorted the way {@link AREA_TYPES} lists them. */
+export const areaTypePickerOptions: AreaInspectorOption[] = AREA_TYPES.map(({ value, label }) => ({ value, label }));
+
+export function getAreaTypeInfo(type: number): AreaTypeInfo {
+  return AREA_TYPES.find((info) => info.value === type) ?? { value: type, label: `Area type ${type}`, summary: 'An area type this editor does not know. Its settings are under Advanced.' };
 }
 
 export const emptyAreaInspectorResources: AreaInspectorResources = { fogPresets: [], bloomPresets: [] };
@@ -49,93 +84,51 @@ export function getAreaInspectorResources(track: TrackDocument | null): AreaInsp
   };
 }
 export const areaEnvironmentEffectOptions = [
-  { value: 0, label: 'EnvKareha' },
-  { value: 1, label: 'EnvKarehaUp' },
+  { value: 0, label: 'Leaves' },
+  { value: 1, label: 'Leaves blowing upwards' },
 ];
 export const areaGroupIdOptions = Array.from({ length: 16 }, (_, value) => ({
   value,
   label: `Group ${value}`,
 }));
+
+/** "Fog 2, from 45k to 120k": what a fog preset looks like, not its raw bytes. */
+export function fogPresetLabel(preset: Pick<AreaFogPreset, 'index' | 'startZ' | 'endZ'>): string {
+  return `Fog ${preset.index}, from ${formatDistance(preset.startZ)} to ${formatDistance(preset.endZ)}`;
+}
+
+/** "Glow 1, 60% threshold". */
+export function bloomPresetLabel(preset: Pick<AreaBloomPreset, 'index' | 'thresholdAmount'>): string {
+  return `Glow ${preset.index}, ${Math.round(preset.thresholdAmount * 100)}% threshold`;
+}
+
 export function getAreaInspectorConfig(type: number, resources: AreaInspectorResources): AreaInspectorConfig {
   switch (type) {
     case 0:
-      return {
-        cameraLabel: 'Area Camera',
-        notes: ['Activates the linked camera while the player is inside this AREA. Higher priority wins when multiple camera AREAs overlap.'],
-      };
+      return { cameraLabel: 'Camera' };
     case 1:
-      return {
-        setting1Label: 'Environment Variant',
-        setting1Options: areaEnvironmentEffectOptions,
-        notes: ['Overrides the local environment effect. Nintendo uses this to force EnvKareha or EnvKarehaUp in specific regions.'],
-      };
+      return { setting1Label: 'Effect', setting1Options: areaEnvironmentEffectOptions };
     case 2:
       return {
-        setting1Label: 'Fog Preset',
-        setting1Options: resources.fogPresets.map((preset) => ({
-          value: preset.index,
-          label: `Preset ${preset.index} - ${getFogTypeLabel(preset.fogType)} - RGB ${preset.color.join('/')} - Z ${formatCompactFloat(preset.startZ)} to ${formatCompactFloat(preset.endZ)}`,
-        })),
-        notes: [
-          'Swaps to a posteffect.bfg fog entry while inside this AREA.',
-          resources.fogPresets.length > 0
-            ? 'The picker below comes from the loaded track archive.'
-            : 'No posteffect.bfg was found in the loaded track archive, so this stays as a raw index.',
-        ],
+        setting1Label: 'Fog',
+        setting1Options: resources.fogPresets.map((preset) => ({ value: preset.index, label: fogPresetLabel(preset) })),
       };
     case 3:
-      return {
-        routeLabel: 'Moving Terrain Route',
-        setting1Label: 'Accel / Decel Amplifier',
-        setting2Label: 'Water Speed',
-        notes: ['Used by moving terrain. The route matters for moving-water setups, and these two settings are especially relevant for the 0x0002 KCL variant.'],
-      };
+      return { routeLabel: 'Current route', setting1Label: 'Push strength', setting2Label: 'Water speed' };
     case 4:
-      return {
-        enemyLabel: 'Destination Enemy Point',
-        notes: ['Used with Force Recalculation collision. This AREA redirects CPUs, and the AREA position and rotation are also part of the setup.'],
-      };
-    case 5:
-      return {
-        notes: ['Controls minimap behavior such as culling, visibility, and special cropped-mission-style usage. The raw parameters are not documented well enough for a high-level editor yet.'],
-      };
+      return { enemyLabel: 'Send CPUs to' };
     case 6:
       return {
-        setting1Label: 'Bloom / Blur Preset',
-        setting2Label: 'Transition Frames',
-        setting1Options: resources.bloomPresets.map((preset) => ({
-          value: preset.index,
-          label: `Preset ${preset.index} - Tint ${preset.tintColor.join('/')} - Threshold ${formatCompactFloat(preset.thresholdAmount)} - Blur ${formatCompactFloat(preset.blur0Radius)}/${formatCompactFloat(preset.blur1Radius)}`,
-        })),
-        notes: [
-          'Swaps the active posteffect.bblm file while inside this AREA.',
-          resources.bloomPresets.length > 0
-            ? 'Transition time is measured in frames.'
-            : 'No posteffect.bblm files were found in the loaded track archive, so this stays as a raw index.',
-        ],
-      };
-    case 7:
-      return {
-        notes: ['Defines a region where flying Boos can appear. There are no extra numeric parameters for the vanilla behavior.'],
+        setting1Label: 'Glow',
+        setting1Options: resources.bloomPresets.map((preset) => ({ value: preset.index, label: bloomPresetLabel(preset) })),
+        setting2Label: 'Fade time',
+        setting2Unit: 'frames',
       };
     case 8:
-      return {
-        setting1Label: 'Group ID',
-        setting1Options: areaGroupIdOptions,
-        notes: ['Groups objects together. Type 9 can unload matching type 8 groups that share the same group ID.'],
-      };
     case 9:
-      return {
-        setting1Label: 'Group ID',
-        setting1Options: areaGroupIdOptions,
-        notes: ['Unloads objects from type 8 AREAs that use the same group ID while the player is inside this AREA.'],
-      };
+      return { setting1Label: 'Group', setting1Options: areaGroupIdOptions };
     case 10:
-      return {
-        setting1Label: 'Checkpoint Start',
-        setting2Label: 'Checkpoint End',
-        notes: ['Adds a fall boundary without changing KCL. In vanilla this is mainly used for tournaments and custom conditional OOB patches.'],
-      };
+      return { setting1Label: 'First checkpoint', setting2Label: 'Last checkpoint' };
     default:
       return {};
   }

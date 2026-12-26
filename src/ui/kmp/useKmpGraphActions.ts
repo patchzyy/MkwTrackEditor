@@ -1,10 +1,13 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { raycastDown } from '../../lib/kcl';
+import { defaultCheckpointGate, linkedCheckpoint, seedCheckpointGate, spliceInsertedCheckpoint, type CheckpointSeedSource } from '../../lib/checkpoint3d';
+import { kmpGravityFieldUpAt, kmpGravityUpAt } from '../../lib/kmp';
 import {
   KMP_NULL_INDEX_8,
   KMP_NULL_INDEX_16,
   createStageInfo,
   writeKmpFile,
+  type KmpCheckpoint,
   type KmpFile,
   type KmpStageInfo,
   type Vec3,
@@ -18,28 +21,29 @@ import {
   checkpointHeadingDegrees,
   createCheckpoint,
   createCheckpointAcross,
+  DEFAULT_CHECKPOINT_WIDTH,
   createEnemyPoint,
   createItemPoint,
   deletePoint,
   editPathGraph,
+  editPathGroupLink,
   getCheckpointGraph,
   getEnemyPathGraph,
   getItemPathGraph,
   insertPoint,
-  linkGroups,
   locatePointInFile,
   mergeGroupWithNext,
   nearestRespawnIndexForCheckpoint,
   pathGroups,
   removeGroup,
   renumberKeyCheckpoints,
+  reverseCheckpointPath,
   reverseGraph,
   reverseGroup,
   setCheckpointGraph,
   setEnemyPathGraph,
   setItemPathGraph,
   splitGroupAtPoint,
-  unlinkGroups,
   type PathPointSection,
 } from '../../lib/kmpGraph';
 import { replaceCourseKmp, type TrackDocument } from '../../lib/track';
@@ -63,6 +67,39 @@ const POINT_LABEL: Record<PathPointSection, string> = {
 
 function groupStartInFile(file: KmpFile, section: PathPointSection, groupIndex: number): number {
   return pathGroups(file, section)[groupIndex]?.start ?? 0;
+}
+
+/**
+ * Inserts `point` `where` of checkpoint `localIndex` in group `groupIndex` and routes the game
+ * link the insert splits (that checkpoint to its linked neighbour that way) through the new
+ * checkpoint, so an explicit link doesn't skip it (spliceInsertedCheckpoint).
+ */
+export function insertCheckpointPoint(file: KmpFile, groupIndex: number, localIndex: number, point: KmpCheckpoint, where: 'before' | 'after'): KmpFile {
+  const anchor = groupStartInFile(file, 'CKPT', groupIndex) + localIndex;
+  const neighbour = linkedCheckpoint(file.checkpoints, file.checkpointGroups, anchor, where);
+  const next = setCheckpointGraph(file, insertPoint(getCheckpointGraph(file), groupIndex, localIndex, point, where));
+  const newLocal = where === 'before' ? localIndex : localIndex + 1;
+  const inserted = groupStartInFile(next, 'CKPT', groupIndex) + newLocal;
+  const moved = (index: number | null) => {
+    const location = index === null ? null : locatePointInFile(file, 'CKPT', index);
+    if (!location) return null;
+    const local = location.groupIndex === groupIndex && location.localIndex >= newLocal ? location.localIndex + 1 : location.localIndex;
+    return groupStartInFile(next, 'CKPT', location.groupIndex) + local;
+  };
+  const [from, to] = where === 'after' ? [moved(anchor), moved(neighbour)] : [moved(neighbour), moved(anchor)];
+  const linkGroups = next.checkpointGroups.map((group) => ({
+    start: group.start,
+    count: group.length,
+    prev: group.prev.filter((link) => link !== KMP_NULL_INDEX_8),
+    next: group.next.filter((link) => link !== KMP_NULL_INDEX_8),
+  }));
+  const links = spliceInsertedCheckpoint(next.checkpoints, linkGroups, from, inserted, to, where);
+  return {
+    ...next,
+    checkpoints: next.checkpoints.map((checkpoint, index) =>
+      checkpoint.prev === links[index].prev && checkpoint.next === links[index].next ? checkpoint : { ...checkpoint, ...links[index] },
+    ),
+  };
 }
 
 /**
@@ -122,14 +159,52 @@ export function useKmpGraphActions({
     return hit ? hit.y : fallback;
   }
 
+  /**
+   * On tracks with 3D checkpoints, gives a drawn checkpoint its gate: ends at the given heights,
+   * up from the gravity field at its midpoint (else +Y), and the default height band.
+   */
+  function withCheckpointGate(file: KmpFile, checkpoint: KmpCheckpoint, leftY: number, rightY: number): KmpCheckpoint {
+    if (!file.checkpoints3D) return checkpoint;
+    const kmp = (trackRef.current ?? track)?.kmp;
+    const mid = { x: (checkpoint.x1 + checkpoint.x2) / 2, y: (leftY + rightY) / 2, z: (checkpoint.z1 + checkpoint.z2) / 2 };
+    return { ...checkpoint, gate3d: defaultCheckpointGate(leftY, rightY, kmp ? kmpGravityUpAt(kmp, mid) : undefined) };
+  }
+
+  /** A structured 3D checkpoint as seedCheckpointGate takes it (none without a gate). */
+  function seedSource(checkpoint: KmpCheckpoint | undefined): CheckpointSeedSource[] {
+    const gate = checkpoint?.gate3d;
+    if (!checkpoint || !gate) return [];
+    return [{ left: { x: checkpoint.x1, y: gate.leftY, z: checkpoint.z1 }, right: { x: checkpoint.x2, y: gate.rightY, z: checkpoint.z2 }, up: gate.up, heightAbove: gate.heightAbove, heightBelow: gate.heightBelow }];
+  }
+
   // -------------------------------------------------------------------------
   // Path graph editing
   // -------------------------------------------------------------------------
 
-  function makePathPoint(file: KmpFile, section: PathPointSection, position: Vec3, templateGlobalIndex: number | null) {
+  /**
+   * A new path point at `position`, copying the template point. A new checkpoint takes the
+   * template's heading and width. On 3D tracks it is seeded (seedCheckpointGate, the same as
+   * viewport insertion) from the template and the `neighbourGlobalIndex` checkpoint it goes
+   * `where` of the template.
+   */
+  function makePathPoint(
+    file: KmpFile,
+    section: PathPointSection,
+    position: Vec3,
+    templateGlobalIndex: number | null,
+    neighbourGlobalIndex: number | null = null,
+    where: 'before' | 'after' = 'after',
+  ) {
     if (section === 'ENPT') return createEnemyPoint(position, templateGlobalIndex === null ? undefined : file.enemyPoints[templateGlobalIndex]);
     if (section === 'ITPT') return createItemPoint(position, templateGlobalIndex === null ? undefined : file.itemPoints[templateGlobalIndex]);
     const template = templateGlobalIndex === null ? undefined : file.checkpoints[templateGlobalIndex];
+    if (file.checkpoints3D) {
+      const neighbour = neighbourGlobalIndex === null ? undefined : file.checkpoints[neighbourGlobalIndex];
+      const sources = (where === 'before' ? [neighbour, template] : [template, neighbour]).flatMap(seedSource);
+      const kmp = (trackRef.current ?? track)?.kmp;
+      const seed = seedCheckpointGate(position, sources, kmp ? kmpGravityFieldUpAt(kmp, position) : null, DEFAULT_CHECKPOINT_WIDTH);
+      return { ...createCheckpoint(seed.left, seed.right), gate3d: seed.gate };
+    }
     if (template) {
       const heading = checkpointHeadingDegrees(template);
       const width = Math.hypot(template.x2 - template.x1, template.z2 - template.z1) || undefined;
@@ -140,6 +215,8 @@ export function useKmpGraphActions({
 
   function writePathPoint(file: KmpFile, section: PathPointSection, groupIndex: number, localIndex: number, position: Vec3, where: 'before' | 'after'): KmpFile {
     const templateGlobal = groupStartInFile(file, section, groupIndex) + localIndex;
+    // The checkpoint the new one goes next to, through the links (not file order).
+    const neighbourGlobal = section === 'CKPT' ? linkedCheckpoint(file.checkpoints, file.checkpointGroups, templateGlobal, where) : null;
     if (section === 'ENPT') {
       const point = makePathPoint(file, section, position, templateGlobal) as ReturnType<typeof createEnemyPoint>;
       return setEnemyPathGraph(file, insertPoint(getEnemyPathGraph(file), groupIndex, localIndex, point, where));
@@ -148,8 +225,8 @@ export function useKmpGraphActions({
       const point = makePathPoint(file, section, position, templateGlobal) as ReturnType<typeof createItemPoint>;
       return setItemPathGraph(file, insertPoint(getItemPathGraph(file), groupIndex, localIndex, point, where));
     }
-    const point = makePathPoint(file, section, position, templateGlobal) as ReturnType<typeof createCheckpointAcross>;
-    return setCheckpointGraph(file, insertPoint(getCheckpointGraph(file), groupIndex, localIndex, point, where));
+    const point = makePathPoint(file, section, position, templateGlobal, neighbourGlobal, where) as ReturnType<typeof createCheckpointAcross>;
+    return insertCheckpointPoint(file, groupIndex, localIndex, point, where);
   }
 
   /** Adds a point to a path group, before or after the point at `localIndex`. */
@@ -242,7 +319,7 @@ export function useKmpGraphActions({
     run(() => {
       const file = currentFile();
       if (!file) return;
-      commit(editPathGraph(file, section, (graph) => linkGroups(graph, from, to)), {
+      commit(editPathGroupLink(file, section, from, to, true), {
         status: `Connected ${PATH_LABEL[section]} group ${from + 1} to group ${to + 1}.`,
       });
     });
@@ -252,7 +329,7 @@ export function useKmpGraphActions({
     run(() => {
       const file = currentFile();
       if (!file) return;
-      commit(editPathGraph(file, section, (graph) => unlinkGroups(graph, from, to)), {
+      commit(editPathGroupLink(file, section, from, to, false), {
         status: `Disconnected ${PATH_LABEL[section]} group ${from + 1} from group ${to + 1}.`,
       });
     });
@@ -262,7 +339,7 @@ export function useKmpGraphActions({
     run(() => {
       const file = currentFile();
       if (!file) return;
-      commit(editPathGraph(file, section, (graph) => reverseGroup(graph, groupIndex)), {
+      commit(section === 'CKPT' ? reverseCheckpointPath(file, groupIndex) : editPathGraph(file, section, (graph) => reverseGroup(graph, groupIndex)), {
         status: `Reversed ${PATH_LABEL[section]} group ${groupIndex + 1}.`,
       });
     });
@@ -272,7 +349,7 @@ export function useKmpGraphActions({
     run(() => {
       const file = currentFile();
       if (!file) return;
-      commit(editPathGraph(file, section, (graph) => reverseGraph(graph)), {
+      commit(section === 'CKPT' ? reverseCheckpointPath(file, null) : editPathGraph(file, section, (graph) => reverseGraph(graph)), {
         status: `Reversed the whole ${PATH_LABEL[section]}.`,
       });
     });
@@ -320,7 +397,7 @@ export function useKmpGraphActions({
     run(() => {
       const file = currentFile();
       if (!file) return;
-      const checkpoint = createCheckpoint(start, end);
+      const checkpoint = withCheckpointGate(file, createCheckpoint(start, end), start.y, end.y);
       const graph = getCheckpointGraph(file);
       if (graph.groups.length === 0) {
         const nextFile = setCheckpointGraph(file, { kind: 'checkpoint', groups: [{ points: [checkpoint], prev: [], next: [], linkFlags: 0 }] });
@@ -330,7 +407,7 @@ export function useKmpGraphActions({
       const location = afterCheckpointIndex === null ? null : locatePointInFile(file, 'CKPT', afterCheckpointIndex);
       const groupIndex = location ? location.groupIndex : graph.groups.length - 1;
       const localIndex = location ? location.localIndex : graph.groups[groupIndex].points.length - 1;
-      const nextFile = setCheckpointGraph(file, insertPoint(graph, groupIndex, localIndex, checkpoint, 'after'));
+      const nextFile = insertCheckpointPoint(file, groupIndex, localIndex, checkpoint, 'after');
       const newGlobal = groupStartInFile(nextFile, 'CKPT', groupIndex) + localIndex + 1;
       commit(nextFile, { selectedId: `CKPT-${newGlobal}`, status: `Created checkpoint ${localIndex + 2} in group ${groupIndex + 1}.` });
     });
@@ -533,7 +610,7 @@ export function useKmpGraphActions({
     run(() => {
       const file = currentFile();
       if (!file) return;
-      commit({ ...file, objects: file.objects.map((object, i) => (i === objectIndex ? { ...object, presenceFlags: (object.presenceFlags & ~0x3f) | 0x3f } : object)) }, {
+      commit({ ...file, objects: file.objects.map((object, i) => (i === objectIndex ? { ...object, presenceFlags: object.presenceFlags | 0x07 } : object)) }, {
         status: `Object ${objectIndex + 1} now appears in every game mode.`,
       });
     });

@@ -11,12 +11,9 @@ import type {
   GxColorS10,
   GxMaterialDoc,
   GxSamplerDoc,
-  GxTexGenDoc,
-  GxTexSrtDoc,
 } from '../../lib/gxMaterial/types';
 
 export const MAX_SAMPLERS = 8;
-export const MAX_TEV_STAGES = 16;
 
 // ---------------------------------------------------------------------------- colours
 
@@ -46,12 +43,6 @@ function clamp255(value: number): number {
   return Math.max(0, Math.min(255, Math.round(value)));
 }
 
-// ---------------------------------------------------------------------------- top level
-
-export function patchMaterial(doc: GxMaterialDoc, patch: Partial<GxMaterialDoc>): GxMaterialDoc {
-  return { ...doc, ...patch };
-}
-
 export function setKonstColor(doc: GxMaterialDoc, slot: number, color: GxColor): GxMaterialDoc {
   if (slot < 0 || slot > 3) return doc;
   const konstColors = [...doc.konstColors] as GxMaterialDoc['konstColors'];
@@ -71,16 +62,6 @@ export function setColorRegister(doc: GxMaterialDoc, slot: number, color: GxColo
 export function patchSampler(doc: GxMaterialDoc, index: number, patch: Partial<GxSamplerDoc>): GxMaterialDoc {
   if (!doc.samplers[index]) return doc;
   return { ...doc, samplers: doc.samplers.map((sampler, i) => (i === index ? { ...sampler, ...patch } : sampler)) };
-}
-
-export function patchTexSrt(doc: GxMaterialDoc, index: number, patch: Partial<GxTexSrtDoc>): GxMaterialDoc {
-  if (!doc.texSrts[index]) return doc;
-  return { ...doc, texSrts: doc.texSrts.map((srt, i) => (i === index ? { ...srt, ...patch } : srt)) };
-}
-
-export function patchTexGen(doc: GxMaterialDoc, index: number, patch: Partial<GxTexGenDoc>): GxMaterialDoc {
-  if (!doc.texGens[index]) return doc;
-  return { ...doc, texGens: doc.texGens.map((texGen, i) => (i === index ? { ...texGen, ...patch } : texGen)) };
 }
 
 /** Adds a layer (sampler + SRT + texgen) at the end. Capped at the hardware's 8. */
@@ -191,13 +172,4 @@ export function describeShader(stageCount: number, samplerCount: number): string
 /** True when two documents are the same as far as the encoder is concerned. */
 export function materialDocEquals(a: GxMaterialDoc, b: GxMaterialDoc): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/**
- * Turns lighting on for channel 0's colour half, which is what the lit shader presets need and
- * what the graph cannot say: lighting is material state, not a TEV stage.
- */
-export function withChannelLighting(doc: GxMaterialDoc): GxMaterialDoc {
-  if (!doc.channels[0] || doc.channels[0].color.lightingEnabled) return doc;
-  return patchChannelControl(doc, 0, 'color', { lightingEnabled: true });
 }

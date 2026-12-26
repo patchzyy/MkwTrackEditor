@@ -1,5 +1,3 @@
-/// TODO: Also need 806d2908
-
 #pragma once
 
 #include "game/field/StateManager.hh"
@@ -14,7 +12,7 @@ public:
     enum class CarType {
         Normal = 0,
         Truck = 1,
-        BombCar = 2, ///< Unused in time trials
+        BombCar = 2,
     };
 
     ObjectCarTGE(const System::MapdataGeoObj &params);
@@ -22,6 +20,15 @@ public:
 
     void init() override;
     void calc() override;
+
+    [[nodiscard]] static constexpr bool IsCar(ObjectId id) {
+        return id == ObjectId::CarBody || id == ObjectId::KartTruck ||
+                id == ObjectId::KBombCar || id == ObjectId::KBombCar1;
+    }
+
+    [[nodiscard]] s32 bombFrame() const {
+        return m_bombFrame;
+    }
 
     /// @addr{0x806DA7AC}
     [[nodiscard]] u32 loadFlags() const override {
@@ -68,8 +75,10 @@ private:
     void calcState2();
 
     void calcPos();
+    void explode();
+    void calcBomb();
 
-    const ObjectHighwayManager *m_highwayMgr;
+    const ObjectHighwayManager *m_highwayMgr = nullptr;
     ObjectCollisionBase *m_auxCollision;
     f32 m_highwayVel; ///< Speed while on the highway
     f32 m_localVel;   ///< Speed while off the highway
@@ -81,9 +90,12 @@ private:
     f32 m_currSpeed;
     EGG::Vector3f m_up;
     EGG::Vector3f m_tangent;
-    bool m_squashed;
-    bool m_hasAuxCollision;
+    bool m_squashed = false;
+    bool m_hasAuxCollision = false;
     f32 m_hitAngle;
+    s32 m_bombFrame = -1;
+    s32 m_recoveredFrame = 0;
+    f32 m_bombRadius = 0.0f;
 
     static constexpr std::array<StateManagerEntry, 3> STATE_ENTRIES = {{
             {StateEntry<ObjectCarTGE, &ObjectCarTGE::enterStateStub, &ObjectCarTGE::calcStateStub>(

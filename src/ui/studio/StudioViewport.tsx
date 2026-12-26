@@ -29,6 +29,8 @@ export interface StudioViewportApi {
   getCamera: () => { target: number[]; distance: number; yaw: number; pitch: number };
   orbit: (deltaYaw: number, deltaPitch: number) => void;
   zoom: (factor: number) => void;
+  /** The part under a point on screen (client coordinates), for dropping an image on it. */
+  pickAt: (clientX: number, clientY: number) => StudioMeshPick | null;
 }
 
 export interface StudioViewportProps {
@@ -40,7 +42,6 @@ export interface StudioViewportProps {
   onReady: (api: StudioViewportApi | null) => void;
   onPickMesh: (pick: StudioMeshPick | null) => void;
   onHoverMesh: (pick: StudioMeshPick | null) => void;
-  onStatus: (message: string) => void;
   overlay?: ReactNode;
 }
 
@@ -67,11 +68,13 @@ const worldUp = vec3.fromValues(0, 1, 0);
  *
  * | Gesture | Effect |
  * | --- | --- |
- * | Left-drag | Orbit |
- * | Middle- or right-drag, or Shift+left-drag | Pan |
+ * | Left-drag or Alt+left-drag | Orbit about the model |
+ * | Right-drag | Look around from where the camera is; W A S D, Q and E fly while held |
+ * | Middle-drag or Shift+left-drag | Pan |
  * | Wheel | Dolly in and out about the model |
- * | `F` | Frame everything (or the selected mesh) |
- * | Click | Select the mesh under the cursor; hovering highlights it |
+ * | Click | Select the part under the cursor; hovering highlights it |
+ *
+ * `F` (frame) is the host's, so it works wherever focus is.
  */
 export function StudioViewport({
   frameRequest,
@@ -81,7 +84,6 @@ export function StudioViewport({
   onReady,
   onPickMesh,
   onHoverMesh,
-  onStatus,
   overlay,
 }: StudioViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -93,7 +95,9 @@ export function StudioViewport({
 
   // Orbit camera state. Kept in a ref because the render loop reads it every frame.
   const cameraRef = useRef({ target: vec3.fromValues(0, 0, 0), distance: 1200, yaw: 0.6, pitch: 0.35 });
-  const dragRef = useRef<{ pointerId: number; mode: 'orbit' | 'pan'; x: number; y: number; moved: number } | null>(null);
+  const dragRef = useRef<{ pointerId: number; mode: 'orbit' | 'pan' | 'look'; x: number; y: number; moved: number } | null>(null);
+  /** Fly keys held during a right-drag look. */
+  const flyKeysRef = useRef(new Set<string>());
   const turntableRef = useRef(turntable);
   turntableRef.current = turntable;
   const lastTimeRef = useRef(0);
@@ -111,8 +115,6 @@ export function StudioViewport({
   onPickMeshRef.current = onPickMesh;
   const onHoverMeshRef = useRef(onHoverMesh);
   onHoverMeshRef.current = onHoverMesh;
-  const onStatusRef = useRef(onStatus);
-  onStatusRef.current = onStatus;
 
   const applyCamera = useCallback(() => {
     const viewer = viewerRef.current;
@@ -218,6 +220,11 @@ export function StudioViewport({
           cameraRef.current.distance = Math.max(1, cameraRef.current.distance * factor);
           applyCamera();
         },
+        pickAt: (clientX, clientY) => {
+          const point = normalizedFromEvent(clientX, clientY);
+          const current = sceneRef.current;
+          return point && current ? (current.pickEditorMesh(point.x, point.y) as StudioMeshPick | null) : null;
+        },
       });
 
       const tick = (time: number) => {
@@ -226,6 +233,7 @@ export function StudioViewport({
         if (turntableRef.current && dragRef.current === null) {
           cameraRef.current.yaw += (deltaMs / 1000) * TURNTABLE_RADIANS_PER_SECOND;
         }
+        if (dragRef.current?.mode === 'look' && flyKeysRef.current.size > 0) fly(deltaMs);
         applyCamera();
         viewer.update({ time, webXRContext: null });
         if (readbackRef.current.length > 0) {
@@ -295,6 +303,45 @@ export function StudioViewport({
 
   // ------------------------------------------------------------------ pointer
 
+  /** Moves eye and target together along the view, as Unreal's right-drag WASD does. */
+  function fly(deltaMs: number) {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const keys = flyKeysRef.current;
+    const world = viewer.camera.worldMatrix;
+    const forward = (keys.has('w') ? 1 : 0) - (keys.has('s') ? 1 : 0);
+    const right = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0);
+    const up = (keys.has('e') ? 1 : 0) - (keys.has('q') ? 1 : 0);
+    const camera = cameraRef.current;
+    const step = Math.max(10, camera.distance) * (deltaMs / 1000);
+    // The camera looks down its -Z axis.
+    vec3.scaleAndAdd(camera.target, camera.target, vec3.set(scratchRight, world[8], world[9], world[10]), -forward * step);
+    vec3.scaleAndAdd(camera.target, camera.target, vec3.set(scratchRight, world[0], world[1], world[2]), right * step);
+    vec3.scaleAndAdd(camera.target, camera.target, worldUp, up * step);
+  }
+
+  useEffect(() => {
+    const flyKey = (event: KeyboardEvent) => /^[wasdqe]$/i.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (dragRef.current?.mode !== 'look' || !flyKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      flyKeysRef.current.add(event.key.toLowerCase());
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (flyKey(event)) flyKeysRef.current.delete(event.key.toLowerCase());
+    };
+    const clear = () => flyKeysRef.current.clear();
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, []);
+
   function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
     if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
     event.preventDefault();
@@ -304,8 +351,8 @@ export function StudioViewport({
     } catch {
       // Not capturable; dragging still works through the element's own listeners.
     }
-    const pan = event.button === 1 || event.button === 2 || event.shiftKey;
-    dragRef.current = { pointerId: event.pointerId, mode: pan ? 'pan' : 'orbit', x: event.clientX, y: event.clientY, moved: 0 };
+    const mode = event.button === 2 ? 'look' : event.button === 1 || event.shiftKey ? 'pan' : 'orbit';
+    dragRef.current = { pointerId: event.pointerId, mode, x: event.clientX, y: event.clientY, moved: 0 };
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -324,6 +371,13 @@ export function StudioViewport({
     if (drag.mode === 'orbit') {
       camera.yaw -= dx * 0.008;
       camera.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, camera.pitch + dy * 0.008));
+    } else if (drag.mode === 'look') {
+      // Turn the view about the eye: the eye stays put and the target swings round it.
+      const eye = vec3.copy(scratchEye, eyeOf(camera));
+      camera.yaw -= dx * 0.004;
+      camera.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, camera.pitch + dy * 0.004));
+      const offset = vec3.sub(scratchTarget, eyeOf(camera), camera.target);
+      vec3.sub(camera.target, eye, offset);
     } else {
       // Pan in the camera's own plane, scaled by distance so the model tracks the cursor.
       const viewer = viewerRef.current;
@@ -345,6 +399,7 @@ export function StudioViewport({
     const drag = dragRef.current;
     if (drag === null || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    flyKeysRef.current.clear();
     try {
       (event.target as HTMLElement).releasePointerCapture?.(event.pointerId);
     } catch {
@@ -364,16 +419,8 @@ export function StudioViewport({
     applyCamera();
   }
 
-  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'f' || event.key === 'F') {
-      event.preventDefault();
-      frameAll();
-      onStatusRef.current('Framed the model.');
-    }
-  }
-
   return (
-    <div ref={containerRef} className="studioViewport" tabIndex={0} onKeyDown={handleKeyDown}>
+    <div ref={containerRef} className="studioViewport" tabIndex={0}>
       <canvas
         ref={canvasRef}
         className="studioCanvas"
@@ -394,6 +441,19 @@ export function StudioViewport({
       {error && <div className="studioViewportError">{error}</div>}
       {overlay}
     </div>
+  );
+}
+
+const scratchOrbitEye = vec3.create();
+
+/** Where an orbit camera's eye is. */
+function eyeOf(camera: { target: vec3; distance: number; yaw: number; pitch: number }): vec3 {
+  const cosPitch = Math.cos(camera.pitch);
+  return vec3.set(
+    scratchOrbitEye,
+    camera.target[0] + camera.distance * cosPitch * Math.sin(camera.yaw),
+    camera.target[1] + camera.distance * Math.sin(camera.pitch),
+    camera.target[2] + camera.distance * cosPitch * Math.cos(camera.yaw),
   );
 }
 

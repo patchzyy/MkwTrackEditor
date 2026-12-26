@@ -21,12 +21,10 @@ import {
   getShadingMode,
   getTransparencyMode,
   getWritesDepth,
-  isEnvironmentMapped,
   isTwoSided,
   konstAlphaSlot,
   konstColorSlot,
   setCutoutThreshold,
-  setEnvironmentMapped,
   setLayerFilter,
   setLayerWrap,
   setShadingMode,
@@ -179,26 +177,6 @@ describe('filtering', () => {
   });
 });
 
-describe('environment mapping', () => {
-  it('is off for a layer on the mesh\'s own UVs', () => {
-    expect(isEnvironmentMapped(doc().samplers[0])).toBe(false);
-  });
-
-  it('turns the layer into a camera reflection and back', () => {
-    const on = setEnvironmentMapped(doc(), 0, true);
-    expect(on.samplers[0].mapMode).toBe('envCamera');
-    expect(setEnvironmentMapped(on, 0, false).samplers[0].mapMode).toBe('texcoord');
-  });
-
-  it('leaves the other generated modes alone', () => {
-    const projected = doc();
-    projected.samplers[0] = { ...projected.samplers[0], mapMode: 'projection' };
-    expect(isEnvironmentMapped(projected.samplers[0])).toBe(true);
-    // Already "on": the switch must not rewrite it to envCamera.
-    expect(setEnvironmentMapped(projected, 0, true)).toBe(projected);
-  });
-});
-
 // ---------------------------------------------------------------------------- shading
 
 describe('shading', () => {
@@ -329,7 +307,8 @@ describe('wording', () => {
 
   it('summarises a material in one line, with no jargon', () => {
     const line = describeMaterial(setTwoSided(setTransparencyMode(doc(), 'cutout'), true));
-    expect(line).toContain('Cut out');
+    expect(line).toContain('Masked');
+    expect(line).toContain('vertex-lit');
     expect(line).toContain('1 texture');
     expect(line).toContain('two-sided');
     for (const jargon of ['GX', 'TEV', 'KCSEL', 'cull', 'BlendMode']) expect(line).not.toContain(jargon);
@@ -367,7 +346,6 @@ describe('reading and writing back changes nothing', () => {
         const wrap = getLayerWrap(sampler);
         if (wrap !== null) expect(setLayerWrap(sample, index, wrap)).toBe(sample);
         expect(setLayerFilter(sample, index, getLayerFilter(sampler))).toBe(sample);
-        expect(setEnvironmentMapped(sample, index, isEnvironmentMapped(sampler))).toBe(sample);
       });
     }
   });

@@ -30,9 +30,15 @@ export function advanceTransport(transport: StudioTransport, deltaMs: number, du
   if (!transport.playing || !Number.isFinite(deltaMs) || deltaMs <= 0) return transport;
   const next = transport.frame + (deltaMs / 1000) * STUDIO_FPS * transport.speed;
   if (duration <= 0) return { ...transport, frame: 0 };
-  if (next <= duration) return { ...transport, frame: next };
-  if (transport.loop) return { ...transport, frame: ((next % duration) + duration) % duration };
-  return { ...transport, frame: duration, playing: false };
+  return syncTransportFrame(transport, next, duration);
+}
+
+/** Mirror the scene clock and stop one-shot playback on the exact final frame. */
+export function syncTransportFrame(transport: StudioTransport, frame: number, duration: number): StudioTransport {
+  if (!transport.playing || duration <= 0) return transport;
+  if (!transport.loop && frame >= duration) return { ...transport, frame: duration, playing: false };
+  const position = frame > duration ? frame % duration : frame;
+  return position === transport.frame ? transport : { ...transport, frame: position };
 }
 
 /** Moving the scrubber. Always pauses: dragging the timeline is a scrub, not a seek-and-play. */

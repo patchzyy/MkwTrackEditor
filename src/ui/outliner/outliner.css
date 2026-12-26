@@ -1,0 +1,334 @@
+.worldOutliner {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: var(--font-size-sm);
+}
+
+.worldOutlinerToolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  flex: 0 0 auto;
+}
+
+.worldOutlinerSearch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  gap: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--text-dim);
+}
+
+.worldOutlinerSearch:focus-within {
+  border-color: var(--accent-border);
+}
+
+.worldOutlinerSearch input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.worldOutlinerSearch input::placeholder {
+  color: var(--text-dim);
+}
+
+.worldOutlinerClear,
+.worldOutlinerFilterButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.worldOutlinerClear {
+  width: 16px;
+  height: 16px;
+}
+
+.worldOutlinerFilterButton {
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.worldOutlinerClear:hover,
+.worldOutlinerFilterButton:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.worldOutlinerFilterButton.is-active {
+  color: var(--accent-text);
+}
+
+.worldOutlinerList {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+  background: var(--surface-recessed);
+  border-top: 1px solid var(--border);
+}
+
+.worldOutlinerSpacer {
+  position: relative;
+  width: 100%;
+}
+
+.worldOutlinerRows {
+  position: absolute;
+  inset: 0 0 auto 0;
+}
+
+.worldOutlinerEmpty {
+  margin: 0;
+  padding: var(--space-4) var(--space-3);
+  color: var(--text-dim);
+}
+
+.worldOutlinerRow {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding-right: var(--space-3);
+  color: var(--text);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.worldOutlinerRow:hover {
+  background: var(--surface-hover);
+}
+
+.worldOutlinerRow.is-selected {
+  background: var(--selection-inactive);
+  color: var(--text-strong);
+}
+
+.worldOutlinerList:focus-within .worldOutlinerRow.is-selected {
+  background: var(--selection);
+  color: var(--selection-text);
+}
+
+.worldOutlinerList:focus-visible .worldOutlinerRow.is-cursor {
+  box-shadow: inset 0 0 0 1px var(--selection-border);
+}
+
+.worldOutlinerRow.is-hidden .worldOutlinerLabel,
+.worldOutlinerRow.is-hidden .worldOutlinerIcon {
+  color: var(--text-dim);
+}
+
+.worldOutlinerRow.is-muted .worldOutlinerLabel {
+  color: var(--text-disabled);
+  text-decoration: line-through;
+}
+
+.worldOutlinerEyeCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 22px;
+  height: 100%;
+}
+
+.worldOutlinerEye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.worldOutlinerRow:hover .worldOutlinerEye,
+.worldOutlinerEye.is-off {
+  opacity: 1;
+}
+
+.worldOutlinerEye:hover {
+  color: var(--text-strong);
+  background: var(--surface-hover);
+}
+
+.worldOutlinerEye.is-off {
+  color: var(--text-dim);
+}
+
+.worldOutlinerIndent {
+  flex: 0 0 auto;
+}
+
+.worldOutlinerTwisty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  height: 100%;
+  color: var(--text-muted);
+}
+
+.worldOutlinerTwisty button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.worldOutlinerTwisty button:hover,
+.worldOutlinerRow.is-selected .worldOutlinerTwisty {
+  color: var(--text-strong);
+}
+
+.worldOutlinerTwistyStatic {
+  opacity: 0.5;
+}
+
+.worldOutlinerIcon {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin: 0 var(--space-2) 0 var(--space-1);
+  color: var(--text-muted);
+}
+
+.worldOutlinerRow.is-selected .worldOutlinerIcon {
+  color: inherit;
+}
+
+.worldOutlinerSwatch {
+  flex: 0 0 3px;
+  width: 3px;
+  height: 11px;
+  margin-right: var(--space-2);
+  border-radius: 1px;
+}
+
+.worldOutlinerLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.worldOutlinerRow.is-primary .worldOutlinerLabel {
+  font-weight: 600;
+}
+
+.worldOutlinerIssue {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-left: var(--space-2);
+  color: var(--warning);
+}
+
+.worldOutlinerIssue.is-error {
+  color: var(--danger);
+}
+
+.worldOutlinerDetail {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  margin-left: var(--space-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+}
+
+.worldOutlinerRow.is-selected .worldOutlinerDetail {
+  color: inherit;
+  opacity: 0.75;
+}
+
+.worldOutlinerRename {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 18px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  outline: none;
+  background: var(--surface-input);
+  color: var(--text-strong);
+  font: inherit;
+}
+
+.worldOutlinerFooter {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.worldOutlinerFooter span {
+  margin-left: var(--space-1);
+}
+
+.worldOutlinerFilterCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  color: var(--accent-text);
+}
+
+/* "Track settings": one row above the tree, like Unreal's World Settings entry. */
+.worldOutlinerPinned {
+  flex: 0 0 auto;
+  width: 100%;
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+.worldOutlinerPinned .worldOutlinerIcon {
+  color: var(--text-muted);
+}

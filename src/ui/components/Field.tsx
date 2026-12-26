@@ -1,3 +1,4 @@
+import { Undo2 } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
 import { Tooltip } from './Tooltip';
 
@@ -19,6 +20,8 @@ export function Field({
   hint,
   asGroup = false,
   htmlFor,
+  onReset,
+  resetLabel,
   className,
   children,
 }: {
@@ -29,6 +32,13 @@ export function Field({
   hint?: ReactNode;
   asGroup?: boolean;
   htmlFor?: string;
+  /**
+   * Unreal's "reset to default" arrow at the end of the row. Pass it only while the value
+   * differs from its default; the arrow is not drawn otherwise.
+   */
+  onReset?: () => void;
+  /** Tooltip for the reset arrow. Defaults to "Reset to default". */
+  resetLabel?: string;
   className?: string;
   children: ReactNode;
 }) {
@@ -52,17 +62,33 @@ export function Field({
         {hint !== undefined && hint !== null && hint !== '' && <span className="uiFieldHint">{hint}</span>}
       </span>
       <span className="uiFieldControl">{children}</span>
+      {onReset && (
+        <Tooltip label={resetLabel ?? 'Reset to default'} side="left" className="uiFieldResetSlot">
+          <button
+            type="button"
+            className="uiFieldReset"
+            aria-label={resetLabel ?? (labelText ? `Reset ${labelText} to default` : 'Reset to default')}
+            onClick={(event) => {
+              event.preventDefault();
+              onReset();
+            }}
+          >
+            <Undo2 size={12} aria-hidden="true" />
+          </button>
+        </Tooltip>
+      )}
     </>
   );
+  const rowClass = classNames('uiField', onReset && 'has-reset', className);
   if (asGroup) {
     return (
-      <div className={classNames('uiField', className)} role="group" aria-label={labelText}>
+      <div className={rowClass} role="group" aria-label={labelText}>
         {content}
       </div>
     );
   }
   return (
-    <label className={classNames('uiField', className)} htmlFor={htmlFor}>
+    <label className={rowClass} htmlFor={htmlFor}>
       {content}
     </label>
   );

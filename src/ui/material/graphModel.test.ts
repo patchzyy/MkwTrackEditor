@@ -4,6 +4,7 @@ import {
   NODE_SUMMARY,
   PALETTE_GROUPS,
   addNode,
+  addNodeWired,
   autoLayout,
   canConnect,
   compatibleNodeTypes,
@@ -15,8 +16,6 @@ import {
   duplicateNodes,
   edgesTouching,
   fitView,
-  fitViewReadable,
-  READABLE_ZOOM,
   graphBounds,
   inlineValue,
   marqueeRect,
@@ -24,6 +23,7 @@ import {
   moveNodes,
   nodeAtPoint,
   countRawStages,
+  nodeBodyHeight,
   nodeCaption,
   nodeSize,
   nodeSpec,
@@ -47,9 +47,10 @@ import {
   type EditorGraphNode,
   type EditorShaderGraph,
 } from './graphModel';
+import { isCurrentStoredGraph } from './graphStore';
 
 function graphOf(nodes: EditorGraphNode[], edges: EditorShaderGraph['edges'] = []): EditorShaderGraph {
-  return { version: 1, nodes, edges };
+  return { version: 2, nodes, edges };
 }
 
 const texture = (id: string, x = 0, y = 0): EditorGraphNode => ({ id, type: 'texture', x, y, sampler: 0, texCoord: 0 });
@@ -318,19 +319,19 @@ describe('pan and zoom', () => {
     expect(centre.y).toBeCloseTo(200, 4);
   });
 
-  it('never opens a big graph below a readable zoom, centred on the output node', () => {
-    const graph = graphOf([texture('a', 0, 0), texture('b', 4000, 1600)]);
-    const bounds = graphBounds(graph)!;
-    const focus = graphBounds(graph, ['b'])!;
-    expect(fitView(bounds, 800, 400, 48, 1).zoom).toBeLessThan(READABLE_ZOOM);
-    const view = fitViewReadable(bounds, focus, 800, 400, 48, 1);
-    expect(view.zoom).toBe(READABLE_ZOOM);
-    const centre = toScreenPoint(view, focus.x + focus.width / 2, focus.y + focus.height / 2);
-    expect(centre.x).toBeCloseTo(400, 4);
-    expect(centre.y).toBeCloseTo(200, 4);
-    // A graph that fits comfortably is framed exactly as before.
-    const small = graphBounds(graphOf([texture('a', 0, 0), texture('b', 300, 100)]))!;
-    expect(fitViewReadable(small, null, 1600, 900, 48, 1)).toEqual(fitView(small, 1600, 900, 48, 1));
+  it('frames both ends of a large graph in a narrow dock and zooms smoothly from the overview', () => {
+    const bounds = graphBounds(graphOf([texture('input', -400, 0), output('out', 2400, 1600)]))!;
+    const view = fitView(bounds, 640, 330, 24, 1);
+    const start = toScreenPoint(view, bounds.x, bounds.y);
+    const end = toScreenPoint(view, bounds.x + bounds.width, bounds.y + bounds.height);
+    expect(start.x).toBeGreaterThan(23);
+    expect(start.y).toBeGreaterThan(23);
+    expect(end.x).toBeLessThan(617);
+    expect(end.y).toBeLessThan(307);
+    expect(zoomAbout(view, 0.9, 0, 0)).toEqual(view);
+    const closer = zoomAbout(view, 1.1, 0, 0);
+    expect(closer.zoom).toBeCloseTo(view.zoom * 1.1);
+    expect(zoomAbout(closer, 0.8, 0, 0).zoom).toBe(view.zoom);
   });
 
   it('has no bounds for an empty graph', () => {
@@ -519,7 +520,8 @@ describe('the new nodes', () => {
   });
 
   it('names a vertex colour after the source it rasterises', () => {
-    expect(nodeTitle({ id: 'v', type: 'vertexColor', channel: 0, x: 0, y: 0 })).toBe('Vertex colour 1');
+    expect(nodeTitle({ id: 'v', type: 'vertexColor', channel: 0, x: 0, y: 0 })).toBe('Vertex colour');
+    expect(nodeTitle({ id: 'v', type: 'vertexColor', channel: 1, x: 0, y: 0 })).toBe('Vertex colour 2');
     expect(nodeTitle({ id: 'v', type: 'vertexColor', channel: 5, x: 0, y: 0 })).toBe('Bump alpha');
     expect(nodeTitle({ id: 'v', type: 'vertexColor', channel: 7, x: 0, y: 0 })).toBe('Nothing (black)');
     expect(nodeCaption({ id: 'v', type: 'vertexColor', channel: 0, x: 0, y: 0 }, null)).toBeNull();
@@ -547,9 +549,9 @@ describe('the new nodes', () => {
 });
 
 describe('graphs saved by an older build', () => {
-  // The node model gained only optional fields, so the stored version stays 1 and a graph written
-  // before any of this loads unchanged. What does change is that some of its read-only cards are
-  // now expressible, which is what `countRawStages` is compared against on load.
+  // A version-1 graph predates the coordinate nodes: its texture coordinates lived outside the
+  // graph, so the store never hands one back (`isCurrentStoredGraph`) and the material is read
+  // again. The node types it names still exist, so the editor could draw it if it ever got one.
   const legacy: EditorShaderGraph = JSON.parse(JSON.stringify({
     version: 1,
     nodes: [
@@ -577,6 +579,13 @@ describe('graphs saved by an older build', () => {
     }
     // A `vertexColor` saved as channel 1 still means the second lighting channel.
     expect(nodeTitle(legacy.nodes[1])).toBe('Vertex colour 2');
+  });
+
+  it('is never reused from the store: the material is decompiled again instead', () => {
+    expect(isCurrentStoredGraph({ version: 2, graph: legacy })).toBe(false);
+    expect(isCurrentStoredGraph({ version: 2, graph: { ...legacy, version: 2 } })).toBe(true);
+    expect(isCurrentStoredGraph({ version: 1, graph: { ...legacy, version: 2 } })).toBe(false);
+    expect(isCurrentStoredGraph(null)).toBe(false);
   });
 
   it('counts its read-only cards, which is what decides whether re-reading gains anything', () => {
@@ -619,5 +628,99 @@ describe('what a node is called', () => {
   it('has no caption for a node that needs none', () => {
     expect(nodeCaption(output('o'), null)).toBeNull();
     expect(nodeCaption(multiply('m'), null)).toBeNull();
+  });
+});
+
+describe('texture coordinates', () => {
+  const texCoord = (id: string): EditorGraphNode => ({ id, type: 'texCoord', x: -400, y: 0, source: { kind: 'uvSet', set: 0 }, tilingU: 1, tilingV: 1, offsetU: 0, offsetV: 0, rotation: 0 });
+  const panner = (id: string): EditorGraphNode => ({ id, type: 'panner', x: -200, y: 0, speedU: 0.1, speedV: 0 });
+
+  it('only lets a coordinate meet a coordinate, and says why', () => {
+    const graph = graphOf([texCoord('uv'), panner('p'), texture('t'), multiply('m')]);
+    expect(canConnect(graph, { node: 'uv', socket: 'uv', side: 'output' }, { node: 'p', socket: 'uv', side: 'input' }).ok).toBe(true);
+    expect(canConnect(graph, { node: 'p', socket: 'uv', side: 'output' }, { node: 't', socket: 'uv', side: 'input' }).ok).toBe(true);
+    const colourIntoUv = canConnect(graph, { node: 't', socket: 'rgb', side: 'output' }, { node: 'p', socket: 'uv', side: 'input' });
+    expect(colourIntoUv.ok).toBe(false);
+    expect(colourIntoUv.reason).toContain('Only coordinates go into a UV input');
+    // A polymorphic maths node takes colours and alphas, never a coordinate.
+    const uvIntoMaths = canConnect(graph, { node: 'uv', socket: 'uv', side: 'output' }, { node: 'm', socket: 'a', side: 'input' });
+    expect(uvIntoMaths.ok).toBe(false);
+    expect(uvIntoMaths.reason).toContain("texture's UV input");
+    expect(socketType(graph, 'uv', 'uv', 'output')).toBe('uv');
+  });
+
+  it('offers only coordinate nodes for a wire dragged off a texture\'s UV input', () => {
+    const types = compatibleNodeTypes(graphOf([texture('t')]), { node: 't', socket: 'uv', side: 'input' });
+    for (const type of ['texCoord', 'panner', 'rotator', 'uvAnimation']) expect(types).toContain(type);
+    for (const type of ['multiply', 'constant', 'texture', 'flipbook', 'animatedColor']) expect(types).not.toContain(type);
+    // And off a coordinate's output: the nodes that take one.
+    const fromUv = compatibleNodeTypes(graphOf([texCoord('uv')]), { node: 'uv', socket: 'uv', side: 'output' });
+    for (const type of ['panner', 'texture', 'flipbook']) expect(fromUv).toContain(type);
+    expect(fromUv).not.toContain('texCoord');
+    expect(fromUv).not.toContain('multiply');
+  });
+
+  it('files them under their own heading, with Flipbook and Animated colour among the inputs', () => {
+    const groupOf = (type: string) => PALETTE_GROUPS.find((group) => group.types.includes(type as never))?.title;
+    for (const type of ['texCoord', 'panner', 'rotator', 'uvAnimation']) expect(groupOf(type)).toBe('Coordinates');
+    for (const type of ['flipbook', 'animatedColor']) expect(groupOf(type)).toBe('Inputs');
+  });
+
+  it('starts new nodes from sensible values', () => {
+    expect(createNode('panner', 0, 0)).toMatchObject({ speedU: 0.1, speedV: 0 });
+    expect(createNode('texCoord', 0, 0)).toMatchObject({ source: { kind: 'uvSet', set: 0 }, tilingU: 1, tilingV: 1 });
+    expect(createNode('rotator', 0, 0)).toMatchObject({ speed: 30 });
+    const doc = { samplers: [{ texture: 'water' }], konstColors: [{ r: 0, g: 0, b: 1, a: 1 }, { r: 1, g: 0, b: 0, a: 1 }] } as never;
+    expect(createNode('flipbook', 0, 0, { doc })).toMatchObject({ frames: [{ frame: 0, texture: 'water', palette: '' }], loop: true });
+    // An animated colour takes a colour slot nothing reads yet, and pulses from what it holds now.
+    const graph = graphOf([{ id: 'k', type: 'constant', slot: 0, x: 0, y: 0 }]);
+    const pulse = createNode('animatedColor', 0, 0, { doc, graph });
+    expect(pulse).toMatchObject({ target: { kind: 'konst', slot: 1 }, animateRgb: true, animateAlpha: false });
+    expect((pulse as Extract<EditorGraphNode, { type: 'animatedColor' }>).keys[0].color).toEqual({ r: 1, g: 0, b: 0, a: 1 });
+  });
+
+  it('inserts a Panner added on a texture\'s UV input, making the coordinate it read explicit', () => {
+    const base = graphOf([{ ...texture('t', 0, 0), texCoord: 1 } as EditorGraphNode]);
+    const node = createNode('panner', 500, 500);
+    const { graph, newIds } = addNodeWired(base, node, { node: 't', socket: 'uv', side: 'input' });
+    expect(newIds).toHaveLength(2);
+    const source = graph.nodes.find((entry) => entry.id === newIds[1])!;
+    expect(source).toMatchObject({ type: 'texCoord', source: { kind: 'uvSet', set: 1 } });
+    // Texture coordinate -> Panner -> Texture, laid out right to left from the texture.
+    expect(graph.edges.map((edge) => `${edge.from.node}>${edge.to.node}`).sort()).toEqual([`${newIds[0]}>t`, `${newIds[1]}>${newIds[0]}`].sort());
+    const placed = graph.nodes.find((entry) => entry.id === newIds[0])!;
+    expect(placed.x).toBeLessThan(0);
+    expect(source.x).toBeLessThan(placed.x);
+  });
+
+  it('splices into an existing chain instead of replacing it', () => {
+    const base = graphOf(
+      [texCoord('uv'), texture('t', 0, 0)],
+      [{ id: 'e', from: { node: 'uv', socket: 'uv' }, to: { node: 't', socket: 'uv' } }],
+    );
+    const { graph, newIds } = addNodeWired(base, createNode('rotator', 0, 0), { node: 't', socket: 'uv', side: 'input' });
+    expect(newIds).toHaveLength(1);
+    expect(graph.edges.map((edge) => `${edge.from.node}>${edge.to.node}`).sort()).toEqual([`${newIds[0]}>t`, `uv>${newIds[0]}`].sort());
+    // The chain upstream stepped left to make room.
+    expect(graph.nodes.find((entry) => entry.id === 'uv')!.x).toBeLessThan(-400);
+  });
+
+  it('wires any other node to the first pin that fits, as before', () => {
+    const base = graphOf([output('o')]);
+    const node = createNode('texture', 0, 0);
+    const { graph } = addNodeWired(base, node, { node: 'o', socket: 'color', side: 'input' });
+    expect(graph.edges).toEqual([expect.objectContaining({ from: { node: node.id, socket: 'rgb' }, to: { node: 'o', socket: 'color' } })]);
+  });
+
+  it('names and sizes the cards by what they show', () => {
+    expect(nodeTitle(createNode('animatedColor', 0, 0))).toBe('Animated colour 1');
+    expect(nodeTitle({ ...(createNode('animatedColor', 0, 0) as Extract<EditorGraphNode, { type: 'animatedColor' }>), target: { kind: 'register', slot: 2 } })).toBe('Animated start colour 3');
+    expect(nodeTitle({ ...(createNode('flipbook', 0, 0) as Extract<EditorGraphNode, { type: 'flipbook' }>), sampler: 1 })).toBe('Flipbook 2');
+    expect(nodeCaption(createNode('uvAnimation', 0, 0), null)).toBe('2 s');
+    expect(nodeCaption(createNode('flipbook', 0, 0), null)).toBe('1 image');
+    for (const type of ['texCoord', 'panner', 'rotator', 'uvAnimation', 'flipbook', 'animatedColor'] as const) {
+      expect(nodeBodyHeight(createNode(type, 0, 0))).toBeGreaterThan(0);
+      expect(NODE_SUMMARY[type].length).toBeGreaterThan(20);
+    }
   });
 });

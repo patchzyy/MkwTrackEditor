@@ -10,16 +10,10 @@ export interface ViewportTransformSelection {
   rendererTarget?: ViewportRendererTarget;
 }
 
-/**
- * What a gizmo drag drives in the renderer. Model mode used to move whole MDL0 bones as well;
- * that was superseded by per-mesh editing, so a mesh is now the only thing a gizmo can target.
- */
-export interface ViewportRendererTarget {
-  kind: 'editorMesh';
-  target: EditorMeshTarget;
-  /** Untransformed bounding-box centre of the mesh, in game units. */
-  baseCenter: Vec3;
-}
+/** Gizmo positions are relative to the original centre for mesh pieces and their copies. */
+export type ViewportRendererTarget =
+  | { kind: 'editorMesh'; target: EditorMeshTarget; baseCenter: Vec3 }
+  | { kind: 'placed'; id: string; baseCenter: Vec3 };
 
 /** Shape of the mesh-editing API exposed by the noclip MKW scene. */
 export interface EditorMeshRendererScene {
@@ -36,7 +30,8 @@ export interface EditorMeshRendererScene {
     normalizedY1: number,
     granularity?: MeshSelectionGranularity,
   ) => EditorMeshPickPayload[];
-  getEditorMeshComponentBounds?: (target: EditorMeshTarget) => EditorMeshBoundsPayload | null;
+  getEditorMeshComponentBounds?: (target: EditorMeshTarget, applyEdits?: boolean) => EditorMeshBoundsPayload | null;
+  getEditorModelInstanceBounds?: (id: string) => EditorMeshBoundsPayload | null;
   getEditorMeshComponentCount?: (target: EditorMeshTarget) => number;
   setEditorMeshTransform?: (target: EditorMeshTarget, transform: EditorMeshTransformPayload | null) => boolean;
   setEditorMeshVisible?: (target: EditorMeshTarget, visible: boolean) => boolean;
@@ -54,6 +49,7 @@ export interface EditorMeshRendererScene {
 }
 
 export interface EditorMeshPickPayload extends EditorMeshTarget {
+  placedInstanceId?: string;
   shapeName: string;
   materialName: string;
   nodeName: string;
@@ -118,7 +114,7 @@ export function syncBrresViewportTransformSelectionPreview(
   scale?: Vec3,
 ): boolean {
   const rendererTarget = selection.rendererTarget;
-  if (!rendererTarget) return false;
+  if (rendererTarget?.kind !== 'editorMesh') return false;
   const transform = meshTransformFromGizmoPose(rendererTarget.baseCenter, position, rotation, scale);
   return scene?.setEditorMeshTransform?.(rendererTarget.target, { kind: 'trs', ...transform }) ?? false;
 }

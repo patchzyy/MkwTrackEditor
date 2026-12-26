@@ -1,6 +1,6 @@
-// MDL0 v11 material block <-> `GxMaterialDoc`.
+// MDL0 material block <-> `GxMaterialDoc`.
 //
-// A material block is a fixed 0x418-byte struct, then `numLayers` sampler entries of 0x34 bytes,
+// In v10 and v11 a material block is a fixed 0x418-byte struct, then `numLayers` sampler entries of 0x34 bytes,
 // then (32-byte aligned) the 0x180-byte material display list. The struct holds the counts, the
 // texture SRTs, the texture-matrix effects and the two lighting channels; the display list holds
 // everything the GX registers care about. The TEV ("shader") block is separate, 512 bytes, and is
@@ -59,40 +59,10 @@ import {
   type GxTexSrtDoc,
 } from './types';
 
-export const MAT_STRUCT_SIZE = 0x418;
-export const MAT_LAYER_SIZE = 0x34;
-export const TEV_BLOCK_SIZE = 0x200;
-export const TEV_DL_OFFSET = 0x20;
+import { materialFields, MATERIAL_FIELDS as MAT, MAT_LAYER_SIZE, TEV_BLOCK_SIZE } from '../brres/mdl0Material';
 
-const MAT = {
-  size: 0x00,
-  mdl0Offset: 0x04,
-  nameOffset: 0x08,
-  index: 0x0c,
-  flags: 0x10,
-  numTexGens: 0x14,
-  numChans: 0x15,
-  numTevStages: 0x16,
-  numIndStages: 0x17,
-  cullMode: 0x18,
-  zCompLoc: 0x1c,
-  lightSet: 0x1d,
-  fogSet: 0x1e,
-  indirectMethod: 0x20,
-  normalMapRef: 0x24,
-  tevOffset: 0x28,
-  numLayers: 0x2c,
-  layerOffset: 0x30,
-  furOffset: 0x34,
-  userDataOffset: 0x38,
-  dlOffset: 0x3c,
-  srtFlags: 0x1a8,
-  texMatrixMode: 0x1ac,
-  texSrtTable: 0x1b0,
-  texMtxTable: 0x250,
-  chanTable: 0x3f0,
-  layerTable: 0x418,
-} as const;
+export { MAT_STRUCT_SIZE, MAT_LAYER_SIZE, TEV_BLOCK_SIZE } from '../brres/mdl0Material';
+export const TEV_DL_OFFSET = 0x20;
 
 const LAYER = {
   textureName: 0x00,
@@ -145,13 +115,13 @@ function viewOf(data: Uint8Array): DataView {
 }
 
 /** Byte length of a material block whose block start sits at `blockOffset` with `layers` layers. */
-export function materialBlockSize(blockOffset: number, layers: number): number {
-  return materialDlOffset(blockOffset, layers) + MAT_DL_SIZE;
+export function materialBlockSize(blockOffset: number, layers: number, version = 11): number {
+  return materialDlOffset(blockOffset, layers, version) + MAT_DL_SIZE;
 }
 
 /** Offset of the display list inside a material block; the list is always 32-byte aligned. */
-export function materialDlOffset(blockOffset: number, layers: number): number {
-  return alignUp(blockOffset + MAT_STRUCT_SIZE + layers * MAT_LAYER_SIZE, 0x20) - blockOffset;
+export function materialDlOffset(blockOffset: number, layers: number, version = 11): number {
+  return alignUp(blockOffset + materialFields(version).layerTable + layers * MAT_LAYER_SIZE, 0x20) - blockOffset;
 }
 
 // ------------------------------------------------------------------------------------- decoding
@@ -315,14 +285,8 @@ function decodeIndMatrix(a: number, b: number, c: number): GxIndMatrixDoc {
   };
 }
 
-export interface DecodedMaterial {
-  doc: GxMaterialDoc;
-  /** Where the shared TEV block sits, relative to the material block. */
-  tevOffset: number;
-  layers: number;
-}
-
 export interface MaterialBlockSource {
+  version?: number;
   /** The material block, starting at its own byte 0. */
   block: Uint8Array;
   /** The TEV block the material points at. */
@@ -334,8 +298,9 @@ export interface MaterialBlockSource {
 
 export function decodeMaterialBlock(source: MaterialBlockSource): GxMaterialDoc {
   const { block, tev } = source;
+  const MAT = materialFields(source.version ?? 11);
   const view = viewOf(block);
-  if (block.length < MAT_STRUCT_SIZE) throw new GxMaterialError(`Material "${source.name}" is truncated.`);
+  if (block.length < MAT.layerTable) throw new GxMaterialError(`Material "${source.name}" is truncated.`);
 
   const numTexGens = view.getUint8(MAT.numTexGens);
   const numChans = view.getUint8(MAT.numChans);
@@ -667,10 +632,6 @@ function sameIndMatrix(a: GxIndMatrixDoc, b: GxIndMatrixDoc): boolean {
   return a.scaleExp === b.scaleExp && a.m.every((value, i) => value === b.m[i]);
 }
 
-function isDefaultIndMatrix(matrix: GxIndMatrixDoc): boolean {
-  return matrix.m.every((value) => value === 0) && matrix.scaleExp === -IND_SCALE_BIAS;
-}
-
 /** Something wrong with a document, in words a track author can act on. */
 export interface MaterialIssue {
   /** Stable identity, so a defect a material already had is not reported as one the editor made. */
@@ -765,6 +726,7 @@ export interface EncodedMaterial {
 }
 
 export interface EncodeMaterialOptions {
+  version?: number;
   doc: GxMaterialDoc;
   /** The block this material is replacing; unmodelled bytes are carried over from it. */
   original: Uint8Array;
@@ -775,7 +737,8 @@ export interface EncodeMaterialOptions {
 }
 
 export function encodeMaterialBlock(options: EncodeMaterialOptions): EncodedMaterial {
-  const { doc, original, originalTev, blockOffset } = options;
+  const { doc, original, originalTev, blockOffset, version = 11 } = options;
+  const MAT = materialFields(version);
   const fatal = collectFatalMaterialIssues(doc)[0];
   if (fatal) throw new GxMaterialError(fatal.message);
 
@@ -785,10 +748,25 @@ export function encodeMaterialBlock(options: EncodeMaterialOptions): EncodedMate
   const originalDlOffset = originalView.getUint32(MAT.dlOffset);
 
   const layers = doc.samplers.length;
-  const dlOffset = materialDlOffset(blockOffset, layers);
-  const block = new Uint8Array(dlOffset + MAT_DL_SIZE);
-  block.set(original.subarray(0, Math.min(MAT_STRUCT_SIZE, original.length)), 0);
+  const extras = version >= 10 ? [MAT.furOffset, MAT.userDataOffset] : [MAT.userDataOffset];
+  const present = extras.filter((field) => originalView.getUint32(field) !== 0);
+  // Keep the entire tail rigid when it contains fur settings or user data.
+  const tail = originalLayers ? originalLayerOffset + originalLayers * MAT_LAYER_SIZE : MAT.layerTable;
+  const newTail = MAT.layerTable + layers * MAT_LAYER_SIZE;
+  const dlOffset = present.length
+    ? alignUp(blockOffset + originalDlOffset + newTail - tail, 0x20) - blockOffset
+    : materialDlOffset(blockOffset, layers, version);
+  const delta = dlOffset - originalDlOffset;
+  const block = new Uint8Array(present.length ? original.length + delta : dlOffset + MAT_DL_SIZE);
+  block.set(original.subarray(0, Math.min(MAT.layerTable, original.length)), 0);
   const view = viewOf(block);
+  if (present.length) {
+    if (tail > originalDlOffset || originalDlOffset + MAT_DL_SIZE > original.length) {
+      throw new GxMaterialError('Invalid material data after the sampler table.');
+    }
+    block.set(original.subarray(tail), tail + delta);
+    for (const field of present) view.setUint32(field, originalView.getUint32(field) + delta);
+  }
 
   // Header.
   view.setUint32(MAT.size, block.length);

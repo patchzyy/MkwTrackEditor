@@ -1,21 +1,22 @@
 import type { KmpEntity } from '../../../lib/kmp';
+import { ChoiceRow, NumberRow, SegmentRow } from '../fields/rows';
 import {
   enemyRouteSetting1Options,
   enemyRouteSetting2Options,
   itemRouteSetting1Options,
   itemRouteSetting2Options,
-  potiRouteMotionOptions,
-  potiRouteShapeOptions,
 } from '../optionTables';
+import { DetailsCategory } from '../PropertySheet';
+import { useMixed } from '../selectionContext';
+import { RouteToolsRows } from './PathSection';
 import type { InspectorScope } from './scope';
-import { PropertyRow } from '../PropertySheet';
 
 /**
- * Enemy / item route points and object-route (POTI) nodes.
+ * Enemy and item route points, and the points of object/camera movement routes.
  *
- * Essentials are the choices that have a plain-language meaning — what the CPU does here, how
- * the path is shaped, how a follower moves along it. The corridor width, the spare byte and
- * the two per-node numbers are Advanced.
+ * Up front: how wide the driving corridor is and what CPUs or items do at the point; for a
+ * movement route, whether it curves and loops and how its owner uses each point. The
+ * spare byte and raw slots are Advanced.
  */
 export function RoutePointSection({
   entity,
@@ -32,174 +33,169 @@ export function RoutePointSection({
   onChangePotiRouteSetting: (settingIndex: number, value: number) => void;
   onChangePotiPointSetting: (settingIndex: number, value: number) => void;
 }) {
+  const mixed = useMixed(entity);
   const pointSettings = entity.pointSettings;
   const poti = entity.poti;
   if (!pointSettings && !poti) return null;
 
+  const owner = poti && !mixed((candidate) => candidate.poti?.owner) ? poti.owner : 'generic';
+  function pointField(index: 0 | 1) {
+    const key = index === 0 ? 'pointSetting1' : 'pointSetting2';
+    return {
+      value: poti?.[key] ?? 0,
+      mixed: mixed((candidate) => candidate.poti?.[key]),
+      onChange: (value: number) => onChangePotiPointSetting(index, Math.max(0, Math.min(0xffff, Math.trunc(value)))),
+    };
+  }
+
   if (scope === 'advanced') {
-    const showSpare = pointSettings !== undefined && entity.section === 'ENPT';
-    const showRaw = pointSettings !== undefined && entity.section !== 'ENPT' && entity.section !== 'ITPT';
-    if (entity.pointDeviation === undefined && !showSpare && !showRaw && !poti) return null;
+    if (owner === 'goomba') return <NumberRow label="Raw slot 2" {...pointField(1)} min={0} max={0xffff} integer />;
+    if (owner === 'traffic') {
+      return (
+        <>
+          <NumberRow label="Raw slot 1" {...pointField(0)} min={0} max={0xffff} integer />
+          <NumberRow label="Raw slot 2" {...pointField(1)} min={0} max={0xffff} integer />
+        </>
+      );
+    }
+    if (!pointSettings) return null;
+    if (entity.section === 'ENPT') {
+      return (
+        <NumberRow
+          label="Spare byte"
+          help="Unused by the game. Kept so an export matches the original file."
+          value={pointSettings[2]}
+          min={0}
+          max={255}
+          integer
+          onChange={(value) => onChangePointSetting(2, Math.max(0, Math.min(0xff, Math.trunc(value))))}
+        />
+      );
+    }
+    if (entity.section === 'ITPT') return null;
     return (
-      <div className="propertyGrid">
-        {entity.pointDeviation !== undefined && (
-          <PropertyRow label="Corridor width" help="How far off this point a driver or item may stray.">
-            <input
-              aria-label="Corridor width"
-              type="number"
-              step="0.1"
-              value={Number.isFinite(entity.pointDeviation) ? Number(entity.pointDeviation.toFixed(3)) : 0}
-              onChange={(event) => {
-                const value = Number(event.currentTarget.value);
-                if (Number.isFinite(value)) onChangePointDeviation(value);
-              }}
-            />
-          </PropertyRow>
-        )}
-        {showSpare && pointSettings && (
-          <PropertyRow label="Spare byte" help="Unused by the game. Kept so an export matches the original file.">
-            <input
-              aria-label="Spare byte"
-              type="number"
-              min="0"
-              max="255"
-              value={pointSettings[2]}
-              onChange={(event) => {
-                const value = Number(event.currentTarget.value);
-                if (Number.isFinite(value)) onChangePointSetting(2, Math.max(0, Math.min(0xff, Math.trunc(value))));
-              }}
-            />
-          </PropertyRow>
-        )}
-        {showRaw && pointSettings && (
-          <label>
-            Raw point settings
-            <div className="settingInputs">
-              {pointSettings.map((setting, index) => (
-                <input
-                  key={index}
-                  aria-label={`Point setting ${index + 1}`}
-                  type="number"
-                  min="0"
-                  max="65535"
-                  value={setting}
-                  onChange={(event) => {
-                    const value = Number(event.currentTarget.value);
-                    if (Number.isFinite(value)) onChangePointSetting(index, Math.max(0, Math.min(0xffff, Math.trunc(value))));
-                  }}
-                />
-              ))}
-            </div>
-          </label>
-        )}
-        {poti && (
-          <>
-            <PropertyRow label="Node value 1" help="Usually the speed a follower moves at when it leaves this node.">
-              <input
-                aria-label="Node value 1"
-                type="number"
-                min="0"
-                max="65535"
-                value={poti.pointSetting1}
-                onChange={(event) => {
-                  const value = Number(event.currentTarget.value);
-                  if (Number.isFinite(value)) onChangePotiPointSetting(0, Math.max(0, Math.min(0xffff, Math.trunc(value))));
-                }}
-              />
-            </PropertyRow>
-            <PropertyRow label="Node value 2" help="Usually how long a follower waits at this node.">
-              <input
-                aria-label="Node value 2"
-                type="number"
-                min="0"
-                max="65535"
-                value={poti.pointSetting2}
-                onChange={(event) => {
-                  const value = Number(event.currentTarget.value);
-                  if (Number.isFinite(value)) onChangePotiPointSetting(1, Math.max(0, Math.min(0xffff, Math.trunc(value))));
-                }}
-              />
-            </PropertyRow>
-          </>
-        )}
-      </div>
+      <>
+        {pointSettings.map((setting, index) => (
+          <NumberRow key={index} label={`Raw slot ${index + 1}`} value={setting} min={0} max={0xffff} integer onChange={(value) => onChangePointSetting(index, Math.max(0, Math.min(0xffff, Math.trunc(value))))} />
+        ))}
+      </>
     );
   }
 
+  if (poti) {
+    return (
+      <>
+        <DetailsCategory name="Route" help="Settings shared by every point of this route.">
+          <SegmentRow
+            label="Shape"
+            help="Whether the route bends smoothly through its points or goes straight from one to the next."
+            value={poti.routeSetting1 === 1 ? 'curved' : 'straight'}
+            mixed={mixed((candidate) => candidate.poti?.routeSetting1)}
+            options={[
+              { value: 'straight', label: 'Straight' },
+              { value: 'curved', label: 'Smooth' },
+            ]}
+            onChange={(next) => onChangePotiRouteSetting(0, next === 'curved' ? 1 : 0)}
+          />
+          <SegmentRow
+            label="At the end"
+            help="What a follower does when it reaches the last point."
+            value={poti.routeSetting2 === 1 ? 'pingpong' : 'loop'}
+            mixed={mixed((candidate) => candidate.poti?.routeSetting2)}
+            options={[
+              { value: 'loop', label: 'Loop' },
+              { value: 'pingpong', label: 'Turn back' },
+            ]}
+            onChange={(next) => onChangePotiRouteSetting(1, next === 'pingpong' ? 1 : 0)}
+          />
+          <RouteToolsRows />
+        </DetailsCategory>
+        <DetailsCategory name="Route point">
+          {owner === 'goomba' ? (
+            <NumberRow label="Turnaround delay" help="How long the Goomba pauses when it turns back at this point." unit="frames" {...pointField(0)} min={0} max={0xffff} integer />
+          ) : owner === 'traffic' ? (
+            <>
+              <ChoiceRow label="Blinker" {...pointField(0)} options={[
+                { value: 0, label: 'Off' },
+                { value: 1, label: 'Left' },
+                { value: 2, label: 'Right' },
+              ]} />
+              <ChoiceRow label="Speed selection" {...pointField(1)} options={[
+                { value: 0, label: 'Local speed' },
+                { value: 1, label: 'Highway speed' },
+              ]} />
+            </>
+          ) : (
+            <>
+              <NumberRow label="Point setting 1" {...pointField(0)} min={0} max={0xffff} integer />
+              <NumberRow label="Point setting 2" {...pointField(1)} min={0} max={0xffff} integer />
+            </>
+          )}
+        </DetailsCategory>
+      </>
+    );
+  }
+
+  const isEnemy = entity.section === 'ENPT';
+  const isItem = entity.section === 'ITPT';
   return (
-    <>
-      {pointSettings && entity.section === 'ENPT' && (
-        <div className="propertyGrid">
-          <label>
-            Mushroom / wheelie
-            <select aria-label="Mushroom / wheelie" value={pointSettings[0]} onChange={(event) => onChangePointSetting(0, Number(event.currentTarget.value))}>
-              {enemyRouteSetting1Options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Drifting
-            <select aria-label="Drifting" value={pointSettings[1]} onChange={(event) => onChangePointSetting(1, Number(event.currentTarget.value))}>
-              {enemyRouteSetting2Options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+    <DetailsCategory name="Route point">
+      {entity.pointDeviation !== undefined && (
+        <NumberRow
+          label="Width"
+          help={isEnemy ? 'How far computer drivers may stray from this point.' : 'How far items may stray from this point.'}
+          value={entity.pointDeviation}
+          min={0}
+          step={1}
+          precision={2}
+          mixed={mixed((candidate) => candidate.pointDeviation)}
+          onChange={onChangePointDeviation}
+        />
       )}
-      {pointSettings && entity.section === 'ITPT' && (
-        <div className="propertyGrid">
-          <label>
-            Bullet Bill gravity
-            <select aria-label="Bullet Bill gravity" value={pointSettings[0]} onChange={(event) => onChangePointSetting(0, Number(event.currentTarget.value))}>
-              {itemRouteSetting1Options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Shell behaviour
-            <select aria-label="Shell behaviour" value={pointSettings[1]} onChange={(event) => onChangePointSetting(1, Number(event.currentTarget.value))}>
-              {itemRouteSetting2Options.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+      {pointSettings && isEnemy && (
+        <>
+          <ChoiceRow
+            label="Mushroom and wheelie"
+            help="What computer drivers do with mushrooms and wheelies here."
+            value={pointSettings[0]}
+            options={enemyRouteSetting1Options}
+            defaultValue={0}
+            mixed={mixed((candidate) => candidate.pointSettings?.[0])}
+            onChange={(value) => onChangePointSetting(0, value)}
+          />
+          <ChoiceRow
+            label="Drifting"
+            help="Whether computer drivers drift here."
+            value={pointSettings[1]}
+            options={enemyRouteSetting2Options}
+            defaultValue={0}
+            mixed={mixed((candidate) => candidate.pointSettings?.[1])}
+            onChange={(value) => onChangePointSetting(1, value)}
+          />
+        </>
       )}
-      {poti && (
-        <div className="propertyGrid">
-          <label>
-            Path shape
-            <select aria-label="Path shape" value={poti.routeSetting1} onChange={(event) => onChangePotiRouteSetting(0, Number(event.currentTarget.value))}>
-              {potiRouteShapeOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Movement
-            <select aria-label="Movement" value={poti.routeSetting2} onChange={(event) => onChangePotiRouteSetting(1, Number(event.currentTarget.value))}>
-              {potiRouteMotionOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+      {pointSettings && isItem && (
+        <>
+          <ChoiceRow
+            label="Bullet Bill gravity"
+            help="Whether a Bullet Bill follows the ground or flies straight here."
+            value={pointSettings[0]}
+            options={itemRouteSetting1Options}
+            defaultValue={0}
+            mixed={mixed((candidate) => candidate.pointSettings?.[0])}
+            onChange={(value) => onChangePointSetting(0, value)}
+          />
+          <ChoiceRow
+            label="Shells and Bullet Bills"
+            help="Special rules for items passing this point."
+            value={pointSettings[1]}
+            options={itemRouteSetting2Options}
+            defaultValue={0}
+            mixed={mixed((candidate) => candidate.pointSettings?.[1])}
+            onChange={(value) => onChangePointSetting(1, value)}
+          />
+        </>
       )}
-    </>
+    </DetailsCategory>
   );
 }

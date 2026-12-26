@@ -23,8 +23,8 @@ import { ViewerRenderInput } from "../viewer.js";
 
 export class RRESTextureHolder extends GXTextureHolder {
     public addRRESTextures(device: GfxDevice, rres: BRRES.RRES): void {
-        for (let i = 0; i < rres.tex0.length; i++)
-            this.addTexture(device, rres.tex0[i]);
+        for (const texture of BRRES.texturesWithPalettes(rres))
+            this.addTexture(device, texture);
     }
 }
 
@@ -123,6 +123,9 @@ class MaterialData {
             if (!sampler)
                 continue;
 
+            if (sampler.namePalette && sampler.namePalette !== sampler.name &&
+                textureHolder.fillTextureMapping(this.textureMappings[i], BRRES.paletteTextureName(sampler.name, sampler.namePalette)))
+                continue;
             textureHolder.fillTextureMapping(this.textureMappings[i], sampler.name);
         }
     }
@@ -274,7 +277,7 @@ export class ShapeInstance {
         template.sortKey = setSortKeyBias(template.sortKey, this.sortKeyBias);
         template.setVertexInput(this.shapeData.inputLayout, this.shapeData.vertexBuffers, this.shapeData.indexBuffer);
 
-        materialInstance.setOnRenderInst(renderInstManager.gfxRenderCache, template);
+        materialInstance.setOnRenderInst(renderInstManager.gfxRenderCache, template, instanceStateData.lightSetting);
 
         const usesSkinning = this.shape.mtxIdx < 0;
         assert(usesSkinning === materialInstance.usesSkinning);
@@ -540,7 +543,7 @@ export class MaterialInstance {
      *
      * Whether the material has a fog block at all is baked into the generated shader and into the
      * size of `ub_MaterialParams`, so changing the fog *type* has to invalidate the material —
-     * the same dance `fillMaterialParamsData` does when a light set appears or disappears.
+     * the same dance `setOnRenderInst` does when a light set changes.
      * Changing only the distances or the colour is free: those are uniforms.
      */
     public setFogSettings(fog: RRESFogSettings | null): void {
@@ -762,10 +765,6 @@ export class MaterialInstance {
             if (lightSet !== undefined) {
                 lightSet.calcLights(materialParams.u_Lights, lightSetting, camera.viewMatrix);
                 lightSet.calcAmbColorCopy(materialParams.u_Color[ColorKind.AMB0], lightSetting);
-                if (lightSet.calcLightSetLitMask(this.materialHelper.material.lightChannels, lightSetting)) {
-                    this.materialHelper.material.hasLightsBlock = undefined;
-                    this.materialHelper.invalidateMaterial();
-                }
             }
         }
 
@@ -777,7 +776,15 @@ export class MaterialInstance {
         }
     }
 
-    public setOnRenderInst(cache: GfxRenderCache, renderInst: GfxRenderInst): void {
+    public setOnRenderInst(cache: GfxRenderCache, renderInst: GfxRenderInst, lightSetting: BRRES.LightSetting | null): void {
+        // The light mask determines both the shader and the size of ub_MaterialParams.
+        if (lightSetting !== null) {
+            const lightSet = lightSetting.lightSet[this.materialData.material.lightSetIdx];
+            if (lightSet?.calcLightSetLitMask(this.materialHelper.material.lightChannels, lightSetting)) {
+                this.materialHelper.material.hasLightsBlock = undefined;
+                this.materialHelper.invalidateMaterial();
+            }
+        }
         this.materialHelper.setOnRenderInst(cache, renderInst);
     }
 
@@ -880,6 +887,23 @@ function getRequiredViewMatrixCount(mdl0: BRRES.MDL0): number {
  */
 export const editorFrameClock = { frame: 0 };
 
+/**
+ * Editor extension: one SRT0 / PAT0 / CLR0 bound to a model instance, with the controller it was
+ * bound with. `MDL0ModelInstance` keeps them in binding order so a live animation reload can
+ * swap re-parsed files in by name and bind exactly what was bound before (an object may drive
+ * its PAT0 off a controller of its own, or have unbound a CLR0 on purpose).
+ */
+export interface EditorMaterialAnimationBinding {
+    kind: 'srt0' | 'pat0' | 'clr0';
+    animation: BRRES.SRT0 | BRRES.PAT0 | BRRES.CLR0;
+    animationController: AnimationController | null;
+}
+
+/** Editor extension: anything that can supply a node's local matrix (a `CHR0NodesAnimator` can). */
+export interface NodesAnimator {
+    calcModelMtx(dst: mat4, nodeId: number): boolean;
+}
+
 export class MDL0ModelInstance {
     public shapeInstances: ShapeInstance[] = [];
     public materialInstances: MaterialInstance[] = [];
@@ -888,7 +912,12 @@ export class MDL0ModelInstance {
     /** Editor extension: `editorFrameClock.frame` when this instance last queued draws; -1 never. */
     public editorPreparedFrame = -1;
 
+    /** Editor extension: what `bindSRT0` / `bindPAT0` / `bindCLR0` bound, oldest first. */
+    public editorMaterialAnimationBindings: EditorMaterialAnimationBinding[] = [];
+
     private chr0NodeAnimator: BRRES.CHR0NodesAnimator | null = null;
+    /** Editor extension: poses nodes before (and instead of) the bound CHR0. See `setNodesAnimator`. */
+    private customNodesAnimator: NodesAnimator | null = null;
     private vis0NodeAnimator: BRRES.VIS0NodesAnimator | null = null;
     private instanceStateData = new InstanceStateData();
     private fogSettings: RRESFogSettings | null = null;
@@ -1045,6 +1074,15 @@ export class MDL0ModelInstance {
         }
     }
 
+    /**
+     * Editor extension: a node animator that is asked first for every node; when it returns false
+     * the bound CHR0 (or the bind pose) is used. The playtest kart blends two driver CHR0 clips with
+     * this. Pass null to remove it.
+     */
+    public setNodesAnimator(animator: NodesAnimator | null): void {
+        this.customNodesAnimator = animator;
+    }
+
     public bindCHR0(animationController: AnimationController, chr0: BRRES.CHR0): void {
         this.chr0NodeAnimator = BRRES.bindCHR0Animator(animationController, chr0, this.mdl0Model.mdl0.nodes);
     }
@@ -1070,18 +1108,48 @@ export class MDL0ModelInstance {
      * By default, this will default to this instance's own {@member animationController}.
      */
     public bindSRT0(animationController: AnimationController | null, srt0: BRRES.SRT0 | null): void {
+        this.recordMaterialAnimationBinding('srt0', srt0, animationController);
         for (let i = 0; i < this.materialInstances.length; i++)
             this.materialInstances[i].bindSRT0(animationController, srt0);
     }
 
     public bindPAT0(animationController: AnimationController | null, pat0: BRRES.PAT0 | null): void {
+        this.recordMaterialAnimationBinding('pat0', pat0, animationController);
         for (let i = 0; i < this.materialInstances.length; i++)
             this.materialInstances[i].bindPAT0(animationController, pat0);
     }
 
     public bindCLR0(animationController: AnimationController | null, clr0: BRRES.CLR0 | null): void {
+        this.recordMaterialAnimationBinding('clr0', clr0, animationController);
         for (let i = 0; i < this.materialInstances.length; i++)
             this.materialInstances[i].bindCLR0(animationController, clr0);
+    }
+
+    private recordMaterialAnimationBinding(kind: EditorMaterialAnimationBinding['kind'], animation: EditorMaterialAnimationBinding['animation'] | null, animationController: AnimationController | null): void {
+        // Binding null unbinds every file of the kind; binding a file again moves it to the end,
+        // which is where it now wins.
+        this.editorMaterialAnimationBindings = this.editorMaterialAnimationBindings.filter((binding) => binding.kind !== kind || (animation !== null && binding.animation !== animation));
+        if (animation !== null)
+            this.editorMaterialAnimationBindings.push({ kind, animation, animationController });
+    }
+
+    /**
+     * Editor extension: unbinds every SRT0 / PAT0 / CLR0 and binds `bindings` in order. A PAT0
+     * resolves its frames' textures at bind time, so a file whose frames name a new texture has to
+     * be bound after that texture is in the holder.
+     */
+    public rebindEditorMaterialAnimations(bindings: readonly EditorMaterialAnimationBinding[]): void {
+        this.bindSRT0(null, null);
+        this.bindPAT0(null, null);
+        this.bindCLR0(null, null);
+        for (const binding of bindings) {
+            if (binding.kind === 'srt0')
+                this.bindSRT0(binding.animationController, binding.animation as BRRES.SRT0);
+            else if (binding.kind === 'pat0')
+                this.bindPAT0(binding.animationController, binding.animation as BRRES.PAT0);
+            else
+                this.bindCLR0(binding.animationController, binding.animation as BRRES.CLR0);
+        }
     }
 
     public bindLightSetting(lightSetting: BRRES.LightSetting): void {
@@ -1284,7 +1352,9 @@ export class MDL0ModelInstance {
                 const dstMtxId = node.mtxId;
 
                 let modelMatrix;
-                if (this.chr0NodeAnimator !== null && this.chr0NodeAnimator.calcModelMtx(matrixScratch, op.nodeId)) {
+                if (this.customNodesAnimator !== null && this.customNodesAnimator.calcModelMtx(matrixScratch, op.nodeId)) {
+                    modelMatrix = matrixScratch;
+                } else if (this.chr0NodeAnimator !== null && this.chr0NodeAnimator.calcModelMtx(matrixScratch, op.nodeId)) {
                     modelMatrix = matrixScratch;
                 } else {
                     modelMatrix = node.modelMatrix;

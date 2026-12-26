@@ -26,16 +26,24 @@ import { applyMaterial, decodeMaterial, type GxMaterialDoc } from '../../lib/gxM
 import { firstDifference } from '../../lib/brres/brresFixtures.testdata';
 import { listMaterialArchives, listMaterialsIn, type MaterialFixture } from '../../lib/gxMaterial/materialFixtures.testdata';
 import {
+  getBlendMode,
+  getClipValue,
+  getLightFrom,
+  getTrackLight,
+  isFogged,
+  setBlendMode,
+  setClipValue,
+  setFogged,
+  setLightFrom,
+  setTrackLight,
   getCutoutThreshold,
   getLayerFilter,
   getLayerWrap,
   getShadingMode,
   getTransparencyMode,
   getWritesDepth,
-  isEnvironmentMapped,
   isTwoSided,
   setCutoutThreshold,
-  setEnvironmentMapped,
   setLayerFilter,
   setLayerWrap,
   setShadingMode,
@@ -59,11 +67,18 @@ function touchEverySimpleControl(doc: GxMaterialDoc): GxMaterialDoc {
   next = setTwoSided(next, isTwoSided(next));
   next = setWritesDepth(next, getWritesDepth(next));
   next = setShadingMode(next, getShadingMode(next));
+  // The Material category and the Lighting category of the Unreal-style material root.
+  const blendMode = getBlendMode(next);
+  if (blendMode !== 'custom') next = setBlendMode(next, blendMode);
+  next = setClipValue(next, getClipValue(next));
+  next = setFogged(next, isFogged(next));
+  const lightFrom = getLightFrom(next);
+  if (lightFrom !== null) next = setLightFrom(next, lightFrom);
+  next = setTrackLight(next, getTrackLight(next));
   next.samplers.forEach((sampler, index) => {
     const wrap = getLayerWrap(sampler);
     if (wrap !== null) next = setLayerWrap(next, index, wrap);
     next = setLayerFilter(next, index, getLayerFilter(sampler));
-    next = setEnvironmentMapped(next, index, isEnvironmentMapped(sampler));
   });
   return next;
 }

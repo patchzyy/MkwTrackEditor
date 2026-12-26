@@ -1,7 +1,12 @@
+import { ArrowUpRight } from 'lucide-react';
 import type { getKmpCameraHeader, KmpCameraField, KmpCameraHeaderField, KmpEntity, Vec3 } from '../../../lib/kmp';
 import type { ReferenceCounts } from '../../../lib/kmpEdit';
-import { CameraFields, Field } from '../../camera/CameraFields';
+import { CameraFields } from '../../camera/CameraFields';
 import { NO_CAMERA_LINK, type CameraValues } from '../../camera/cameraDocument';
+import { IconButton } from '../../components/Button';
+import { Select } from '../../components/Select';
+import { PropertyRow } from '../PropertySheet';
+import { useRecordTools } from '../recordToolsContext';
 import type { InspectorScope } from './scope';
 
 function ChainStartSelect({
@@ -10,35 +15,39 @@ function ChainStartSelect({
   value,
   count,
   onChange,
+  onOpen,
 }: {
   label: string;
   hint: string;
   value: number;
   count: number;
   onChange: (value: number) => void;
+  onOpen?: (index: number) => void;
 }) {
   return (
-    <Field label={label} hint={hint}>
-      <select aria-label={label} value={String(value)} onChange={(event) => onChange(Number(event.currentTarget.value))}>
-        <option value={NO_CAMERA_LINK}>None</option>
-        {value !== NO_CAMERA_LINK && value >= count && <option value={value}>Missing camera {value}</option>}
-        {Array.from({ length: count }, (_, index) => (
-          <option key={index} value={index}>
-            Camera {index}
-          </option>
-        ))}
-      </select>
-    </Field>
+    <PropertyRow label={label} help={hint}>
+      <span className="propLink">
+        <Select label={label} value={value} onChange={(next) => onChange(Number(next))}>
+          <option value={NO_CAMERA_LINK}>None</option>
+          {value !== NO_CAMERA_LINK && value >= count && <option value={value}>Camera {value} (missing)</option>}
+          {Array.from({ length: count }, (_, index) => (
+            <option key={index} value={index}>
+              Camera {index}
+            </option>
+          ))}
+        </Select>
+        {onOpen && value !== NO_CAMERA_LINK && value < count && (
+          <IconButton size="sm" variant="ghost" icon={<ArrowUpRight size={13} />} tooltip={`Select camera ${value}`} onClick={() => onOpen(value)} />
+        )}
+      </span>
+    </PropertyRow>
   );
 }
 
 /**
- * Camera settings for the KMP-mode inspector. It renders the same friendly editor Camera mode
- * uses ({@link CameraFields}) so a camera reads identically wherever it is selected.
- *
- * The two "which camera starts a pan" pickers are track-wide rather than a property of the
- * selected shot, so they sit in Advanced; Camera mode's chain editor is the place to build a
- * pan. Placement is left to the inspector's own placement section.
+ * A camera selected among the track's records: the same rows as everywhere else a camera is
+ * shown ({@link CameraFields}). The record's own Transform category already covers placement.
+ * Which camera starts each pan is track-wide, so it sits under Advanced.
  */
 export function CameraSection({
   entity,
@@ -57,31 +66,11 @@ export function CameraSection({
   onChangeCameraHeaderField: (field: KmpCameraHeaderField, value: number) => void;
   onChangeCameraViewPosition: (side: 'start' | 'end', position: Vec3) => void;
 }) {
+  const tools = useRecordTools();
   if (!entity.camera) return null;
+  const selectCamera = tools ? (index: number) => tools.onSelectEntity(`CAME-${index}`) : undefined;
 
-  if (scope === 'advanced') {
-    if (!cameraHeader) return null;
-    return (
-      <div className="propertyGrid">
-        <ChainStartSelect
-          label="Opening pan starts at"
-          hint="Track-wide"
-          value={cameraHeader.firstIntroCam}
-          count={referenceCounts.cameras}
-          onChange={(next) => onChangeCameraHeaderField('firstIntroCam', next)}
-        />
-        <ChainStartSelect
-          label="Selection pan starts at"
-          hint="Track-wide"
-          value={cameraHeader.firstSelectionCam}
-          count={referenceCounts.cameras}
-          onChange={(next) => onChangeCameraHeaderField('firstSelectionCam', next)}
-        />
-      </div>
-    );
-  }
-
-  // The KMP inspector patches one field per edit, and every control here changes exactly one.
+  // Every control changes exactly one field.
   function applyValues(values: Partial<CameraValues>) {
     for (const [key, value] of Object.entries(values)) {
       if (value === undefined) continue;
@@ -91,5 +80,42 @@ export function CameraSection({
     }
   }
 
-  return <CameraFields entity={entity} cameraCount={referenceCounts.cameras} routeCount={referenceCounts.routes} showPlacement={false} onChange={applyValues} />;
+  const fields = (part: 'main' | 'advanced') => (
+    <CameraFields
+      entity={entity}
+      cameraCount={referenceCounts.cameras}
+      routeCount={referenceCounts.routes}
+      showPlacement={false}
+      part={part}
+      onSelectCamera={selectCamera}
+      onChange={applyValues}
+    />
+  );
+
+  if (scope === 'essentials') return fields('main');
+  return (
+    <>
+      {fields('advanced')}
+      {cameraHeader && (
+        <>
+          <ChainStartSelect
+            label="Opening flyover starts at"
+            hint="Track-wide: the first shot of the flyover before the race."
+            value={cameraHeader.firstIntroCam}
+            count={referenceCounts.cameras}
+            onChange={(next) => onChangeCameraHeaderField('firstIntroCam', next)}
+            onOpen={selectCamera}
+          />
+          <ChainStartSelect
+            label="Track preview starts at"
+            hint="Track-wide: the first shot of the pan shown on the track selection screen."
+            value={cameraHeader.firstSelectionCam}
+            count={referenceCounts.cameras}
+            onChange={(next) => onChangeCameraHeaderField('firstSelectionCam', next)}
+            onOpen={selectCamera}
+          />
+        </>
+      )}
+    </>
+  );
 }

@@ -18,7 +18,17 @@ import {
  * the authoring model; this is the truth, so an advanced author can check the lowering rather
  * than trusting it.
  */
-export function StagesTable({ stages }: { stages: readonly GxTevStageDoc[] }) {
+export function StagesTable({
+  stages,
+  highlighted,
+  onPickStage,
+}: {
+  stages: readonly GxTevStageDoc[];
+  /** Stages the selected nodes put work on: drawn highlighted. */
+  highlighted?: ReadonlySet<number>;
+  /** Clicking a stage's number selects the nodes that made it. */
+  onPickStage?: (stage: number) => void;
+}) {
   if (stages.length === 0) {
     return (
       <EmptyState
@@ -61,8 +71,14 @@ export function StagesTable({ stages }: { stages: readonly GxTevStageDoc[] }) {
         </thead>
         <tbody>
           {stages.map((stage, index) => (
-            <tr key={index}>
-              <th scope="row">{index}</th>
+            <tr key={index} className={highlighted?.has(index) ? 'is-highlighted' : undefined}>
+              <th scope="row">
+                {onPickStage ? (
+                  <button type="button" className="materialStageNumber" title="Select the nodes that make this step" onClick={() => onPickStage(index)}>
+                    {index}
+                  </button>
+                ) : index}
+              </th>
               <td>{slotLabel(stage.texMap)}</td>
               <td>{slotLabel(stage.texCoordId)}</td>
               <td>{channelLabel(stage.channelId)}</td>

@@ -48,6 +48,7 @@ export interface StudioMeshPick extends SceneMeshEntry {
  * and picking on top.
  */
 export interface StudioRendererScene extends MaterialRendererScene {
+  reloadEditorTexture?: (name: string, texture: Parameters<NonNullable<MaterialRendererScene['reloadEditorTexture']>>[1], archivePath?: string) => boolean;
   loadStudioArchive?: (archivePath: string, brres: Uint8Array) => StudioSceneArchive;
   unloadStudioArchive?: (archivePath: string) => boolean;
   listStudioArchives?: () => StudioSceneArchive[];
@@ -57,6 +58,7 @@ export interface StudioRendererScene extends MaterialRendererScene {
   getStudioBounds?: () => StudioSceneBounds | null;
   getStudioMeshBounds?: (target: SceneMeshEntry) => StudioSceneBounds | null;
   setStudioGridVisible?: (visible: boolean) => void;
+  isEditorWireframeSupported?: () => boolean;
   /** Changes when the animated pose changes; the browser probe uses it instead of pixels. */
   getStudioPoseSignature?: () => number;
   pickEditorMesh?: (normalizedX: number, normalizedY: number) => StudioMeshPick | null;

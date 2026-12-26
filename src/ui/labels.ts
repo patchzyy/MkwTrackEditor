@@ -2,6 +2,7 @@
 import type { TrackDocument } from '../lib/track';
 import type { PlaceableCourseAssetRecord } from '../lib/courseAssets';
 import objectNamesById from '../generated/mkwObjectNames.json';
+import { getObjectInfo, isKnownObjectId } from './objects/objectInfo';
 
 export function friendlySectionLabel(section: string): string {
   switch (section) {
@@ -116,6 +117,7 @@ export function presentValidationIssue(message: string): { summary: string; deta
 
 export function getKnownObjectName(objectId: number | undefined): string | null {
   if (objectId === undefined) return null;
+  if (isKnownObjectId(objectId)) return getObjectInfo(objectId).name;
   const raw = (objectNamesById as Record<string, string>)[String(objectId)];
   if (!raw) return null;
   return humanizeObjectName(raw);

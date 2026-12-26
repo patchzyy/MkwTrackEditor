@@ -1,7 +1,7 @@
 // Probe body for scripts/viewport-input-probe.mjs — the camera controls that must keep working
 // now that the editor, not noclip's InputManager, owns the mouse:
-// keyboard fly (WASD / Q / E / shift), wheel zoom, right-drag look, left-drag look on empty
-// space, and the orthographic view modes' orbit.
+// keyboard fly (WASD / Q / E / shift), wheel zoom, right-drag look, left-drag drive on empty
+// space, middle-drag pan, and the orthographic views' pan and Alt+left orbit.
 const out = {};
 const rect = JSON.parse(await evaluate('JSON.stringify(window.__canvasRect())'));
 const px = (fx, fy) => [Math.round(rect.left + rect.width * fx), Math.round(rect.top + rect.height * fy)];
@@ -76,27 +76,40 @@ await sleep(300);
 out.rightDragLook = camBefore !== (await cam());
 out.lockAfterRightDrag = await evaluate('document.pointerLockElement ? "locked" : null');
 
-// --- left-drag look on empty space -------------------------------------------------------
+// --- left-drag drive on empty space ------------------------------------------------------
 camBefore = await cam();
 await mouse.drag(px(0.5, 0.06), px(0.7, 0.2), { button: 'left', steps: 8 });
 await sleep(300);
-out.leftDragLook = camBefore !== (await cam());
+out.leftDragMoves = camBefore !== (await cam());
 out.lockAfterLeftDrag = await evaluate('document.pointerLockElement ? "locked" : null');
 
-// --- orthographic orbit (Numpad 7 = top-down) ---------------------------------------------
+// --- middle-drag pan ----------------------------------------------------------------------
+camBefore = await cam();
+await mouse.drag(px(0.5, 0.5), px(0.62, 0.58), { button: 'middle', steps: 8 });
+await sleep(300);
+out.middleDragPans = camBefore !== (await cam());
+
+const viewLabel = () => evaluate(`(() => { const b = document.querySelector('.viewportBar button'); return b ? b.textContent.trim() : null; })()`);
+
+// --- orthographic views (Numpad 7 = top): buttons pan, Alt+left orbits --------------------
 await evaluate('document.querySelector(".viewport canvas").focus()');
 await key('7', { code: 'Numpad7', keyCode: 103, location: 3 });
 await sleep(1200);
-out.viewMode = await evaluate(`(() => { const s = document.querySelector('.viewportModeSelect select'); return s ? s.value : null; })()`);
+out.viewMode = await viewLabel();
 camBefore = await cam();
 // From a corner, where there is no KMP marker to grab.
-await mouse.drag(px(0.06, 0.08), px(0.2, 0.2), { button: 'left', steps: 8 });
+await mouse.drag(px(0.06, 0.12), px(0.2, 0.24), { button: 'right', steps: 8 });
 await sleep(400);
-out.orthoLeftDragOrbits = camBefore !== (await cam());
+out.orthoRightDragPans = camBefore !== (await cam());
 camBefore = await cam();
-await mouse.drag(px(0.5, 0.5), px(0.66, 0.6), { button: 'right', steps: 8 });
+await mouse.drag(px(0.06, 0.12), px(0.2, 0.24), { button: 'middle', steps: 8 });
 await sleep(400);
-out.orthoRightDragOrbits = camBefore !== (await cam());
+out.orthoMiddleDragPans = camBefore !== (await cam());
+camBefore = await cam();
+await mouse.drag(px(0.06, 0.12), px(0.2, 0.24), { button: 'left', steps: 8, modifiers: 1 });
+await sleep(400);
+out.orthoAltLeftOrbits = camBefore !== (await cam());
+out.viewModeAfterOrbit = await viewLabel();
 camBefore = await cam();
 const projectionBefore = JSON.parse(await evaluate('JSON.stringify(window.__mkwViewport.getCameraProjectionMatrix())'));
 for (let i = 0; i < 4; i++) await mouse.wheel(wx, wy, -240);
@@ -105,9 +118,10 @@ const projectionAfter = JSON.parse(await evaluate('JSON.stringify(window.__mkwVi
 out.orthoWheelZooms = projectionBefore[5] !== projectionAfter[5];
 out.orthoWheelUpZoomsIn = Math.abs(projectionAfter[5]) > Math.abs(projectionBefore[5]);
 await shot('viewport-camera-01-ortho-orbit');
-await key('1', { code: 'Numpad1', keyCode: 97, location: 3 });
+await sleep(1500);
+await key('5', { code: 'Numpad5', keyCode: 101, location: 3 });
 await sleep(1000);
-out.viewModeBack = await evaluate(`(() => { const s = document.querySelector('.viewportModeSelect select'); return s ? s.value : null; })()`);
+out.viewModeBack = await viewLabel();
 
 // --- nothing left holding the mouse ------------------------------------------------------
 out.finalLock = await evaluate('document.pointerLockElement ? "locked" : null');

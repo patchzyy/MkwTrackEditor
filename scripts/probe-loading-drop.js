@@ -5,8 +5,8 @@
 //     "http://127.0.0.1:5232/" scripts/probe-loading-drop.js
 
 // This probe body starts as soon as the page navigates, so wait for the editor shell to mount.
-for (let i = 0; i < 400 && !q('.appShell'); i++) await sleep(50);
-const shell = q('.appShell');
+for (let i = 0; i < 400 && !q('.shellApp'); i++) await sleep(50);
+const shell = q('.shellApp');
 if (!shell) return { error: 'no app shell' };
 
 const response = await fetch('/dev-tracks/Z101.szs');

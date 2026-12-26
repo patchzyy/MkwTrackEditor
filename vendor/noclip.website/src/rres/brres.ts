@@ -573,18 +573,20 @@ function parseMDL0_MaterialEntry(buffer: ArrayBufferSlice, version: number): MDL
             m03, m13, m23, 1,
         );
 
+        // A sampler can share another sampler's texture coordinates.
+        const texGen = gxMaterial.texGens[i];
         switch (mapMode) {
         case MapMode.TEXCOORD:
             // No matrix needed.
             break;
         case MapMode.PROJECTION:
             // Use the PNMTX0 matrix for projection.
-            gxMaterial.texGens[i].matrix = GX.TexGenMatrix.PNMTX0;
+            if (texGen) texGen.matrix = GX.TexGenMatrix.PNMTX0;
             break;
         case MapMode.ENV_CAMERA:
         case MapMode.ENV_LIGHT:
             // Environment maps need a texture matrix.
-            gxMaterial.texGens[i].matrix = GX.TexGenMatrix.TEXMTX0 + i*3;
+            if (texGen) texGen.matrix = GX.TexGenMatrix.TEXMTX0 + i*3;
             break;
         }
 
@@ -2811,6 +2813,43 @@ export interface RRES {
     scn0: SCN0[];
 }
 
+// GPU textures hold decoded colours. A second palette for one TEX0 needs its own upload.
+export function paletteTextureName(texture: string, palette: string): string {
+    return `${texture}\0${palette}`;
+}
+
+function needsPalette(tex: TEX0): boolean {
+    return tex.format === GX.TexFormat.C4 || tex.format === GX.TexFormat.C8 || tex.format === GX.TexFormat.C14X2;
+}
+
+export function* texturesWithPalettes(rres: RRES): Generator<TEX0> {
+    for (const tex of rres.tex0)
+        if (tex.paletteData !== null || !needsPalette(tex))
+            yield tex;
+    if (!rres.plt0.length)
+        return;
+    const textures = new Map(rres.tex0.map((tex) => [tex.name, tex]));
+    const palettes = new Map(rres.plt0.map((plt) => [plt.name, plt]));
+    const seen = new Set<string>();
+    for (const model of rres.mdl0) {
+        for (const material of model.materials) {
+            for (const sampler of material.samplers) {
+                if (!sampler?.namePalette || sampler.namePalette === sampler.name)
+                    continue;
+                const tex = textures.get(sampler.name);
+                const plt = palettes.get(sampler.namePalette);
+                if (!tex || !plt || tex.paletteData === null || tex.paletteData === plt.data)
+                    continue;
+                const name = paletteTextureName(tex.name, plt.name);
+                if (!seen.has(name)) {
+                    seen.add(name);
+                    yield { ...tex, name, paletteFormat: plt.format, paletteData: plt.data };
+                }
+            }
+        }
+    }
+}
+
 /**
  * Editor extension: parses one named MDL0 material straight out of a whole BRRES, without
  * decoding a single display list or vertex array.
@@ -2873,67 +2912,19 @@ export function parseMaterialEntry(buffer: ArrayBufferSlice, modelName: string, 
     return { entry, index };
 }
 
-export function parse(buffer: ArrayBufferSlice): RRES {
-    const view = buffer.createDataView();
-
+/**
+ * Editor extension: only the material animations (SRT0 / PAT0 / CLR0) of a whole BRRES, parsed
+ * exactly as `parse()` parses them, for the editor's live animation reload. Walks nothing but
+ * `root` and the three animation groups, so it costs next to nothing next to a full parse.
+ */
+export function parseMaterialAnimations(buffer: ArrayBufferSlice): { srt0: SRT0[], pat0: PAT0[], clr0: CLR0[] } {
     assert(readString(buffer, 0x00, 0x04) === 'bres');
-    const littleEndianMarker = view.getUint16(0x04);
-    assert(littleEndianMarker === 0xFEFF || littleEndianMarker === 0xFFFE);
-    const littleEndian = (littleEndianMarker === 0xFFFE);
-    assert(!littleEndian);
-    const fileVersion = view.getUint16(0x06);
-    const fileLength = view.getUint32(0x08);
-    const rootSectionOffs = view.getUint16(0x0C);
-    const numSections = view.getUint16(0x0E);
-
-    // Parse out root section.
+    const rootSectionOffs = buffer.createDataView().getUint16(0x0C);
     assert(readString(buffer, rootSectionOffs + 0x00, 0x04) === 'root');
-    const rootResDic = parseResDic(buffer, rootSectionOffs + 0x08);
+    return parseMaterialAnimationGroups(buffer, parseResDic(buffer, rootSectionOffs + 0x08));
+}
 
-    // Palettes
-    const plt0: PLT0[] = [];
-    const palettesEntry = rootResDic.find((entry) => entry.name === 'Palettes(NW4R)');
-    if (palettesEntry) {
-        const palettesResDic = parseResDic(buffer, palettesEntry.offs);
-        for (const plt0Entry of palettesResDic) {
-            const plt0_ = parsePLT0(buffer.subarray(plt0Entry.offs));
-            assert(plt0_.name === plt0Entry.name);
-            plt0.push(plt0_);
-        }
-    }
-
-    // Textures
-    const tex0: TEX0[] = [];
-    const texturesEntry = rootResDic.find((entry) => entry.name === 'Textures(NW4R)');
-    if (texturesEntry) {
-        const texturesResDic = parseResDic(buffer, texturesEntry.offs);
-        for (const tex0Entry of texturesResDic) {
-            const tex0_ = parseTEX0(buffer.subarray(tex0Entry.offs));
-            assert(tex0_.name === tex0Entry.name);
-            tex0.push(tex0_);
-
-            // Pair up textures with palettes.
-            if (tex0_.format === GX.TexFormat.C4 || tex0_.format === GX.TexFormat.C8 || tex0_.format === GX.TexFormat.C14X2) {
-                const plt0_ = assertExists(plt0.find((entry) => entry.name === tex0_.name));
-                tex0_.paletteFormat = plt0_.format;
-                tex0_.paletteData = plt0_.data;
-            }
-        }
-    }
-
-    // Models
-    const mdl0: MDL0[] = [];
-    const modelsEntry = rootResDic.find((entry) => entry.name === '3DModels(NW4R)');
-    if (modelsEntry) {
-        const modelsResDic = parseResDic(buffer, modelsEntry.offs);
-        for (let i = 0; i < modelsResDic.length; i++) {
-            const modelsEntry = modelsResDic[i];
-            const mdl0_ = parseMDL0(buffer.subarray(modelsEntry.offs), modelsEntry.offs);
-            assert(mdl0_.name === modelsEntry.name);
-            mdl0.push(mdl0_);
-        }
-    }
-
+function parseMaterialAnimationGroups(buffer: ArrayBufferSlice, rootResDic: ResDicEntry[]): { srt0: SRT0[], pat0: PAT0[], clr0: CLR0[] } {
     // Tex SRT Animations
     const srt0: SRT0[] = [];
     const anmTexSrtEntry = rootResDic.find((entry) => entry.name === 'AnmTexSrt(NW4R)');
@@ -2975,6 +2966,88 @@ export function parse(buffer: ArrayBufferSlice): RRES {
             clr0.push(clr0_);
         }
     }
+
+    return { srt0, pat0, clr0 };
+}
+
+export function parse(buffer: ArrayBufferSlice): RRES {
+    const view = buffer.createDataView();
+
+    assert(readString(buffer, 0x00, 0x04) === 'bres');
+    const littleEndianMarker = view.getUint16(0x04);
+    assert(littleEndianMarker === 0xFEFF || littleEndianMarker === 0xFFFE);
+    const littleEndian = (littleEndianMarker === 0xFFFE);
+    assert(!littleEndian);
+    const fileVersion = view.getUint16(0x06);
+    const fileLength = view.getUint32(0x08);
+    const rootSectionOffs = view.getUint16(0x0C);
+    const numSections = view.getUint16(0x0E);
+
+    // Parse out root section.
+    assert(readString(buffer, rootSectionOffs + 0x00, 0x04) === 'root');
+    const rootResDic = parseResDic(buffer, rootSectionOffs + 0x08);
+
+    // Palettes
+    const plt0: PLT0[] = [];
+    const palettesEntry = rootResDic.find((entry) => entry.name === 'Palettes(NW4R)');
+    if (palettesEntry) {
+        const palettesResDic = parseResDic(buffer, palettesEntry.offs);
+        for (const plt0Entry of palettesResDic) {
+            const plt0_ = parsePLT0(buffer.subarray(plt0Entry.offs));
+            assert(plt0_.name === plt0Entry.name);
+            plt0.push(plt0_);
+        }
+    }
+
+    // Textures
+    const tex0: TEX0[] = [];
+    const texturesEntry = rootResDic.find((entry) => entry.name === 'Textures(NW4R)');
+    if (texturesEntry) {
+        const texturesResDic = parseResDic(buffer, texturesEntry.offs);
+        for (const tex0Entry of texturesResDic) {
+            const tex0_ = parseTEX0(buffer.subarray(tex0Entry.offs));
+            assert(tex0_.name === tex0Entry.name);
+            tex0.push(tex0_);
+        }
+    }
+
+    // Models
+    const mdl0: MDL0[] = [];
+    const modelsEntry = rootResDic.find((entry) => entry.name === '3DModels(NW4R)');
+    if (modelsEntry) {
+        const modelsResDic = parseResDic(buffer, modelsEntry.offs);
+        for (let i = 0; i < modelsResDic.length; i++) {
+            const modelsEntry = modelsResDic[i];
+            const mdl0_ = parseMDL0(buffer.subarray(modelsEntry.offs), modelsEntry.offs);
+            assert(mdl0_.name === modelsEntry.name);
+            mdl0.push(mdl0_);
+        }
+    }
+
+    // PLT0 names can differ from TEX0 names, especially when several textures share a palette.
+    if (plt0.length) {
+        const defaults = new Map(plt0.map((entry) => [entry.name, entry]));
+        for (const model of mdl0) {
+            for (const material of model.materials) {
+                for (const sampler of material.samplers) {
+                    if (!sampler?.namePalette || defaults.has(sampler.name))
+                        continue;
+                    const palette = plt0.find((entry) => entry.name === sampler.namePalette);
+                    if (palette)
+                        defaults.set(sampler.name, palette);
+                }
+            }
+        }
+        for (const tex of tex0) {
+            const palette = defaults.get(tex.name);
+            if (palette && needsPalette(tex)) {
+                tex.paletteFormat = palette.format;
+                tex.paletteData = palette.data;
+            }
+        }
+    }
+
+    const { srt0, pat0, clr0 } = parseMaterialAnimationGroups(buffer, rootResDic);
 
     // Node Animations
     const chr0: CHR0[] = [];

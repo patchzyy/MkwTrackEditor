@@ -1,4 +1,5 @@
 import { ChevronUp } from 'lucide-react';
+import { IconButton } from '../components/Button';
 
 export function FillBetweenPanel({
   objectLabel,
@@ -16,14 +17,12 @@ export function FillBetweenPanel({
   return (
     <div className="viewportOverlayPanel">
       <div className="viewportOverlayHeader">
-        <strong>Fill Between</strong>
-        <button className="iconButton" type="button" onClick={onClose} aria-label="Close fill between" title="Close fill between">
-          <ChevronUp size={16} />
-        </button>
+        <strong>Fill between</strong>
+        <IconButton size="sm" variant="ghost" icon={<ChevronUp size={16} />} tooltip="Close" onClick={onClose} />
       </div>
       <span className="viewportOverlayDetail">{objectLabel}</span>
       <label className="viewportOverlayField">
-        In-between Count
+        Objects in between
         <input
           type="number"
           min="1"

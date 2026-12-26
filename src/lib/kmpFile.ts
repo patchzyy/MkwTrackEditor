@@ -10,6 +10,21 @@
  * hlorenzi's kmp-editor (`src/util/kmpData.js`).
  */
 
+import {
+  checkpointMusicPadding,
+  defaultCheckpointGate,
+  gateBlockHidden,
+  HIDDEN_GATE_BLOCK_WARNING,
+  readCheckpointTrailer,
+  relaidCheckpointSuffix,
+  RR_CHECKPOINT_FLAG,
+  STALE_GATE_BLOCK_WARNING,
+  startsWithGateBlock,
+  withoutActiveGateBlock,
+  writeCheckpointTrailer,
+  type CheckpointGate3D,
+} from './checkpoint3d';
+
 export interface Vec3 {
   x: number;
   y: number;
@@ -136,6 +151,10 @@ export interface KmpCheckpoint {
   prev: number;
   /** Next checkpoint index, 0xFF at the end of a group. */
   next: number;
+  /** Retro Rewind checkpoint-music action byte (0 = none). Only set on tracks that carry it. */
+  musicAction?: number;
+  /** Retro Rewind 3D gate data; written only when {@link KmpFile.checkpoints3D} is on. */
+  gate3d?: CheckpointGate3D;
 }
 
 /** GOBJ — a placed track object. */
@@ -339,6 +358,9 @@ export interface KmpFile {
 
   unknownSections: KmpUnknownSection[];
 
+  /** Retro Rewind 3D checkpoints: every checkpoint is a gate with heights, up and a height band. */
+  checkpoints3D?: boolean;
+
   /** Round-trip bookkeeping; callers normally ignore this. */
   raw: KmpRawLayout;
 
@@ -357,8 +379,22 @@ export interface KmpRawLayout {
   sectionPadding: Record<string, Uint8Array>;
   /** Bytes after the last section. */
   fileTrailer: Uint8Array;
+  /**
+   * The CKPT section carried Retro Rewind's music trailer (flag 0x5252 and the music bytes
+   * fit). The trailer is then modelled per checkpoint and `sectionTrailers.CKPT` only holds
+   * what follows it. `count`, `padding` and `gates` record the layout as read, so the padding
+   * is written back unchanged while the checkpoint count stays the same.
+   */
+  checkpointTrailer?: CheckpointTrailerLayout;
   /** True when the source declared a file length that matched its real length. */
   fileLengthWasCorrect: boolean;
+}
+
+export interface CheckpointTrailerLayout {
+  count: number;
+  padding: Uint8Array;
+  /** The CK3D block was present. */
+  gates: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -600,7 +636,7 @@ export function readKmpFile(data: Uint8Array): KmpFile {
     setting2: c.u16(),
   }));
   const itemGroups = decodeFixed('ITPH', decodePathGroup);
-  const checkpoints = decodeFixed('CKPT', (c) => ({
+  const checkpoints = decodeFixed('CKPT', (c): KmpCheckpoint => ({
     x1: c.f32(),
     z1: c.f32(),
     x2: c.f32(),
@@ -610,6 +646,21 @@ export function readKmpFile(data: Uint8Array): KmpFile {
     prev: c.u8(),
     next: c.u8(),
   }));
+  const checkpointSection = find('CKPT');
+  // The game bounds the CK3D block by the next section and by the declared file size.
+  const checkpointTailStart = checkpointSection ? checkpointSection.offset + 8 + checkpoints.length * KMP_RECORD_SIZE.CKPT : 0;
+  const checkpointTail = sectionTrailers.CKPT ?? new Uint8Array(0);
+  const checkpointVisible = Math.min(declaredLength, data.length) - checkpointTailStart;
+  const checkpointTrailer = readCheckpointTrailer(checkpointTail, checkpoints.length, headerValues.CKPT ?? 0, checkpointVisible);
+  if (checkpointTrailer) {
+    checkpoints.forEach((checkpoint, i) => {
+      checkpoint.musicAction = checkpointTrailer.music[i];
+      if (checkpointTrailer.gates) checkpoint.gate3d = checkpointTrailer.gates[i];
+    });
+    sectionTrailers.CKPT = checkpointTrailer.rest;
+    if (gateBlockHidden(checkpointTail, checkpoints.length, headerValues.CKPT ?? 0, checkpointVisible)) warnings.push(HIDDEN_GATE_BLOCK_WARNING);
+    else if (startsWithGateBlock(checkpointTrailer.rest)) warnings.push(STALE_GATE_BLOCK_WARNING);
+  }
   const checkpointGroups = decodeFixed('CKPH', decodePathGroup);
   const objects = decodeFixed('GOBJ', (c) => ({
     objectId: c.u16(),
@@ -720,6 +771,7 @@ export function readKmpFile(data: Uint8Array): KmpFile {
     firstOpeningCamera,
     firstSelectionCamera,
     unknownSections,
+    ...(checkpointTrailer?.gates ? { checkpoints3D: true } : {}),
     raw: {
       headerPadding: data.slice(Math.min(offsetTableEnd, data.length), Math.min(headerSize, data.length)),
       headerValues,
@@ -727,6 +779,7 @@ export function readKmpFile(data: Uint8Array): KmpFile {
       sectionPadding,
       fileTrailer,
       fileLengthWasCorrect: declaredLength === data.length,
+      ...(checkpointTrailer ? { checkpointTrailer: { count: checkpoints.length, padding: checkpointTrailer.padding, gates: !!checkpointTrailer.gates } } : {}),
     },
     warnings,
   };
@@ -778,11 +831,11 @@ export function writeKmpFile(file: KmpFile): Uint8Array {
   const trailer = (name: string) => file.raw.sectionTrailers[name] ?? new Uint8Array(0);
   const headerValue = (name: string, fallback = 0) => file.raw.headerValues[name] ?? fallback;
 
-  const emitFixed = <T,>(name: KmpKnownSection, records: T[], encode: (out: Emitter, record: T) => void, value = headerValue(name)) => {
+  const emitFixed = <T,>(name: KmpKnownSection, records: T[], encode: (out: Emitter, record: T) => void, value = headerValue(name), tail = trailer(name)) => {
     if (!file.sectionLayout.includes(name)) return;
     const out = new Emitter();
     for (const record of records) encode(out, record);
-    out.bytes(trailer(name));
+    out.bytes(tail);
     payloads.set(name, { count: records.length, headerValue: value, payload: out.toUint8Array() });
   };
 
@@ -807,16 +860,42 @@ export function writeKmpFile(file: KmpFile): Uint8Array {
     o.u16(r.setting2);
   });
   emitFixed('ITPH', file.itemGroups, encodePathGroup);
-  emitFixed('CKPT', file.checkpoints, (o, r) => {
-    o.f32(r.x1);
-    o.f32(r.z1);
-    o.f32(r.x2);
-    o.f32(r.z2);
-    o.u8(r.respawnIndex);
-    o.u8(r.type);
-    o.u8(r.prev);
-    o.u8(r.next);
-  });
+  const ckptLayout = file.raw.checkpointTrailer;
+  const rrCheckpoints = file.checkpoints3D || !!ckptLayout || file.checkpoints.some((r) => (r.musicAction ?? 0) !== 0);
+  // Same checkpoint count: padding as read. Otherwise zero padding, and a stale CK3D block in
+  // the opaque suffix is dropped, since it could read as an active block at its new place; so
+  // is one exposed by removing the block before it.
+  const sameCount = !!ckptLayout && ckptLayout.count === file.checkpoints.length;
+  const relaid = !sameCount || (ckptLayout!.gates && !file.checkpoints3D);
+  // A block for no checkpoints is one the game ignores, so none is written.
+  const gates3d = file.checkpoints3D && file.checkpoints.length > 0;
+  const ckptFlag = rrCheckpoints ? RR_CHECKPOINT_FLAG : headerValue('CKPT');
+  const ckptTail = rrCheckpoints
+    ? writeCheckpointTrailer({
+        music: file.checkpoints.map((r) => r.musicAction ?? 0),
+        padding: sameCount ? ckptLayout!.padding : new Uint8Array(checkpointMusicPadding(file.checkpoints.length)),
+        gates: gates3d ? file.checkpoints.map((r) => r.gate3d ?? defaultCheckpointGate(0, 0)) : null,
+        rest: relaid ? relaidCheckpointSuffix(trailer('CKPT')) : trailer('CKPT'),
+      })
+    : trailer('CKPT');
+  emitFixed(
+    'CKPT',
+    file.checkpoints,
+    (o, r) => {
+      o.f32(r.x1);
+      o.f32(r.z1);
+      o.f32(r.x2);
+      o.f32(r.z2);
+      o.u8(r.respawnIndex);
+      o.u8(r.type);
+      o.u8(r.prev);
+      o.u8(r.next);
+    },
+    ckptFlag,
+    // The file is written with its real size, so a block the game ignored for running past the
+    // old declared end would turn active: a 2D track never gets one.
+    gates3d ? ckptTail : withoutActiveGateBlock(ckptTail, file.checkpoints.length, ckptFlag),
+  );
   emitFixed('CKPH', file.checkpointGroups, encodePathGroup);
   emitFixed('GOBJ', file.objects, (o, r) => {
     o.u16(r.objectId);
@@ -1032,7 +1111,7 @@ export function cloneKmpFile(file: KmpFile): KmpFile {
     enemyGroups: file.enemyGroups.map(clonePathGroup),
     itemPoints: file.itemPoints.map((r) => ({ ...r, position: { ...r.position } })),
     itemGroups: file.itemGroups.map(clonePathGroup),
-    checkpoints: file.checkpoints.map((r) => ({ ...r })),
+    checkpoints: file.checkpoints.map((r) => ({ ...r, ...(r.gate3d ? { gate3d: { ...r.gate3d, up: { ...r.gate3d.up } } } : {}) })),
     checkpointGroups: file.checkpointGroups.map(clonePathGroup),
     objects: file.objects.map((r) => ({
       ...r,
@@ -1062,6 +1141,7 @@ export function cloneKmpFile(file: KmpFile): KmpFile {
       sectionPadding: Object.fromEntries(Object.entries(file.raw.sectionPadding).map(([k, v]) => [k, v.slice()])),
       fileTrailer: file.raw.fileTrailer.slice(),
       fileLengthWasCorrect: file.raw.fileLengthWasCorrect,
+      ...(file.raw.checkpointTrailer ? { checkpointTrailer: { ...file.raw.checkpointTrailer, padding: file.raw.checkpointTrailer.padding.slice() } } : {}),
     },
     warnings: [...file.warnings],
   };

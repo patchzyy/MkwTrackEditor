@@ -51,6 +51,8 @@ export interface StatusBarStat {
   value: string;
   tone?: 'default' | 'warning' | 'error';
   title?: string;
+  /** Makes the stat a button (the issue count opens the Issues tab). */
+  onClick?: () => void;
 }
 
 /**
@@ -69,12 +71,24 @@ export function StatusBar({ message, stats, extra }: { message: string; stats: S
       </div>
       {extra}
       <div className="uiStatusStats">
-        {stats.map((stat) => (
-          <span className="uiStatusStat" key={stat.id} data-tone={stat.tone ?? 'default'} title={stat.title ?? `${stat.label}: ${stat.value}`}>
-            <span className="uiStatusStatLabel">{stat.label}</span>
-            <span className="uiStatusStatValue">{stat.value}</span>
-          </span>
-        ))}
+        {stats.map((stat) => {
+          const body = (
+            <>
+              <span className="uiStatusStatLabel">{stat.label}</span>
+              <span className="uiStatusStatValue">{stat.value}</span>
+            </>
+          );
+          const title = stat.title ?? `${stat.label}: ${stat.value}`;
+          return stat.onClick ? (
+            <button type="button" className="uiStatusStat isButton" key={stat.id} data-stat={stat.id} data-tone={stat.tone ?? 'default'} title={title} onClick={stat.onClick}>
+              {body}
+            </button>
+          ) : (
+            <span className="uiStatusStat" key={stat.id} data-stat={stat.id} data-tone={stat.tone ?? 'default'} title={title}>
+              {body}
+            </span>
+          );
+        })}
       </div>
     </footer>
   );

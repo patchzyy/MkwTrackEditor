@@ -1,11 +1,10 @@
-// The Model Studio's left outliner, as a pure tree.
-//
-// One node kind per thing an author can point at — an archive, a model, a material, a texture,
-// an animation — with the visibility and play toggles carried on the node so `TreeView`'s eye
-// column can drive them. No React here; `StudioOutliner.tsx` only renders what this returns.
+// The Model Studio's left panel, as pure data: the Materials tab (model, then material), the
+// Textures tab (one grid of everything) and the Animations tab (skeletal clips as a radio list,
+// everything else as toggles). No React here; the tab components only render what this returns.
 
-import type { GxArchiveMaterials, GxMaterialRef } from '../../lib/gxMaterial';
-import type { TreeNode } from '../components/treeModel';
+import type { GxArchiveMaterials, GxMaterialRef, GxTextureSummary } from '../../lib/gxMaterial';
+import { materialRefKey } from '../material/materialOutlinerModel';
+import { materialLabel, textureOptions, uniqueAssetLabel } from '../assetLabels';
 
 export type StudioAnimationKind = 'chr0' | 'srt0' | 'pat0' | 'clr0' | 'vis0' | 'scn0';
 
@@ -25,7 +24,7 @@ export interface StudioModelSummary {
   nodeCount: number;
 }
 
-/** Everything the outliner knows about one open BRRES. */
+/** Everything the left panel knows about one open BRRES. */
 export interface StudioArchiveSummary {
   archivePath: string;
   label: string;
@@ -36,37 +35,107 @@ export interface StudioArchiveSummary {
   animations: StudioAnimationSummary[];
 }
 
-export type StudioNodeData =
-  | { kind: 'archive'; archivePath: string }
-  | { kind: 'model'; archivePath: string; modelName: string }
-  | { kind: 'materialFolder'; archivePath: string; modelName: string }
-  | { kind: 'material'; ref: GxMaterialRef }
-  | { kind: 'textureFolder'; archivePath: string }
-  | { kind: 'texture'; archivePath: string; textureName: string }
-  | { kind: 'animationFolder'; archivePath: string }
-  | { kind: 'animation'; archivePath: string; animationKind: StudioAnimationKind; animationName: string; enabled: boolean; supported: boolean };
-
-export type StudioTreeNode = TreeNode<StudioNodeData>;
-
-export function studioArchiveNodeId(archivePath: string): string {
-  return `archive:${archivePath}`;
+export interface StudioMaterialRow {
+  id: string;
+  ref: GxMaterialRef;
+  label: string;
+  /** The texture the swatch shows: the material's first layer. */
+  swatchTexture: string | null;
+  /** The look it matches ("Glass", "Custom"); empty until it has been worked out. */
+  badge: string;
+  meshCount: number;
 }
 
-export function studioModelNodeId(archivePath: string, modelName: string): string {
-  return `model:${archivePath}:${modelName}`;
+export interface StudioModelGroup {
+  id: string;
+  archivePath: string;
+  modelName: string;
+  label: string;
+  /** Which file it is in, when more than one file is open. */
+  detail: string | null;
+  visible: boolean;
+  materials: StudioMaterialRow[];
 }
 
-export function studioMaterialNodeId(ref: GxMaterialRef): string {
+export interface StudioMaterialGroups {
+  groups: StudioModelGroup[];
+  /** Shadow and LOD helpers: in the file, never drawn with the model in the game. */
+  hidden: StudioModelGroup[];
+}
+
+export interface StudioTextureEntry {
+  id: string;
+  label: string;
+  archivePath: string;
+  texture: GxTextureSummary;
+  /** The materials that sample it, as refs the Materials tab can select. */
+  usedBy: GxMaterialRef[];
+}
+
+export interface StudioAnimationEntry {
+  id: string;
+  archivePath: string;
+  /** The file it is in, for a heading when several files have clips. */
+  archiveLabel: string;
+  kind: StudioAnimationKind;
+  name: string;
+  label: string;
+  duration: number;
+  enabled: boolean;
+  supported: boolean;
+}
+
+export interface StudioAnimationGroups {
+  clips: StudioAnimationEntry[];
+  toggles: StudioAnimationEntry[];
+}
+
+export function studioMaterialId(ref: GxMaterialRef): string {
   return `material:${ref.archivePath}:${ref.modelName}:${ref.materialName}`;
 }
 
-export function studioAnimationNodeId(archivePath: string, kind: string, name: string): string {
+export function studioModelGroupId(archivePath: string, modelName: string): string {
+  return `model:${archivePath}:${modelName}`;
+}
+
+export function studioTextureId(archivePath: string, name: string): string {
+  return `texture:${archivePath}:${name}`;
+}
+
+export function studioAnimationId(archivePath: string, kind: string, name: string): string {
   return `animation:${archivePath}:${kind}:${name}`;
 }
 
 export function studioMaterialRefEquals(a: GxMaterialRef | null, b: GxMaterialRef | null): boolean {
   if (a === null || b === null) return a === b;
   return a.archivePath === b.archivePath && a.modelName === b.modelName && a.materialName === b.materialName;
+}
+
+/** Shadow blobs and distant stand-ins: kept in the file, hidden in the studio until asked for. */
+export function isHelperModelName(modelName: string): boolean {
+  const lower = modelName.toLowerCase();
+  return lower === 'shadow' || lower.endsWith('_lod');
+}
+
+/** `fk_lb_driver_model` -> `Driver`; anything unrecognised keeps its own name. */
+export function friendlyArchiveName(label: string): string {
+  const lower = label.toLowerCase();
+  if (lower.includes('driver')) return 'Driver';
+  if (lower.includes('kart')) return 'Vehicle';
+  if (lower.includes('course_model')) return 'Course';
+  if (lower.includes('vrcorn')) return 'Sky';
+  if (lower.includes('map_model')) return 'Minimap';
+  return label;
+}
+
+const vehicleParts = new Map([
+  ['f_sus', 'Front suspension'], ['r_sus', 'Rear suspension'], ['handle', 'Handlebars'],
+  ['tire_f', 'Front tire'], ['tire_r', 'Rear tire'],
+]);
+
+function humanize(name: string): string {
+  const spaced = name.replace(/[_-]+/g, ' ').trim();
+  return spaced.length === 0 ? name : spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
 /** The friendly name of an animation kind, in the words the rest of the editor uses. */
@@ -87,134 +156,140 @@ export function animationKindLabel(kind: StudioAnimationKind): string {
   }
 }
 
-const ANIMATION_KIND_ORDER: StudioAnimationKind[] = ['chr0', 'srt0', 'pat0', 'clr0', 'vis0', 'scn0'];
-
 function matches(query: string, ...values: Array<string | undefined>): boolean {
   if (query === '') return true;
   return values.some((value) => value !== undefined && value.toLowerCase().includes(query));
 }
 
-/**
- * Builds the whole tree. `query` filters leaves and keeps the branches that still have one, so
- * searching for a texture name shows the archive and model it lives in.
- */
-export function buildStudioTree(archives: readonly StudioArchiveSummary[], query = ''): StudioTreeNode[] {
-  const needle = query.trim().toLowerCase();
-  const nodes: StudioTreeNode[] = [];
-
+export function studioMaterialLabels(archives: readonly StudioArchiveSummary[]): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
   for (const archive of archives) {
-    const children: StudioTreeNode[] = [];
-
-    for (const model of archive.models) {
-      const modelMaterials = archive.materials?.models.find((entry) => entry.modelName === model.modelName)?.materials ?? [];
-      const materialNodes: StudioTreeNode[] = modelMaterials
-        .filter((material) => matches(needle, material.materialName, ...material.textures, ...material.meshes))
-        .map((material) => ({
-          id: studioMaterialNodeId(material),
-          label: material.materialName,
-          detail: `${material.stageCount} stage${material.stageCount === 1 ? '' : 's'}`,
-          data: { kind: 'material', ref: { archivePath: material.archivePath, modelName: material.modelName, materialName: material.materialName } },
-        }));
-
-      const modelMatches = matches(needle, model.modelName);
-      if (!modelMatches && materialNodes.length === 0) continue;
-
-      children.push({
-        id: studioModelNodeId(archive.archivePath, model.modelName),
-        label: model.modelName,
-        detail: `${model.materialCount} material${model.materialCount === 1 ? '' : 's'} · ${model.shapeCount} mesh${model.shapeCount === 1 ? '' : 'es'}`,
-        checked: model.visible,
-        children:
-          materialNodes.length > 0
-            ? [
-                {
-                  id: `materials:${archive.archivePath}:${model.modelName}`,
-                  label: `Materials (${materialNodes.length})`,
-                  children: materialNodes,
-                  data: { kind: 'materialFolder', archivePath: archive.archivePath, modelName: model.modelName },
-                },
-              ]
-            : undefined,
-        data: { kind: 'model', archivePath: archive.archivePath, modelName: model.modelName },
-      });
-    }
-
-    const textures = (archive.materials?.textures ?? []).filter((texture) => matches(needle, texture.name, ...texture.usedBy));
-    if (textures.length > 0) {
-      children.push({
-        id: `textures:${archive.archivePath}`,
-        label: `Textures (${textures.length})`,
-        children: textures.map((texture) => ({
-          id: `texture:${archive.archivePath}:${texture.name}`,
-          label: texture.name,
-          detail: `${texture.width}x${texture.height}`,
-          data: { kind: 'texture', archivePath: archive.archivePath, textureName: texture.name },
-        })),
-        data: { kind: 'textureFolder', archivePath: archive.archivePath },
-      });
-    }
-
-    const animations = archive.animations.filter((animation) => matches(needle, animation.name, animationKindLabel(animation.kind)));
-    if (animations.length > 0) {
-      const byKind: StudioTreeNode[] = [];
-      for (const kind of ANIMATION_KIND_ORDER) {
-        const ofKind = animations.filter((animation) => animation.kind === kind);
-        if (ofKind.length === 0) continue;
-        byKind.push({
-          id: `animations:${archive.archivePath}:${kind}`,
-          label: `${animationKindLabel(kind)} (${ofKind.length})`,
-          children: ofKind.map((animation) => ({
-            id: studioAnimationNodeId(archive.archivePath, animation.kind, animation.name),
-            label: animation.name,
-            detail: animation.supported ? `${Math.round(animation.duration)}f` : 'not playable',
-            disabled: !animation.supported,
-            checked: animation.enabled,
-            data: {
-              kind: 'animation',
-              archivePath: archive.archivePath,
-              animationKind: animation.kind,
-              animationName: animation.name,
-              enabled: animation.enabled,
-              supported: animation.supported,
-            },
-          })),
-          data: { kind: 'animationFolder', archivePath: archive.archivePath },
-        });
+    for (const model of archive.materials?.models ?? []) {
+      const used = new Set<string>();
+      for (const material of model.materials) {
+        const base = materialLabel(material.materialName, material.textures, material.index);
+        labels.set(materialRefKey(material), uniqueAssetLabel(base, used));
       }
-      children.push({
-        id: `animationRoot:${archive.archivePath}`,
-        label: `Animations (${animations.length})`,
-        children: byKind,
-        data: { kind: 'animationFolder', archivePath: archive.archivePath },
-      });
     }
-
-    if (needle !== '' && children.length === 0 && !matches(needle, archive.label, archive.archivePath)) continue;
-
-    nodes.push({
-      id: studioArchiveNodeId(archive.archivePath),
-      label: archive.label,
-      detail: archive.archivePath,
-      checked: archive.visible,
-      children: children.length > 0 ? children : undefined,
-      data: { kind: 'archive', archivePath: archive.archivePath },
-    });
   }
-
-  return nodes;
+  return labels;
 }
 
-/** Ids expanded when the studio opens: every archive and its models, not the leaf folders. */
-export function defaultExpandedStudioIds(archives: readonly StudioArchiveSummary[]): string[] {
-  const ids: string[] = [];
+/**
+ * The Materials tab: one group per model, its materials under it. `query` keeps the materials
+ * whose name, textures or meshes match, and a model whose own name matches keeps all of them.
+ */
+export function buildStudioMaterialGroups(archives: readonly StudioArchiveSummary[], query = '', badges: Readonly<Record<string, string>> = {}, labels = studioMaterialLabels(archives)): StudioMaterialGroups {
+  const needle = query.trim().toLowerCase();
+  const groups: StudioModelGroup[] = [];
+  const hidden: StudioModelGroup[] = [];
+  const severalFiles = archives.length > 1;
+
   for (const archive of archives) {
-    ids.push(studioArchiveNodeId(archive.archivePath));
-    for (const model of archive.models) ids.push(studioModelNodeId(archive.archivePath, model.modelName));
+    const drawable = archive.models.filter((model) => !isHelperModelName(model.modelName));
+    const friendly = friendlyArchiveName(archive.label);
+    for (const model of archive.models) {
+      const helper = isHelperModelName(model.modelName);
+      const all = archive.materials?.models.find((entry) => entry.modelName === model.modelName)?.materials ?? [];
+      const part = friendly === 'Vehicle' ? vehicleParts.get(model.modelName) : undefined;
+      const modelMatches = matches(needle, model.modelName, friendly, part);
+      const materials = all
+        .filter((material) => modelMatches || matches(needle, material.materialName, labels.get(materialRefKey(material)), ...material.textures, ...material.meshes))
+        .map((material) => {
+          const ref = { archivePath: material.archivePath, modelName: material.modelName, materialName: material.materialName };
+          return {
+            id: studioMaterialId(material),
+            ref,
+            label: labels.get(materialRefKey(ref)) ?? material.materialName,
+            swatchTexture: material.textures[0] ?? null,
+            badge: badges[materialRefKey(ref)] ?? '',
+            meshCount: material.meshes.length,
+          };
+        });
+      if (needle !== '' && materials.length === 0 && !modelMatches) continue;
+      // A file with one real model ("model") reads better under the file's own name.
+      const generic = model.modelName.toLowerCase() === 'model' || (!helper && drawable.length === 1);
+      const group: StudioModelGroup = {
+        id: studioModelGroupId(archive.archivePath, model.modelName),
+        archivePath: archive.archivePath,
+        modelName: model.modelName,
+          label: generic && !helper ? friendly : part ?? humanize(model.modelName),
+        detail: severalFiles && !(generic && !helper) ? friendly : null,
+        visible: model.visible,
+        materials,
+      };
+      (helper ? hidden : groups).push(group);
+    }
   }
-  return ids;
+  return { groups, hidden };
 }
 
-/** Every enabled, playable animation across all archives — what the transport is running. */
+/** The first material on a model that is drawn: what Details shows the moment a file opens. */
+export function firstVisibleStudioMaterial(archives: readonly StudioArchiveSummary[]): GxMaterialRef | null {
+  const { groups, hidden } = buildStudioMaterialGroups(archives);
+  const pick = groups.find((group) => group.visible && group.materials.length > 0) ?? groups.find((group) => group.materials.length > 0) ?? hidden.find((group) => group.materials.length > 0);
+  return pick?.materials[0]?.ref ?? null;
+}
+
+/** Finds a material by name, for "open this track material": the named model first, then any. */
+export function findStudioMaterial(
+  archives: readonly StudioArchiveSummary[],
+  wanted: { modelName?: string; materialName: string },
+): GxMaterialRef | null {
+  const candidates = archives.flatMap((archive) => (archive.materials?.models ?? []).flatMap((model) => model.materials));
+  const hit =
+    candidates.find((material) => material.materialName === wanted.materialName && (wanted.modelName === undefined || material.modelName === wanted.modelName)) ??
+    candidates.find((material) => material.materialName === wanted.materialName);
+  return hit ? { archivePath: hit.archivePath, modelName: hit.modelName, materialName: hit.materialName } : null;
+}
+
+/** The Textures tab: every texture of every file, filtered by name or by a material using it. */
+export function buildStudioTextureList(archives: readonly StudioArchiveSummary[], query = ''): StudioTextureEntry[] {
+  const needle = query.trim().toLowerCase();
+  const out: StudioTextureEntry[] = [];
+  for (const archive of archives) {
+    const materials = (archive.materials?.models ?? []).flatMap((model) => model.materials);
+    const textures = archive.materials?.textures ?? [];
+    const options = textureOptions(textures.map((texture) => texture.name));
+    for (const [index, texture] of textures.entries()) {
+      const label = options[index].label;
+      if (!matches(needle, label, texture.name, ...texture.usedBy)) continue;
+      const usedBy = materials
+        .filter((material) => material.textures.includes(texture.name))
+        .map((material) => ({ archivePath: material.archivePath, modelName: material.modelName, materialName: material.materialName }));
+      out.push({ id: studioTextureId(archive.archivePath, texture.name), archivePath: archive.archivePath, label, texture, usedBy });
+    }
+  }
+  return out;
+}
+
+const TOGGLE_KIND_ORDER: StudioAnimationKind[] = ['srt0', 'pat0', 'clr0', 'vis0', 'scn0'];
+
+/** The Animations tab: skeletal clips (one plays at a time) and the rest (each on or off). */
+export function buildStudioAnimationGroups(archives: readonly StudioArchiveSummary[]): StudioAnimationGroups {
+  const clips: StudioAnimationEntry[] = [];
+  const toggles: StudioAnimationEntry[] = [];
+  for (const archive of archives) {
+    const archiveLabel = friendlyArchiveName(archive.label);
+    const entry = (animation: StudioAnimationSummary): StudioAnimationEntry => ({
+      id: studioAnimationId(archive.archivePath, animation.kind, animation.name),
+      archivePath: archive.archivePath,
+      archiveLabel,
+      kind: animation.kind,
+      name: animation.name,
+      label: humanize(animation.name),
+      duration: animation.duration,
+      enabled: animation.enabled,
+      supported: animation.supported,
+    });
+    for (const animation of archive.animations) if (animation.kind === 'chr0') clips.push(entry(animation));
+    for (const kind of TOGGLE_KIND_ORDER)
+      for (const animation of archive.animations) if (animation.kind === kind) toggles.push(entry(animation));
+  }
+  return { clips, toggles };
+}
+
+/** Every enabled, playable animation across all archives: what the transport is running. */
 export function activeStudioAnimations(archives: readonly StudioArchiveSummary[]): Array<{ archivePath: string; kind: StudioAnimationKind; name: string; duration: number }> {
   const out: Array<{ archivePath: string; kind: StudioAnimationKind; name: string; duration: number }> = [];
   for (const archive of archives)

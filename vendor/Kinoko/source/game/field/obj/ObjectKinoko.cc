@@ -93,7 +93,7 @@ void ObjectKinokoBend::calcOscillation() {
     calcTransform();
     setRot(transform().multVector33(rot));
 
-    if (++m_currentFrame >= m_period) {
+    if (m_currentFrame++ >= m_period) {
         m_currentFrame = 0;
     }
 }

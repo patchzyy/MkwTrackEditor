@@ -1,12 +1,13 @@
-import { ArrowUpRight, Box, MousePointerClick, X } from 'lucide-react';
-import { useMemo } from 'react';
+import { Pencil, TriangleAlert, X } from 'lucide-react';
+import { useMemo, type ReactNode } from 'react';
 import type { SurfacePick } from '../../lib/surfacePick';
-import type { PostEffectResources } from '../inspector/postEffectResources';
-import { InspectorHeader } from '../inspector/InspectorHeader';
-import { DetailsCategory, DetailsEmpty, PropertyRow } from '../inspector/PropertySheet';
-import { brightnessOf, cssColor } from './colorMath';
-import { MAIN_FOG_INDEX, bloomStrength, formatDistance, isBloomOn, isFogActive, readMainLight } from './environment';
-import { LazyTexture } from './MaterialsDock';
+import { Button } from '../components/Button';
+import { assetLabel, materialLabel } from '../assetLabels';
+import { ValueRow } from '../inspector/fields/rows';
+import { InspectorHeader, type InspectorHeaderAction } from '../inspector/InspectorHeader';
+import { AdvancedCategory, DetailsCategory, DetailsEmpty, DetailsSheet, PropertyRow } from '../inspector/PropertySheet';
+import { KIND_ICONS, KindIcon } from '../inspector/selectionMedia';
+import { LazyTexture } from './TexturePreview';
 import { TextureInspector, type TextureInspectorProps } from './TextureInspector';
 import type { VisualArchiveInfo, VisualMaterialInfo, VisualTextureInfo } from './visualArchive';
 
@@ -21,30 +22,35 @@ export interface SlotView {
 }
 
 export interface VisualDetailsProps {
-  hasTrack: boolean;
   /** The clicked surface, or null. */
   surface: SurfacePick | null;
   slots: SlotView[];
-  /** Draw call whose material the dock will change. */
+  /** Draw call whose material the Content Browser will change. */
   activeDrawOp: number | null;
   onActivateSlot: (drawOpIndex: number) => void;
   onHoverSlot: (drawOpIndex: number | null) => void;
   onClearSurface: () => void;
-  /** Opens Material mode (the one place materials are edited). Omitted when unavailable. */
+  /** Opens the material editor for the active slot. Omitted when unavailable. */
   onOpenMaterialEditor?: () => void;
+  onMakeUnique?: () => void;
+  materialUses?: number;
+  onBrowseMaterials?: () => void;
+  /** Compact quick edits for the active slot's material, one Details column wide. */
+  materialQuickEdit?: ReactNode;
+  /** Render only the material categories, inside another Details panel (a selected mesh). */
+  embedded?: boolean;
   archive: VisualArchiveInfo | null;
   archiveBytes: Uint8Array | null;
   textureRevision: number;
-  /** A texture picked in the dock; takes over the panel. */
+  /** A texture picked in the Content Browser; takes over the panel. */
   texture: VisualTextureInfo | null;
   textureProps: Omit<TextureInspectorProps, 'texture' | 'archivePath' | 'archiveBytes' | 'textureRevision'>;
-  resources: PostEffectResources;
   /** Why material changes are not offered for this surface, or null. */
   readOnlyReason: string | null;
 }
 
 /** "Item Box" for an object, "Course" for the track itself. */
-function surfaceKindLabel(surface: SurfacePick): string {
+export function surfaceKindLabel(surface: Pick<SurfacePick, 'kind' | 'objectName' | 'modelName'>): string {
   switch (surface.kind) {
     case 'course':
       return 'Course';
@@ -58,12 +64,10 @@ function surfaceKindLabel(surface: SurfacePick): string {
 }
 
 /**
- * Right panel of Visual mode. A clicked surface shows its material slots; a texture picked in
- * the dock shows its replace/export controls; with nothing picked it says what to do and gives a
- * short summary of the track's look.
+ * Details for a clicked surface: the material it is drawn with, its textures, quick edits and
+ * the way into the material editor. A texture picked in the Content Browser takes over instead.
  */
 export function VisualDetails({
-  hasTrack,
   surface,
   slots,
   activeDrawOp,
@@ -71,177 +75,142 @@ export function VisualDetails({
   onHoverSlot,
   onClearSurface,
   onOpenMaterialEditor,
+  onMakeUnique,
+  materialUses = 0,
+  onBrowseMaterials,
+  materialQuickEdit,
+  embedded = false,
   archive,
   archiveBytes,
   textureRevision,
   texture,
   textureProps,
-  resources,
   readOnlyReason,
 }: VisualDetailsProps) {
   const textureByName = useMemo(() => new Map((archive?.textures ?? []).map((candidate) => [candidate.name, candidate])), [archive]);
 
   if (texture) {
-    return (
-      <TextureInspector
-        archivePath={archive?.path ?? ''}
-        archiveBytes={archiveBytes}
-        texture={texture}
-        textureRevision={textureRevision}
-        {...textureProps}
-      />
-    );
+    return <TextureInspector archivePath={archive?.path ?? ''} archiveBytes={archiveBytes} texture={texture} textureRevision={textureRevision} {...textureProps} />;
   }
-
-  if (!surface) return <LookSummary hasTrack={hasTrack} resources={resources} />;
+  if (!surface) return embedded ? null : <DetailsEmpty>Nothing selected</DetailsEmpty>;
 
   const active = slots.find((slot) => slot.drawOpIndex === activeDrawOp) ?? slots[0] ?? null;
   const activeTextures = active?.info?.textures ?? [];
+  const firstTexture = activeTextures[0] ? (textureByName.get(activeTextures[0]) ?? null) : null;
   const meshName = surface.shapeName || surface.modelName;
+  const rawName = active?.materialName ?? surface.materialName;
+  const materialName = materialLabel(rawName, activeTextures, active?.materialIndex ?? surface.materialIndex);
+  const preview = (info: VisualTextureInfo | null) => <LazyTexture archivePath={archive?.path ?? ''} archiveBytes={archiveBytes} texture={info} revision={textureRevision} />;
+  const canEdit = !readOnlyReason && onOpenMaterialEditor !== undefined;
 
-  return (
+  const categories = (
     <>
-      <InspectorHeader
-        title={meshName}
-        typeName={surfaceKindLabel(surface)}
-        description="The part of the model you clicked and the materials it is drawn with."
-        media={<Box size={16} aria-hidden="true" />}
-        actions={[{ id: 'clear', label: 'Deselect', icon: <X size={14} />, onClick: onClearSurface }]}
-        sections={[]}
-      />
-
-      <DetailsCategory name="Materials" badge={slots.length > 1 ? `${slots.length} slots` : undefined} defaultOpen>
-        {readOnlyReason ? (
-          <p className="visualRowNote">{readOnlyReason}</p>
-        ) : slots.length === 0 ? (
-          <p className="visualRowNote">Reading the materials of this model...</p>
-        ) : (
-          <div className="visualSlotList">
-            {slots.map((slot, index) => {
-              const isActive = slot.drawOpIndex === (active?.drawOpIndex ?? -1);
-              const textureName = slot.info?.textures[0];
-              const texturePreview = textureName ? (textureByName.get(textureName) ?? null) : null;
-              return (
-                <div
-                  key={slot.drawOpIndex}
-                  className={`visualSlot${isActive ? ' isActive' : ''}`}
-                  onMouseEnter={() => onHoverSlot(slot.drawOpIndex)}
-                  onMouseLeave={() => onHoverSlot(null)}
-                >
-                  <LazyTexture archivePath={archive?.path ?? ''} archiveBytes={archiveBytes} texture={texturePreview} revision={textureRevision} />
-                  <span className="visualSlotText">
-                    <strong title={slot.materialName}>{slot.materialName}</strong>
-                    <span title={slot.info?.textures.join(', ')}>
-                      {slots.length > 1 ? `Slot ${index + 1}${slot.shapeName ? ` · ${slot.shapeName}` : ''}` : textureName ? textureName : 'Flat colour'}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    className="visualSlotPick"
-                    aria-pressed={isActive}
-                    title="Choose a different material from the browser below"
-                    onClick={() => onActivateSlot(slot.drawOpIndex)}
-                  >
-                    Change
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {!readOnlyReason && slots.length > 0 && (
-          <p className="visualRowNote">Pick a material in the browser below to put it on {slots.length > 1 ? 'the highlighted slot' : 'this mesh'}.</p>
-        )}
-        {onOpenMaterialEditor && !readOnlyReason && (
-          <button type="button" className="visualLinkButton visualLinkRow" onClick={onOpenMaterialEditor}>
-            Edit this material in the Material tab <ArrowUpRight size={12} aria-hidden="true" />
-          </button>
-        )}
-      </DetailsCategory>
-
-      {activeTextures.length > 0 && (
-        <DetailsCategory name="Textures" badge={activeTextures.length} defaultOpen>
-          {activeTextures.map((name) => {
-            const info = textureByName.get(name);
-            return (
-              <div key={name} className="visualTextureRow">
-                <LazyTexture archivePath={archive?.path ?? ''} archiveBytes={archiveBytes} texture={info ?? null} revision={textureRevision} />
-                <span className="visualSlotText">
-                  <strong title={name}>{name}</strong>
-                  <span>{info ? `${info.width} x ${info.height}` : 'Not in this file'}</span>
-                </span>
-              </div>
-            );
-          })}
-          <p className="visualRowNote">Pick a texture in the Textures tab below to replace or export it.</p>
-        </DetailsCategory>
+      {readOnlyReason && (
+        <p className="detailsWarning">
+          <TriangleAlert size={13} aria-hidden="true" />
+          {readOnlyReason}
+        </p>
       )}
 
-      <DetailsCategory name="Advanced" defaultOpen={false}>
-        <PropertyRow label="Model">
-          <span className="visualMuted">{surface.modelName}</span>
-        </PropertyRow>
-        <PropertyRow label="File">
-          <span className="visualMuted">{surface.archivePath.replace(/^\.\//, '')}</span>
-        </PropertyRow>
-        <PropertyRow label="Mesh">
-          <span className="visualMuted">{surface.shapeName}</span>
-        </PropertyRow>
-        <PropertyRow label="Draw call" help="The position of this mesh in the model's draw list.">
-          <span className="visualMuted">{surface.drawOpIndex}</span>
-        </PropertyRow>
-        {surface.source === 'common' && (
-          <p className="visualRowNote">This model comes from the game's shared files. Changing it copies it into your track first.</p>
+      <DetailsCategory name="Material" badge={embedded && slots.length <= 1 ? <span title={rawName}>{materialName}</span> : undefined}>
+        {slots.length > 1 && (
+          <PropertyRow label="Slot" help="This mesh is drawn with several materials. Pick the one to change." wide>
+            <div className="visualSlots" role="listbox" aria-label="Material slots">
+              {slots.map((slot) => {
+                const isActive = slot.drawOpIndex === active?.drawOpIndex;
+                const name = slot.info?.textures[0];
+                return (
+                  <button
+                    key={slot.drawOpIndex}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    className={isActive ? 'visualSlotChip isActive' : 'visualSlotChip'}
+                    onMouseEnter={() => onHoverSlot(slot.drawOpIndex)}
+                    onMouseLeave={() => onHoverSlot(null)}
+                    onClick={() => onActivateSlot(slot.drawOpIndex)}
+                  >
+                    {preview(name ? (textureByName.get(name) ?? null) : null)}
+                    <span title={slot.materialName}>{materialLabel(slot.materialName, slot.info?.textures ?? [], slot.materialIndex)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </PropertyRow>
+        )}
+        {!materialQuickEdit && (activeTextures.length === 0 ? (
+          <ValueRow label="Texture">{active?.info ? 'None, flat colour' : 'Reading…'}</ValueRow>
+        ) : (
+          activeTextures.map((name, index) => {
+            const info = textureByName.get(name) ?? null;
+            return (
+              <PropertyRow key={name} label={index === 0 ? 'Textures' : ''} help={index === 0 ? 'Pick one in the Content Browser to replace or export it.' : undefined}>
+                <span className="visualTextureLine">
+                  {preview(info)}
+                  <span className="propRowValue">{name}</span>
+                  <span className="propRowUnit">{info ? `${info.width}×${info.height}` : 'missing'}</span>
+                </span>
+              </PropertyRow>
+            );
+          })
+        ))}
+        {onMakeUnique && materialUses > 1 && (
+          <PropertyRow label={`Used by ${materialUses} surfaces`} help="Edits affect all these surfaces. Make a separate copy to edit just this one.">
+            <Button size="sm" onClick={onMakeUnique} tooltip="Copy this material for this surface. Texture files stay shared.">
+              Make unique
+            </Button>
+          </PropertyRow>
+        )}
+        {materialQuickEdit}
+        {!readOnlyReason && (
+          <PropertyRow label="" wide>
+            <div className="propActions">
+              {canEdit && (
+                <Button size="sm" variant="primary" icon={<Pencil size={13} />} onClick={onOpenMaterialEditor}>
+                  Edit material
+                </Button>
+              )}
+              {onBrowseMaterials && (
+                <Button size="sm" variant="ghost" onClick={onBrowseMaterials} tooltip="Drag a material from the Content Browser onto the surface">
+                  Browse materials
+                </Button>
+              )}
+            </div>
+          </PropertyRow>
         )}
       </DetailsCategory>
+
+      {!embedded && <AdvancedCategory>
+        <ValueRow label="Material in file">{rawName}</ValueRow>
+        <ValueRow label="Mesh">{meshName}</ValueRow>
+        <ValueRow label="Model">{surface.modelName}</ValueRow>
+        <ValueRow label="File">{surface.archivePath.replace(/^\.\//, '')}</ValueRow>
+        <ValueRow label="Draw call" help="The position of this mesh in the model's draw list.">
+          {String(surface.drawOpIndex)}
+        </ValueRow>
+        {surface.source === 'common' && <ValueRow label="Source" help="Changing it copies the model into your track first.">Shared game files</ValueRow>}
+      </AdvancedCategory>}
     </>
   );
-}
 
-/** Nothing clicked: say what to do, then show how the track looks overall. */
-function LookSummary({ hasTrack, resources }: { hasTrack: boolean; resources: PostEffectResources }) {
-  const main = useMemo(() => readMainLight(resources.blight), [resources.blight]);
-  const fog = resources.fogPresets.find((entry) => entry.index === MAIN_FOG_INDEX);
-  const glow = resources.bloomFiles.find((file) => file.index === 0)?.data;
-  if (!hasTrack) return <DetailsEmpty icon={<MousePointerClick size={22} />}>Open a track to look at its materials.</DetailsEmpty>;
+  if (embedded) return categories;
+
+  const actions: InspectorHeaderAction[] = canEdit ? [{ id: 'edit', label: 'Edit material', icon: <Pencil size={14} />, onClick: onOpenMaterialEditor! }] : [];
   return (
-    <>
-      <DetailsEmpty icon={<MousePointerClick size={22} />}>Click any surface in the viewport to see its material.</DetailsEmpty>
-      <DetailsCategory name="Track look" help="How this track is lit right now. Change it in the Environment panel on the left." defaultOpen>
-        <PropertyRow label="Sunlight">
-          {main ? (
-            <span className="visualSummaryValue">
-              <i className="visualDot" style={{ background: cssColor(main.color) }} />
-              {Math.round(brightnessOf(main.color) * 100)}% bright
-            </span>
-          ) : (
-            <span className="visualMuted">No lighting</span>
-          )}
-        </PropertyRow>
-        <PropertyRow label="Shadows">
-          {main ? (
-            <span className="visualSummaryValue">
-              <i className="visualDot" style={{ background: cssColor(main.shadow) }} />
-              {Math.round(brightnessOf(main.shadow) * 100)}% bright
-            </span>
-          ) : (
-            <span className="visualMuted">-</span>
-          )}
-        </PropertyRow>
-        <PropertyRow label="Fog">
-          {fog && isFogActive(fog) ? (
-            <span className="visualSummaryValue">
-              <i className="visualDot" style={{ background: cssColor(fog.color) }} />
-              from {formatDistance(fog.startZ)}
-            </span>
-          ) : (
-            <span className="visualMuted">Off</span>
-          )}
-        </PropertyRow>
-        <PropertyRow label="Glow">
-          {glow && isBloomOn(glow) ? <span className="visualSummaryValue">{Math.round(bloomStrength(glow) * 100)}% strong</span> : <span className="visualMuted">Off</span>}
-        </PropertyRow>
-      </DetailsCategory>
-    </>
+    <DetailsSheet
+      className="visualDetails"
+      header={
+        <InspectorHeader
+          media={firstTexture ? preview(firstTexture) : <KindIcon icon={KIND_ICONS.material} />}
+          title={materialName}
+          typeName={`Material · ${surfaceKindLabel(surface)}${assetLabel(meshName) ? ', ' + assetLabel(meshName) : ''}`}
+          description="What this surface is drawn with. Swap it for another, or edit it."
+          actions={actions}
+          sections={[{ id: 'surface', items: [{ id: 'clear', label: 'Deselect', icon: <X size={14} />, onSelect: onClearSurface }] }]}
+        />
+      }
+    >
+      {categories}
+    </DetailsSheet>
   );
 }

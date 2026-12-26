@@ -20,6 +20,13 @@ public:
 
     void loadAnims() override;
 
+    [[nodiscard]] f32 animationFrame() const {
+        return m_animTimer;
+    }
+    [[nodiscard]] bool walkingRight() const {
+        return m_walkingRight;
+    }
+
 private:
     void enterStateStub();
     void calcStateStub();
@@ -39,6 +46,7 @@ private:
     EGG::Vector3f m_rot;
     EGG::Vector3f m_floorNrm;
     f32 m_animTimer;
+    bool m_walkingRight = false;
 
     static constexpr std::array<StateManagerEntry, 4> STATE_ENTRIES = {{
             {StateEntry<ObjectKuribo, &ObjectKuribo::enterStateStub,

@@ -19,9 +19,11 @@
 import * as GX from '../../../vendor/noclip.website/src/gx/gx_enum';
 import type {
   GxAlphaTestDoc,
-  GxMapMode,
+  GxChannelControlDoc,
+  GxChannelDoc,
   GxMaterialDoc,
   GxSamplerDoc,
+  MaterialAttributesPreset,
   GxTevStageDoc,
 } from '../../lib/gxMaterial/types';
 
@@ -264,25 +266,6 @@ export function setLayerFilter(doc: GxMaterialDoc, index: number, choice: Filter
   });
 }
 
-/** Every map mode except plain UVs generates the layer's coordinates from the view or a light. */
-export function isEnvironmentMapped(sampler: GxSamplerDoc): boolean {
-  return sampler.mapMode !== 'texcoord';
-}
-
-/**
- * Turning the switch on gives the layer camera-space reflection coordinates; turning it off puts
- * it back on the mesh's own UVs. A layer already using one of the other generated modes
- * (projection, light or specular reflection) reads as on and is left exactly as it is — the
- * switch only ever moves between "the mesh's UVs" and "reflection", and the full five-way choice
- * is in the layer's advanced block.
- */
-export function setEnvironmentMapped(doc: GxMaterialDoc, index: number, on: boolean): GxMaterialDoc {
-  const sampler = doc.samplers[index];
-  if (!sampler || isEnvironmentMapped(sampler) === on) return doc;
-  const mapMode: GxMapMode = on ? 'envCamera' : 'texcoord';
-  return patchSamplerAt(doc, index, { mapMode });
-}
-
 function patchSamplerAt(doc: GxMaterialDoc, index: number, patch: Partial<GxSamplerDoc>): GxMaterialDoc {
   return { ...doc, samplers: doc.samplers.map((sampler, i) => (i === index ? { ...sampler, ...patch } : sampler)) };
 }
@@ -334,6 +317,276 @@ export function countLitLights(doc: GxMaterialDoc): number {
   let count = 0;
   for (let bit = 0; bit < 8; bit++) if ((mask & (1 << bit)) !== 0) count++;
   return count;
+}
+
+// ---------------------------------------------------------------------------- material attributes
+//
+// The Unreal-style material root: Blend Mode, Clip below, Fog, and where the light comes from.
+// These sit beside the older Transparency / Shading readers above (which stay, unchanged, for the
+// callers that still use them) and obey the same two laws.
+
+/**
+ * Unreal's Blend Mode, in the five flavours a Mario Kart Wii material can actually be.
+ *
+ * - `opaque` — solid; no blending, nothing cut away.
+ * - `masked` — solid with hard-edged holes: the alpha test throws away texels below the clip value.
+ * - `translucent` — blended over what is behind it by its opacity.
+ * - `additive` — added on top of what is behind it: glows, light shafts, sparks.
+ * - `modulate` — multiplies what is behind it: shadows and stains painted onto the road.
+ */
+export type BlendModeChoice = 'opaque' | 'masked' | 'translucent' | 'additive' | 'modulate';
+
+/** What a material reads as. `custom` is any other blend setup; it is shown, never written. */
+export type BlendModeReading = BlendModeChoice | 'custom';
+
+export const BLEND_MODE_CHOICES: readonly BlendModeChoice[] = ['opaque', 'masked', 'translucent', 'additive', 'modulate'];
+
+/**
+ * In GX the source factor `SRCCLR` (2) means the *destination* colour and the destination factor
+ * `SRCCLR` means the source colour, so "multiply by what is behind" has two spellings.
+ */
+function isModulate(src: GX.BlendFactor, dst: GX.BlendFactor): boolean {
+  return (src === GX.BlendFactor.ZERO && dst === GX.BlendFactor.SRCCLR) || (src === GX.BlendFactor.SRCCLR && dst === GX.BlendFactor.ZERO);
+}
+
+/**
+ * Which blend mode the material is in. Read off the blend unit and the alpha test only, never off
+ * the draw pass: retail files do blend in the opaque pass, and that is still "translucent".
+ *
+ * A material that blends *and* cuts holes (the corpus has a few dozen) reads as translucent; its
+ * clip value is still shown and editable (`cutsHoles`).
+ */
+export function getBlendMode(doc: GxMaterialDoc): BlendModeReading {
+  const blend = doc.blend;
+  if (blend.mode === GX.BlendMode.NONE) return alphaTestPassesEverything(doc.alphaTest) ? 'opaque' : 'masked';
+  if (blend.mode !== GX.BlendMode.BLEND) return 'custom';
+  const { srcFactor: src, dstFactor: dst } = blend;
+  if (src === GX.BlendFactor.SRCALPHA && dst === GX.BlendFactor.INVSRCALPHA) return 'translucent';
+  if ((src === GX.BlendFactor.SRCALPHA || src === GX.BlendFactor.ONE) && dst === GX.BlendFactor.ONE) return 'additive';
+  if (isModulate(src, dst)) return 'modulate';
+  return 'custom';
+}
+
+/** True when the alpha test throws texels away — the material cuts holes, whatever it blends. */
+export function cutsHoles(doc: GxMaterialDoc): boolean {
+  return !alphaTestPassesEverything(doc.alphaTest);
+}
+
+/** True for the modes that draw over what is behind them rather than replacing it. */
+export function isBlendedMode(mode: BlendModeReading): boolean {
+  return mode === 'translucent' || mode === 'additive' || mode === 'modulate';
+}
+
+/**
+ * Sets the blend unit, the alpha test, the draw pass and the depth write together, because those
+ * four have to agree: a blended surface that still writes depth hides whatever is drawn after it,
+ * which is the classic "invisible box around the glass" bug. Solid modes write depth, blended ones
+ * do not — the same default Unreal has, and what retail files do (318 of 343 blended course
+ * materials leave depth alone). The toggle in Translucency still overrides it afterwards.
+ *
+ * Returns `doc` itself when the material already reads as `mode`.
+ */
+export function setBlendMode(doc: GxMaterialDoc, mode: BlendModeChoice): GxMaterialDoc {
+  if (getBlendMode(doc) === mode) return doc;
+  const solid = mode === 'opaque' || mode === 'masked';
+  const blend = (() => {
+    switch (mode) {
+      case 'opaque':
+      case 'masked':
+        return { ...doc.blend, mode: GX.BlendMode.NONE };
+      case 'translucent':
+        return { ...doc.blend, mode: GX.BlendMode.BLEND, srcFactor: GX.BlendFactor.SRCALPHA, dstFactor: GX.BlendFactor.INVSRCALPHA };
+      case 'additive':
+        return { ...doc.blend, mode: GX.BlendMode.BLEND, srcFactor: GX.BlendFactor.SRCALPHA, dstFactor: GX.BlendFactor.ONE };
+      case 'modulate':
+        return { ...doc.blend, mode: GX.BlendMode.BLEND, srcFactor: GX.BlendFactor.ZERO, dstFactor: GX.BlendFactor.SRCCLR };
+    }
+  })();
+  return {
+    ...doc,
+    translucent: !solid,
+    blend,
+    alphaTest: mode === 'masked' ? cutoutAlphaTest(getClipValue(doc)) : ALPHA_TEST_OFF,
+    depth: doc.depth.write === solid ? doc.depth : { ...doc.depth, write: solid },
+  };
+}
+
+/**
+ * Unreal's Opacity Mask Clip Value: the alpha below which a texel is thrown away. The material's
+ * own value whenever it cuts holes (masked, or translucent-and-cut), else the halfway point the
+ * Masked choice would write.
+ */
+export function getClipValue(doc: GxMaterialDoc): number {
+  return cutsHoles(doc) ? clamp01(doc.alphaTest[clipField(doc.alphaTest)]) : DEFAULT_CUTOUT_THRESHOLD;
+}
+
+/**
+ * Which of the two comparisons holds the threshold: the first, unless it is a constant pass /
+ * fail and the second does the cutting (some object archives write "always AND alpha >= 0.09").
+ */
+function clipField(test: GxAlphaTestDoc): 'referenceA' | 'referenceB' {
+  const constant = (func: GX.CompareType) => func === GX.CompareType.ALWAYS || func === GX.CompareType.NEVER;
+  return constant(test.compareA) && !constant(test.compareB) ? 'referenceB' : 'referenceA';
+}
+
+/**
+ * Moves the clip value: that one reference, nothing else. A material that cuts nothing has no clip
+ * value of its own (the row is not shown), so this leaves it alone rather than invent a test.
+ */
+export function setClipValue(doc: GxMaterialDoc, value: number): GxMaterialDoc {
+  if (!cutsHoles(doc)) return doc;
+  const field = clipField(doc.alphaTest);
+  const next = clamp01(value);
+  if (doc.alphaTest[field] === next) return doc;
+  return { ...doc, alphaTest: { ...doc.alphaTest, [field]: next } };
+}
+
+/** Whether the material fades into the track's fog. The game fogs a material with a fog index. */
+export function isFogged(doc: GxMaterialDoc): boolean {
+  return doc.fogIndex >= 0;
+}
+
+/**
+ * Turns fog on or off. Off is index -1, the value the sky and self-lit signs carry; on is
+ * `restoreIndex` (the index the material had before it was switched off, when the caller kept it),
+ * else 0 — the course's fog.
+ */
+export function setFogged(doc: GxMaterialDoc, fogged: boolean, restoreIndex = 0): GxMaterialDoc {
+  if (isFogged(doc) === fogged) return doc;
+  return { ...doc, fogIndex: fogged ? Math.max(0, Math.round(restoreIndex)) : -1 };
+}
+
+// ---------------------------------------------------------------------------- where the light comes from
+//
+// What "lit" means on a track, as the renderer applies it (noclip's `LightSet` in `rres/brres.ts`,
+// following NW4R): a material's light set (`lightSetIndex`) picks one of the track's lights from
+// `posteffect.blight`. When it names a set with a light in it, the renderer switches channel 0's
+// lighting on by itself, fills in the light mask, and replaces the ambient colour with the track's
+// ambient. A material with no light set gets no light at all: switching its lighting on only
+// multiplies by the ambient colour, which is white on almost every retail material, so it looks
+// exactly like vertex colours. (441 of the 661 "lit" course materials in the RetroRewind6 corpus
+// are in that state.) The readers below therefore describe what is drawn, not just the switch.
+
+/** How many track lights a material can pick. The course `.blight` gives eight to models. */
+export const TRACK_LIGHT_COUNT = 8;
+
+/**
+ * Where a surface's light comes from, in an author's words.
+ *
+ * - `baked` — the mesh's vertex colours, which is where a Mario Kart Wii course keeps its lighting.
+ * - `flat` — one flat colour from the material: a tint, no shading.
+ * - `scene` — the track's lights, on a surface of one colour (the tint).
+ * - `sceneBaked` — the track's lights, multiplied over the vertex colours.
+ */
+export type LightFrom = 'baked' | 'flat' | 'scene' | 'sceneBaked';
+
+export const LIGHT_FROM_CHOICES: readonly LightFrom[] = ['baked', 'sceneBaked', 'scene', 'flat'];
+
+/** True when the light set names one of the track's lights, so the track lights this material. */
+export function hasTrackLight(doc: GxMaterialDoc): boolean {
+  return doc.lightSetIndex >= 0 && doc.lightSetIndex < TRACK_LIGHT_COUNT;
+}
+
+/**
+ * Where the light comes from, or null when the material has no lighting channel at all. A
+ * material with a track light reads as lit even with its own switch off, because that is what is
+ * drawn (see above).
+ */
+export function getLightFrom(doc: GxMaterialDoc): LightFrom | null {
+  const channel = doc.channels[0];
+  if (!channel) return null;
+  const vertex = channel.color.materialSource === GX.ColorSrc.VTX;
+  const lit = channel.color.lightingEnabled || hasTrackLight(doc);
+  if (lit) return vertex ? 'sceneBaked' : 'scene';
+  return vertex ? 'baked' : 'flat';
+}
+
+/** A lighting channel with the switch off, reading vertex colours: what a fresh material has. */
+function blankChannel(): GxChannelDoc {
+  const control: GxChannelControlDoc = {
+    lightingEnabled: false,
+    materialSource: GX.ColorSrc.VTX,
+    ambientSource: GX.ColorSrc.REG,
+    litMask: 0,
+    diffuseFunction: GX.DiffuseFunction.NONE,
+    attenuationFunction: GX.AttenuationFunction.NONE,
+  };
+  return { materialColor: { r: 1, g: 1, b: 1, a: 1 }, ambientColor: { r: 1, g: 1, b: 1, a: 1 }, color: { ...control }, alpha: { ...control } };
+}
+
+function sameControl(a: GxChannelControlDoc, b: GxChannelControlDoc): boolean {
+  return a.lightingEnabled === b.lightingEnabled && a.materialSource === b.materialSource && a.ambientSource === b.ambientSource
+    && a.litMask === b.litMask && a.diffuseFunction === b.diffuseFunction && a.attenuationFunction === b.attenuationFunction;
+}
+
+/**
+ * Sets where the light comes from: channel 0's switch and base-colour source, and the light set.
+ *
+ * - The alpha half follows the colour half when the two were identical, as they are on 98% of
+ *   retail materials, so the pair stays in step; a material that set them apart keeps its alpha.
+ * - Turning the track's lights on also gives the channel a falloff when it had none ("clamp" and
+ *   "spot", what every retail lit material uses) — without one the light would not shade — and
+ *   picks Light 1 when no track light was chosen, because without one nothing reaches it.
+ * - Turning them off clears the light set, because a material that names one is lit regardless.
+ * - A material without a lighting channel gets one: there is no other way to say the choice.
+ *
+ * Returns `doc` itself when the material already reads as `next`.
+ */
+export function setLightFrom(doc: GxMaterialDoc, next: LightFrom): GxMaterialDoc {
+  if (getLightFrom(doc) === next) return doc;
+  const channels = doc.channels.length > 0 ? doc.channels : [blankChannel()];
+  const channel = channels[0];
+  const lit = next === 'scene' || next === 'sceneBaked';
+  const patch = (control: GxChannelControlDoc): GxChannelControlDoc => {
+    const updated: GxChannelControlDoc = {
+      ...control,
+      lightingEnabled: lit,
+      materialSource: next === 'baked' || next === 'sceneBaked' ? GX.ColorSrc.VTX : GX.ColorSrc.REG,
+    };
+    if (lit && control.diffuseFunction === GX.DiffuseFunction.NONE) updated.diffuseFunction = GX.DiffuseFunction.CLAMP;
+    if (lit && control.attenuationFunction === GX.AttenuationFunction.NONE) updated.attenuationFunction = GX.AttenuationFunction.SPOT;
+    return updated;
+  };
+  const color = patch(channel.color);
+  const alpha = sameControl(channel.color, channel.alpha) ? patch(channel.alpha) : channel.alpha;
+  const lightSetIndex = lit ? (hasTrackLight(doc) ? doc.lightSetIndex : 0) : hasTrackLight(doc) ? -1 : doc.lightSetIndex;
+  return {
+    ...doc,
+    lightSetIndex,
+    channels: channels.map((entry, i) => (i === 0 ? { ...entry, color, alpha } : entry)),
+  };
+}
+
+/**
+ * The track light the material picks: 0..7 for Light 1..8, `null` for none. Any other stored index
+ * (a custom track's light set past the eighth) comes back as itself, for a "Custom" entry.
+ */
+export function getTrackLight(doc: GxMaterialDoc): number | null {
+  return doc.lightSetIndex < 0 ? null : doc.lightSetIndex;
+}
+
+/** Sets the light set and nothing else. `null` stores -1, unless the material already has no set. */
+export function setTrackLight(doc: GxMaterialDoc, light: number | null): GxMaterialDoc {
+  if (light === null) return doc.lightSetIndex < 0 ? doc : { ...doc, lightSetIndex: -1 };
+  const index = Math.max(0, Math.round(light));
+  return doc.lightSetIndex === index ? doc : { ...doc, lightSetIndex: index };
+}
+
+/**
+ * True when the track replaces the material's ambient colour with its own — whenever the material
+ * has a track light. The swatch is then a no-op on a track, so the panel says where it comes from
+ * instead of offering it.
+ */
+export function ambientOverridden(doc: GxMaterialDoc): boolean {
+  return hasTrackLight(doc);
+}
+
+/**
+ * Lighting switched on with no track light to receive: on a track this draws exactly like vertex
+ * colours (times the ambient colour). The panel warns, and offers to pick Light 1.
+ */
+export function litWithoutTrackLight(doc: GxMaterialDoc): boolean {
+  return doc.channels[0]?.color.lightingEnabled === true && !hasTrackLight(doc);
 }
 
 // ---------------------------------------------------------------------------- colours in use
@@ -457,15 +710,57 @@ export function describeStages(stages: readonly number[]): string {
  */
 export function describeMaterial(doc: GxMaterialDoc): string {
   const parts: string[] = [];
-  const transparency = getTransparencyMode(doc);
-  parts.push(transparency === 'opaque' ? 'Solid' : transparency === 'cutout' ? 'Cut out' : 'See-through');
-  const shading = getShadingMode(doc);
-  parts.push(shading === 'lit' ? 'lit by the scene' : shading === 'vertex' ? 'vertex-coloured' : 'unlit');
+  const blend = getBlendMode(doc);
+  parts.push(blend === 'custom' ? 'Custom blend' : `${blend.charAt(0).toUpperCase()}${blend.slice(1)}`);
+  const light = getLightFrom(doc);
+  parts.push(light === null ? 'no lighting'
+    : light === 'baked' ? 'vertex-lit'
+    : light === 'flat' ? 'flat colour'
+    : 'lit by the track');
   parts.push(doc.samplers.length === 0
     ? 'no texture'
     : `${doc.samplers.length} texture${doc.samplers.length === 1 ? '' : 's'}`);
   if (isTwoSided(doc)) parts.push('two-sided');
   return `${parts.join(' · ')}.`;
+}
+
+/**
+ * Whether any stage reads lighting channel `channel` (0 or 1) — the only case in which that
+ * channel's settings change what is drawn, so the Lighting category is worth showing.
+ */
+export function readsLightingChannel(stages: readonly GxTevStageDoc[], channel: 0 | 1 = 0): boolean {
+  const ras = channel === 0 ? GX.RasColorChannelID.COLOR0A0 : GX.RasColorChannelID.COLOR1A1;
+  return stages.some((stage) => stage.channelId === ras && (
+    [stage.colorInA, stage.colorInB, stage.colorInC, stage.colorInD].some((input) => input === GX.CC.RASC || input === GX.CC.RASA)
+    || [stage.alphaInA, stage.alphaInB, stage.alphaInC, stage.alphaInD].some((input) => input === GX.CA.RASA)));
+}
+
+/**
+ * What a Vertex colour node reading lighting channel `channel` actually hands the graph, as its
+ * card title: "Lighting" (the track's light on a flat surface), "Lit vertex colour", "Vertex
+ * colour" or "Material colour". The second channel says so ("Vertex colour 2"); anything that is
+ * not one of the two channels returns null and keeps its own name.
+ */
+export function lightingSourceTitle(doc: GxMaterialDoc | null | undefined, channel: number): string | null {
+  if (channel !== GX.RasColorChannelID.COLOR0A0 && channel !== GX.RasColorChannelID.COLOR1A1) return null;
+  const suffix = channel === GX.RasColorChannelID.COLOR1A1 ? ' 2' : '';
+  const entry = doc?.channels[channel];
+  if (!doc || !entry) return `Vertex colour${suffix}`;
+  // The track only lights channel 1 (index 0), and does it whenever the material has a track light.
+  const lit = entry.color.lightingEnabled || (channel === GX.RasColorChannelID.COLOR0A0 && hasTrackLight(doc));
+  const vertex = entry.color.materialSource === GX.ColorSrc.VTX;
+  const title = lit ? (vertex ? 'Lit vertex colour' : 'Lighting') : vertex ? 'Vertex colour' : 'Material colour';
+  return `${title}${suffix}`;
+}
+
+/** The look a preset asks for (`ShaderGraphPreset.attributes`), written with the same setters the panel uses. */
+export function applyMaterialAttributes(doc: GxMaterialDoc, attributes: MaterialAttributesPreset | undefined): GxMaterialDoc {
+  if (!attributes) return doc;
+  let next = doc;
+  if (attributes.blendMode !== undefined) next = setBlendMode(next, attributes.blendMode);
+  if (attributes.lightFrom !== undefined) next = setLightFrom(next, attributes.lightFrom);
+  if (attributes.twoSided !== undefined) next = setTwoSided(next, attributes.twoSided);
+  return next;
 }
 
 function clamp01(value: number): number {

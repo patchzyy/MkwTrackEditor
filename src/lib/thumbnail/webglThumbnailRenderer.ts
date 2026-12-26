@@ -36,9 +36,11 @@ import {
 } from '../../../vendor/noclip.website/src/gfx/render/GfxRenderInstManager';
 import {
   computeStudioFraming,
+  cropToDrawnPixels,
   expandBoundsByPoint,
   isUsableBounds,
   makeEmptyBounds,
+  thumbnailFocusBounds,
   type Bounds3,
   type StudioFramingOptions,
 } from './framing';
@@ -82,11 +84,10 @@ const thumbnailMaterialHacks: GXMaterialHacks = {
 };
 
 /**
- * Clear colour behind the model. Kept byte-identical to the `--surface-input` token the
- * content browser paints its thumbnail slots with (#0d1117), so the render and the tile it
- * sits in are the same colour and a letterboxed thumbnail has no visible frame.
+ * Clear colour when the caller passes none and no theme is readable (tests, workers). In the
+ * app the service passes the `--surface-input` token, so a render matches the well it sits in.
  */
-const DEFAULT_BACKGROUND = { r: 13 / 255, g: 17 / 255, b: 23 / 255, a: 1 };
+const DEFAULT_BACKGROUND = { r: 15 / 255, g: 15 / 255, b: 15 / 255, a: 1 };
 const DEFAULT_SIZE = 128;
 const DEFAULT_SUPERSAMPLE = 2;
 
@@ -268,6 +269,15 @@ export async function renderBrresThumbnail(
   data: Uint8Array,
   options: ThumbnailRenderOptions = {},
 ): Promise<ThumbnailRenderResult | null> {
+  const first = await renderThumbnailFrame(data, options);
+  // A failed draw can still read back a partly drawn model. Never cache that frame.
+  return first === undefined ? (await renderThumbnailFrame(data, options)) ?? null : first;
+}
+
+async function renderThumbnailFrame(
+  data: Uint8Array,
+  options: ThumbnailRenderOptions,
+): Promise<ThumbnailRenderResult | null | undefined> {
   const size = Math.max(16, Math.round(options.size ?? DEFAULT_SIZE));
   const supersample = Math.max(1, Math.min(4, Math.round(options.supersample ?? DEFAULT_SUPERSAMPLE)));
   const renderSize = size * supersample;
@@ -329,8 +339,8 @@ export async function renderBrresThumbnail(
       }
       instance.setSortKeyLayer(GfxRendererLayer.OPAQUE + 1);
       try {
-        // Frame 0 of every SRT0/PAT0/CLR0/VIS0/CHR0 in the archive.
-        instance.bindRRESAnimations(animationController, rres, null);
+        // Sibling models can address the same material names with different texture animations.
+        instance.bindRRESAnimations(animationController, rres, rres.mdl0.length > 1 ? mdl0.name : null);
       } catch {
         // Animations are cosmetic here; a malformed one must not lose the thumbnail.
       }
@@ -345,7 +355,8 @@ export async function renderBrresThumbnail(
 
     if (instances.length === 0 || !isUsableBounds(bounds)) return null;
 
-    const framing = computeStudioFraming(bounds, { ...options, aspect: 1 });
+    const focus = wanted.size === 1 ? thumbnailFocusBounds([...wanted][0], bounds) : bounds;
+    const framing = computeStudioFraming(focus, { ...options, aspect: 1 });
     const camera = new Camera();
     camera.clipSpaceNearZ = device.queryVendorInfo().clipSpaceNearZ;
     camera.aspect = 1;
@@ -411,7 +422,8 @@ export async function renderBrresThumbnail(
     builder.execute();
     renderInstList.reset();
 
-    return readbackToDataUrl(shared, renderSize, size, models.length, background);
+    const result = readbackToDataUrl(shared, renderSize, size, models.length, background);
+    return shared.gl.getError() === shared.gl.NO_ERROR ? result : undefined;
   } finally {
     for (const model of models) {
       try {
@@ -449,7 +461,7 @@ async function uploadRresTextures(
   holder: RRESTextureHolder,
   ownedTextures: GfxTexture[],
 ): Promise<void> {
-  for (const tex0 of rres.tex0) {
+  for (const tex0 of BRRES.texturesWithPalettes(rres)) {
     if (tex0.data === null || tex0.width <= 0 || tex0.height <= 0) continue;
     try {
       const mipChain = calcMipChain(tex0, tex0.mipCount);
@@ -502,14 +514,23 @@ function readbackToDataUrl(
   const clearG = Math.round(background.g * 255);
   const clearB = Math.round(background.b * 255);
   const clearA = Math.round(background.a * 255);
+  const drawn = { minX: renderSize, minY: renderSize, maxX: -1, maxY: -1 };
   for (let i = 0; i < flipped.length; i += 4) {
     if (
       Math.abs(flipped[i] - clearR) > 2 ||
       Math.abs(flipped[i + 1] - clearG) > 2 ||
       Math.abs(flipped[i + 2] - clearB) > 2 ||
       Math.abs(flipped[i + 3] - clearA) > 2
-    )
+    ) {
       covered++;
+      const pixel = i >> 2;
+      const x = pixel % renderSize;
+      const y = (pixel - x) / renderSize;
+      if (x < drawn.minX) drawn.minX = x;
+      if (x > drawn.maxX) drawn.maxX = x;
+      if (y < drawn.minY) drawn.minY = y;
+      if (y > drawn.maxY) drawn.maxY = y;
+    }
   }
   const coverage = covered / (renderSize * renderSize);
   if (covered === 0) return null;
@@ -521,7 +542,8 @@ function readbackToDataUrl(
   if (sourceCtx === null) return null;
   sourceCtx.putImageData(new ImageData(flipped, renderSize, renderSize), 0, 0);
 
-  if (renderSize === outputSize) {
+  const crop = cropToDrawnPixels(drawn, renderSize);
+  if (renderSize === outputSize && crop.side === renderSize) {
     return { dataUrl: source.toDataURL('image/png'), coverage, modelCount };
   }
 
@@ -532,7 +554,7 @@ function readbackToDataUrl(
   if (targetCtx === null) return null;
   targetCtx.imageSmoothingEnabled = true;
   targetCtx.imageSmoothingQuality = 'high';
-  targetCtx.drawImage(source, 0, 0, outputSize, outputSize);
+  targetCtx.drawImage(source, crop.x, crop.y, crop.side, crop.side, 0, 0, outputSize, outputSize);
   return { dataUrl: target.toDataURL('image/png'), coverage, modelCount };
 }
 

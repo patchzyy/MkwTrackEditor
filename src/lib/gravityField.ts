@@ -38,6 +38,8 @@ export const GRAVITY_DEFAULT_TRANSITION_FRAMES = 10;
 const GRAVITY_MAX_SCALE = 10;
 const GRAVITY_PATH_BISECT_STEPS = 14;
 const GRAVITY_PATH_MIN_SPACING = 1000;
+/** Gravity.cpp MAX_ZONES: the size of the game's zone table and of its path gate list. */
+const GRAVITY_MAX_ZONES = 64;
 
 export const GravityVolume = { Box: 0, Cylinder: 1, Sphere: 2 } as const;
 export const GravityMode = { Parallel: 0, PointAttract: 1, PointRepel: 2, AxisAttract: 3, AxisRepel: 4, Path: 5 } as const;
@@ -183,7 +185,6 @@ const add = (a: Vec3, b: Vec3): Vec3 => v(a.x + b.x, a.y + b.y, a.z + b.z);
 const sub = (a: Vec3, b: Vec3): Vec3 => v(a.x - b.x, a.y - b.y, a.z - b.z);
 const scale = (a: Vec3, s: number): Vec3 => v(a.x * s, a.y * s, a.z * s);
 const dot = (a: Vec3, b: Vec3): number => a.x * b.x + a.y * b.y + a.z * b.z;
-const cross = (a: Vec3, b: Vec3): Vec3 => v(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
 const length = (a: Vec3): number => Math.sqrt(dot(a, a));
 function normalize(a: Vec3): Vec3 | null {
   const len = length(a);
@@ -511,11 +512,28 @@ interface ResolvedZone {
   sample: (pos: Vec3) => { up: Vec3; scale: number };
 }
 
-/** The game's zone list: regular fields in AREA order, then path segments in gate order. */
+/**
+ * The game's zone list (Gravity.cpp BuildZones): in AREA order, usable fields become zones and
+ * usable path gates (AREA index up to 255) are collected, each up to 64; then linked gate pairs
+ * become path segments in gate order while there are fewer than 64 zones. Whatever doesn't fit
+ * is dropped, as in the game.
+ */
 function resolveZones(records: readonly (GravityAreaRecord | undefined)[]): ResolvedZone[] {
   const zones: ResolvedZone[] = [];
+  // Only the gates the game collects take part in links and chains.
+  const gates: (GravityAreaRecord | undefined)[] = new Array(records.length);
+  let gateCount = 0;
   records.forEach((record, index) => {
-    if (!record || !isGravityArea(record) || isGravityPathGate(record)) return;
+    if (!record || !isGravityArea(record)) return;
+    if (isGravityPathGate(record)) {
+      const usable = GRAVITY_RADIUS * Math.abs(record.scale.x) > 0 && GRAVITY_HEIGHT * Math.abs(record.scale.y) > 0;
+      if (usable && gateCount < GRAVITY_MAX_ZONES && index <= 0xff) {
+        gates[index] = record;
+        gateCount++;
+      }
+      return;
+    }
+    if (zones.length >= GRAVITY_MAX_ZONES) return;
     const frame = getGravityVolumeFrame(record);
     if (!frame) return;
     const mode = getGravityMode(record);
@@ -527,10 +545,11 @@ function resolveZones(records: readonly (GravityAreaRecord | undefined)[]): Reso
       sample: (pos) => ({ up: volumeUp(frame, mode, pos), scale: fieldScale }),
     });
   });
-  const frames = getGravityGateFrames(records);
-  const chains = getGravityPathChains(records);
+  const frames = getGravityGateFrames(gates);
+  const chains = getGravityPathChains(gates);
   for (const [from] of [...frames].sort(([a], [b]) => a - b)) {
-    const to = getGravityNextGate(records, from);
+    if (zones.length >= GRAVITY_MAX_ZONES) break;
+    const to = getGravityNextGate(gates, from);
     if (to < 0 || !frames.has(to)) continue;
     const segment = getGravityPathSegment(frames.get(from)!, frames.get(to)!);
     const chain = chains.find((candidate) => candidate.includes(from)) ?? [from];
@@ -1043,7 +1062,7 @@ export function buildGravityOverlay(records: readonly (GravityAreaRecord | undef
  * Points that enclose what an AREA covers, for framing it in the viewport: its volume box, or
  * every gate of the chain for a gravity path gate.
  */
-export function getAreaFramePoints(records: readonly (GravityAreaRecord | undefined)[], index: number): Vec3[] {
+export function getAreaFramePoints(records: readonly (GravityAreaRecord | undefined)[], index: number, rrFeatures = true): Vec3[] {
   const area = records[index];
   if (!area) return [];
   const corners = (record: GravityAreaRecord, depth: boolean): Vec3[] => {
@@ -1055,7 +1074,7 @@ export function getAreaFramePoints(records: readonly (GravityAreaRecord | undefi
     for (const x of [-rx, rx]) for (const y of [0, h]) for (const z of [-rz, rz]) out.push(local(record.position, axes, x, y, z));
     return out;
   };
-  if (isGravityPathGate(area)) {
+  if (rrFeatures && isGravityPathGate(area)) {
     return getGravityChainOf(records, index).flatMap((gateIndex) => (records[gateIndex] ? corners(records[gateIndex]!, false) : []));
   }
   return corners(area, true);

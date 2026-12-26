@@ -6,7 +6,7 @@ import { channelName, colorRegisterName, konstColorName } from '../gxOptions';
 import { colorToRgb255, registerToRgb255, rgb255ToColor, rgb255ToRegister, setColorRegister, setKonstColor } from '../materialDoc';
 import type { MaterialDocChange } from '../MaterialInspector';
 import { describeStages, usedColorRegisters, usedKonstColors } from '../materialSimple';
-import { ShadingSection } from './ShadingSection';
+import { LightingSection } from './LightingSection';
 
 /**
  * The part of the *material* a selected graph node stands for, shown above the node's own fields.
@@ -79,7 +79,7 @@ export function NodeMaterialField({ node, doc, onChange }: { node: EditorGraphNo
     if (node.channel === 0) {
       return (
         <DetailsCategory name="Lighting">
-          <ShadingSection doc={doc} onChange={onChange} />
+          <LightingSection doc={doc} onChange={onChange} />
         </DetailsCategory>
       );
     }
@@ -87,7 +87,7 @@ export function NodeMaterialField({ node, doc, onChange }: { node: EditorGraphNo
       <DetailsCategory name="Source">
         <p className="detailsNote">
           {node.channel === 1
-            ? `${channelName(1)} is the material's second lighting channel. Its settings are under Lighting › Lighting channels on the material.`
+            ? `${channelName(1)} is the material's second lighting channel. Its settings are under Lighting › Lighting channels on the material. The track only lights the first channel.`
             : `${channelName(node.channel)}: this input comes from the rasteriser, not from a value the material stores.`}
         </p>
       </DetailsCategory>

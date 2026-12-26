@@ -10,12 +10,12 @@ import {
   hashBytes,
   InFlightMap,
   LruCache,
-  makeThumbnailCacheKey,
   SerialTaskQueue,
-  type ScheduleFn,
 } from './cache';
+import { backgroundKey, readThemeThumbnailBackground } from './themeBackground';
 import type { ThumbnailRenderOptions, ThumbnailRenderResult } from './webglThumbnailRenderer';
 
+export { parseCssColor, readThemeThumbnailBackground, THUMBNAIL_BACKGROUND_TOKEN } from './themeBackground';
 export { computeStudioFraming, isUsableBounds, makeEmptyBounds, expandBoundsByPoint, boundsCenter, boundsRadius } from './framing';
 export type { Bounds3, StudioFraming, StudioFramingOptions } from './framing';
 export { hashBytes, LruCache, SerialTaskQueue, InFlightMap, immediateSchedule } from './cache';
@@ -28,6 +28,8 @@ export interface BrresThumbnailOptions extends ThumbnailRenderOptions {
    * different images (for example a different set of extra texture archives).
    */
   variantKey?: string;
+  /** Render ahead of background work because a picture on screen is waiting. Not part of the key. */
+  urgent?: boolean;
 }
 
 const THUMBNAIL_CACHE_CAPACITY = 512;
@@ -36,26 +38,9 @@ const cache = new LruCache<string, string | null>(THUMBNAIL_CACHE_CAPACITY);
 const inFlight = new InFlightMap<string, string | null>();
 const byteHashes = new WeakMap<Uint8Array, string>();
 
-let queue = new SerialTaskQueue();
+const queue = new SerialTaskQueue();
 let rendererModule: Promise<typeof import('./webglThumbnailRenderer')> | null = null;
 let rendererBroken = false;
-
-/** Test seam: swap the scheduler used to pace renders. */
-export function setThumbnailScheduler(schedule: ScheduleFn): void {
-  queue = new SerialTaskQueue(schedule);
-}
-
-export function clearBrresThumbnailCache(): void {
-  cache.clear();
-}
-
-export function getBrresThumbnailQueueSize(): number {
-  return queue.size;
-}
-
-export function cachedBrresThumbnailCount(): number {
-  return cache.size;
-}
 
 function hashOf(data: Uint8Array): string {
   const existing = byteHashes.get(data);
@@ -67,20 +52,32 @@ function hashOf(data: Uint8Array): string {
 
 export function buildBrresThumbnailKey(data: Uint8Array, options: BrresThumbnailOptions = {}): string {
   const extras = (options.extraTextureArchives ?? []).map(hashOf);
-  return makeThumbnailCacheKey([
+  return JSON.stringify([
     hashOf(data),
-    options.size ?? '',
-    options.supersample ?? '',
-    options.modelNames?.join(',') ?? '',
-    options.preferModelName ?? '',
-    options.variantKey ?? '',
-    ...extras,
+    options.size,
+    options.supersample,
+    options.modelNames,
+    options.preferModelName,
+    options.variantKey,
+    options.yaw,
+    options.pitch,
+    options.fovY,
+    options.fill,
+    backgroundKey(options.background),
+    extras,
   ]);
+}
+
+/** Without an explicit background a render is cleared to the theme's thumbnail well colour. */
+function withThemeBackground(options: BrresThumbnailOptions): BrresThumbnailOptions {
+  if (options.background) return options;
+  const background = readThemeThumbnailBackground();
+  return background ? { ...options, background } : options;
 }
 
 /** Returns an already-rendered thumbnail without scheduling any work. */
 export function peekBrresThumbnail(data: Uint8Array, options: BrresThumbnailOptions = {}): string | null | undefined {
-  return cache.get(buildBrresThumbnailKey(data, options));
+  return cache.get(buildBrresThumbnailKey(data, withThemeBackground(options)));
 }
 
 /**
@@ -89,8 +86,9 @@ export function peekBrresThumbnail(data: Uint8Array, options: BrresThumbnailOpti
  * Resolves to `null` when WebGL2 is unavailable or the archive contains nothing drawable;
  * callers should fall back to their own preview in that case.
  */
-export async function getBrresThumbnail(data: Uint8Array, options: BrresThumbnailOptions = {}): Promise<string | null> {
+export async function getBrresThumbnail(data: Uint8Array, requested: BrresThumbnailOptions = {}): Promise<string | null> {
   if (rendererBroken) return null;
+  const options = withThemeBackground(requested);
   const key = buildBrresThumbnailKey(data, options);
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
@@ -98,14 +96,14 @@ export async function getBrresThumbnail(data: Uint8Array, options: BrresThumbnai
   return inFlight.run(key, async () => {
     const renderer = await loadRenderer();
     if (renderer === null) return null;
-    const result = await queue.enqueue<ThumbnailRenderResult | null>(() => {
+    const result = await queue.enqueue<ThumbnailRenderResult | null>(async () => {
       try {
-        return renderer.renderBrresThumbnail(data, options);
+        return await renderer.renderBrresThumbnail(data, options);
       } catch (error) {
         reportRenderFailure(error);
         return null;
       }
-    });
+    }, options.urgent === true);
     const dataUrl = result?.dataUrl ?? null;
     cache.set(key, dataUrl);
     return dataUrl;

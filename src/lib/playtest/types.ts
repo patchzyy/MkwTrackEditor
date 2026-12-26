@@ -11,6 +11,18 @@
 // 0.1 scene scale. Rotations are unit quaternions in Kinoko's convention (`EGG::Quatf`, x/y/z/w).
 // The simulation steps at a fixed 60 Hz; one `step()` is one game frame.
 
+import type { FloorProbe } from '../routeMotion/floor';
+import type { Basis } from '../routeMotion/objects';
+import type { V3 } from '../routeMotion/rail';
+
+export interface PlaytestObjectPose {
+  pos: V3;
+  basis: Basis;
+  scale: V3;
+  state: number;
+  frame: number;
+}
+
 export type PlaytestTrick = 'none' | 'up' | 'down' | 'left' | 'right';
 
 /**
@@ -80,8 +92,6 @@ export interface PlaytestMiniTurbo {
   charge: number;
 }
 
-export const NO_PLAYTEST_MINI_TURBO: Readonly<PlaytestMiniTurbo> = Object.freeze({ kind: 'none', level: 0, charge: 0 });
-
 /** Pose and motion of the player kart after the most recent `step()`. */
 export interface PlaytestKartState {
   position: PlaytestVec3;
@@ -135,6 +145,127 @@ export interface PlaytestCameraState {
   target: PlaytestVec3;
   /** Vertical field of view in degrees. */
   fovY: number;
+}
+
+/**
+ * Status bits in {@link PlaytestKartVisualState.flags}. Values match `KINOKO_VIS_*` in
+ * `native/kinoko-shim/kinoko_shim.h`.
+ */
+export const PLAYTEST_VISUAL_FLAGS = {
+  accelerate: 1 << 0,
+  brake: 1 << 1,
+  /** Any part of the vehicle touches floor collision. */
+  ground: 1 << 2,
+  /** Manual or automatic drift (not the hop that starts it). */
+  drift: 1 << 3,
+  hop: 1 << 4,
+  /** Mini-turbo / trick / start boost. */
+  boost: 1 << 5,
+  mushroom: 1 << 6,
+  /** Ramp trick or half-pipe trick in progress. */
+  trick: 1 << 7,
+  overZipper: 1 << 8,
+  wheelie: 1 << 9,
+  /** Spin-outs and other hit reactions. */
+  action: 1 << 10,
+  burnout: 1 << 11,
+  chargingSsmt: 1 << 12,
+  /** Accelerate held during the countdown. */
+  startCharge: 1 << 13,
+  wall: 1 << 14,
+  cannon: 1 << 15,
+  respawn: 1 << 16,
+  bike: 1 << 17,
+  insideDrift: 1 << 18,
+  handleRelativeBike: 1 << 19,
+  zipperBoost: 1 << 20,
+} as const;
+
+/**
+ * Status bits in {@link PlaytestKartVisualState.flags2}. Values match `KINOKO_VIS2_*` in
+ * `native/kinoko-shim/kinoko_shim.h`.
+ */
+export const PLAYTEST_VISUAL_FLAGS2 = {
+  stickLeft: 1 << 0,
+  stickRight: 1 << 1,
+  /** First frame back on the ground after being airborne. */
+  groundStart: 1 << 2,
+  /** Airborne for more than 20 frames (a real jump, not a bump). */
+  airtimeOver20: 1 << 3,
+  /** Slowed down by off-road this frame. */
+  offroad: 1 << 4,
+  jumpPad: 1 << 5,
+  /** Fell out of bounds; the respawn is about to start. */
+  beforeRespawn: 1 << 6,
+  allWheels: 1 << 7,
+} as const;
+
+/** No floor under a tire in {@link PlaytestKartVisualState.floors}. */
+export const PLAYTEST_NO_FLOOR = -1;
+
+/** Floats per tire in {@link PlaytestKartVisualState.tires}. */
+export const PLAYTEST_TIRE_VISUAL_FLOATS = 20;
+
+/**
+ * Presentation-only state for the animated driver and kart model, read once per simulated frame.
+ * Nothing here feeds back into physics.
+ */
+export interface PlaytestKartVisualState {
+  /** Smoothed steering, -1..1, positive right (the game's driver/handle steering envelope). */
+  steering: number;
+  /** Drift side: +1 left, -1 right, 0 neutral. */
+  hopStickX: number;
+  /** 0 not drifting, 1 charging a mini-turbo, 2 mini-turbo ready (blue), 3 super mini-turbo ready (orange). */
+  driftState: number;
+  /** {@link PLAYTEST_VISUAL_FLAGS} bits. */
+  flags: number;
+  /** 2 for bikes, 3 for the three-wheeled chassis, 4 for karts. */
+  tireCount: number;
+  /** Kart scale; (1, 1, 1) unless shrunk or crushed. */
+  scale: PlaytestVec3;
+  /** Start boost charge during the countdown, 0..1. */
+  startBoostCharge: number;
+  /** {@link PLAYTEST_VISUAL_FLAGS2} bits. */
+  flags2: number;
+  /** Speed over the vehicle's base speed, capped to 0..1 (`KartMove::speedRatioCapped`). */
+  speedRatio: number;
+  /** Frames since the kart left the ground. */
+  airtime: number;
+  /** Raw mini-turbo and super mini-turbo charge, in frames (`KartMove::mtCharge` / `smtCharge`). */
+  mtCharge: number;
+  smtCharge: number;
+  /**
+   * Floor each tire touches: KCL attribute type (low 5 bits) | variant << 5, or
+   * {@link PLAYTEST_NO_FLOOR}. Index = tire index, like {@link tires}.
+   */
+  floors: Int16Array;
+  /**
+   * {@link PLAYTEST_TIRE_VISUAL_FLOATS} floats per tire, four tires. Per tire: `[0..11]` the
+   * tire's frame (`KartBody::wheelMatrix`) as a row-major 3x4 matrix, `[12..14]` the tire centre
+   * after suspension travel, `[15]` effective radius, `[16]` rest radius, `[17]` BSP wheel index
+   * (0 front), `[18]` model slot (bikes 0 front / 1 rear; karts 0 FL, 1 FR, 2 RL, 3 RR), `[19]`
+   * suspension travel. Positions are in game units.
+   */
+  tires: Float32Array;
+}
+
+export function createPlaytestKartVisualState(): PlaytestKartVisualState {
+  return {
+    steering: 0,
+    hopStickX: 0,
+    driftState: 0,
+    flags: 0,
+    tireCount: 0,
+    scale: { x: 1, y: 1, z: 1 },
+    startBoostCharge: 0,
+    flags2: 0,
+    speedRatio: 0,
+    airtime: 0,
+    mtCharge: 0,
+    smtCharge: 0,
+    floors: new Int16Array([-1, -1, -1, -1]),
+    tires: new Float32Array(4 * PLAYTEST_TIRE_VISUAL_FLOATS),
+  };
 }
 
 /** Numeric values match Kinoko's `Vehicle` enum in `include/Common.hh`. */
@@ -235,6 +366,9 @@ export const DEFAULT_PLAYTEST_COURSE_OPTIONS: Readonly<PlaytestCourseOptions> = 
  * `loadCourse()` before anything else. All methods are synchronous and run on the calling thread.
  */
 export interface PlaytestRuntime {
+  /** Includes drivable objects at their current simulation poses. */
+  readonly probeFloor?: FloorProbe;
+  readonly readObjectPose?: (index: number, id: number) => PlaytestObjectPose | null;
   /**
    * Loads a course archive (a `.szs`, Yaz0-compressed or with an uncompressed Yaz0 wrapper) and
    * starts a race with a single local player. Throws `PlaytestError` if the archive cannot be
@@ -250,6 +384,8 @@ export interface PlaytestRuntime {
   readRaceState(out?: PlaytestRaceState): PlaytestRaceState;
   /** Kinoko's chase camera for this frame, or `null` if the build does not expose it. */
   readCameraState(out?: PlaytestCameraState): PlaytestCameraState | null;
+  /** Presentation state for the animated kart model after the last `step()`. Reuses `out`. */
+  readKartVisualState(out?: PlaytestKartVisualState): PlaytestKartVisualState;
   /** Restarts the current course from the start line with the same options. */
   restart(): void;
   /** Tears down the session. The runtime cannot be used afterwards. */

@@ -1,16 +1,20 @@
 // Persistence for authored shader graphs.
 //
-// A graph is a *view* of a material's TEV stages: the same stages can be drawn as many different
-// node arrangements, and only the author knows which one they meant. So the graph is stored
-// alongside the track and re-used when reopening it — but only while the stages still match what
-// was compiled, because a graph that no longer produces the material's stages would silently lie.
-// That is what the stage hash in the key is for.
+// A graph is a *view* of a material: its TEV stages, its texture coordinates and the animations
+// that move them. The same material can be drawn as many different node arrangements, and only
+// the author knows which one they meant. So the graph is stored alongside the track and re-used
+// when reopening it — but only while the material still matches what was compiled, because a graph
+// that no longer produces the material would silently lie. That is what the hash in the key is for.
 //
 // IndexedDB failures are never fatal: a private-mode browser just loses the layout and gets a
 // fresh `decompileShader` result instead.
-import type { GxMaterialRef, GxTevStageDoc } from '../../lib/gxMaterial';
-// The light module, not the barrel: this file is in the main bundle.
-import { foldLiteralNodes } from '../../lib/gxMaterial/graphLiterals';
+import {
+  SHADER_GRAPH_VERSION,
+  type GxMaterialAnimDoc,
+  type GxMaterialDoc,
+  type GxMaterialRef,
+  type GxTevStageDoc,
+} from '../../lib/gxMaterial/types';
 import type { EditorShaderGraph } from './graphModel';
 
 // Its own database rather than a second store inside `mkw-track-editor`: adding a store means
@@ -51,16 +55,43 @@ export function hashTevStages(stages: readonly GxTevStageDoc[]): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-/** `graph:<archivePath>:<model>:<material>:<stage hash>`. */
-export function graphStorageKey(ref: GxMaterialRef, stages: readonly GxTevStageDoc[]): string {
+/** FNV-1a over a string's UTF-16 code units, as eight hex digits. */
+function hashText(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    const unit = text.charCodeAt(index);
+    hash ^= unit & 0xff;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+    hash ^= unit >>> 8;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * What a compile owns besides the stages: the coordinate generators, the static texture
+ * placements, the layers (a flipbook sets its layer's image) and every animation of the material.
+ * All of it is plain JSON data, so its serialisation is what gets hashed.
+ */
+export function hashCoordinateState(
+  doc: Pick<GxMaterialDoc, 'texGens' | 'texSrts' | 'samplers'>,
+  animations: GxMaterialAnimDoc | null,
+): string {
+  return hashText(JSON.stringify([doc.texGens, doc.texSrts, doc.samplers, animations]));
+}
+
+/** `graph:<archivePath>:<model>:<material>:<stage hash>-<coordinate and animation hash>`. */
+export function graphStorageKey(
+  ref: GxMaterialRef,
+  doc: Pick<GxMaterialDoc, 'tevStages' | 'texGens' | 'texSrts' | 'samplers'>,
+  animations: GxMaterialAnimDoc | null,
+): string {
   const archive = ref.archivePath.replace(/^\.\//, '');
-  return `graph:${archive}:${ref.modelName}:${ref.materialName}:${hashTevStages(stages)}`;
+  return `graph:${archive}:${ref.modelName}:${ref.materialName}:${hashTevStages(doc.tevStages)}-${hashCoordinateState(doc, animations)}`;
 }
 
 /** In-memory key, without the hash: one graph per material for the length of a session. */
-export function sessionGraphKey(ref: GxMaterialRef): string {
-  return `${ref.archivePath.replace(/^\.\//, '').toLowerCase()}|${ref.modelName}|${ref.materialName}`;
-}
+export { materialRefKey as sessionGraphKey } from './materialOutlinerModel';
 
 // ---------------------------------------------------------------------------- IndexedDB
 
@@ -92,38 +123,85 @@ function withStore<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) 
 }
 
 interface StoredGraph {
-  version: 1;
+  version: 2;
   savedAt: number;
   graph: EditorShaderGraph;
 }
 
 /**
- * What a stored graph becomes on the way in. A graph saved by an older build wired the hardware
- * constants from a shared "Value" node into every input that wanted one; those become values typed
- * into the inputs (`foldLiteralNodes`), which compiles to the very same stages. The layout is the
- * author's and is kept — only the Value cards and their wires go.
+ * Whether a stored record can be shown. A graph saved before the editor had coordinate and
+ * animation nodes (`ShaderGraph.version` 1) is never reused: its texture coordinates lived outside
+ * the graph, so the material is read again instead (`decompileShader`).
  */
-export function migrateStoredGraph(graph: EditorShaderGraph): EditorShaderGraph {
-  return foldLiteralNodes(graph);
+export function isCurrentStoredGraph(stored: { version?: unknown; graph?: { version?: unknown } } | null | undefined): boolean {
+  return stored?.version === 2 && stored.graph?.version === SHADER_GRAPH_VERSION;
 }
 
-export async function loadStoredGraph(ref: GxMaterialRef, stages: readonly GxTevStageDoc[]): Promise<EditorShaderGraph | null> {
+export async function loadStoredGraph(
+  ref: GxMaterialRef,
+  doc: GxMaterialDoc,
+  animations: GxMaterialAnimDoc | null,
+): Promise<EditorShaderGraph | null> {
   if (typeof indexedDB === 'undefined') return null;
   try {
-    const stored = await withStore<StoredGraph | undefined>('readonly', (store) => store.get(graphStorageKey(ref, stages)));
-    if (!stored || stored.version !== 1 || stored.graph?.version !== 1) return null;
-    return migrateStoredGraph(stored.graph);
+    const stored = await withStore<StoredGraph | undefined>('readonly', (store) => store.get(graphStorageKey(ref, doc, animations)));
+    return stored && isCurrentStoredGraph(stored) ? stored.graph : null;
   } catch {
     return null;
   }
 }
 
-export async function saveStoredGraph(ref: GxMaterialRef, stages: readonly GxTevStageDoc[], graph: EditorShaderGraph): Promise<void> {
+export async function saveStoredGraph(
+  ref: GxMaterialRef,
+  doc: GxMaterialDoc,
+  animations: GxMaterialAnimDoc | null,
+  graph: EditorShaderGraph,
+): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
-  const record: StoredGraph = { version: 1, savedAt: Date.now(), graph };
+  const record: StoredGraph = { version: 2, savedAt: Date.now(), graph };
   try {
-    await withStore<IDBValidKey>('readwrite', (store) => store.put(record, graphStorageKey(ref, stages)));
+    await withStore<IDBValidKey>('readwrite', (store) => store.put(record, graphStorageKey(ref, doc, animations)));
   } catch {
     // A graph layout is a convenience, never state the editor depends on.
+  }
+}
+
+// ---------------------------------------------------------------------------- parameter names
+
+/**
+ * Parameter names, filed per material without the stage hash: `params:<archive>:<model>:<material>`.
+ * A graph is only reused while it matches the material exactly, so an edit made elsewhere drops
+ * it — and with it the names the author gave. These records outlive that: they are keyed by what a
+ * node stands for (`konst:1`, `sampler:0`), and `applyParameterRecords` puts them back on a graph
+ * rebuilt from the material.
+ */
+export function parametersStorageKey(ref: GxMaterialRef): string {
+  const archive = ref.archivePath.replace(/^\.\//, '');
+  return `params:${archive}:${ref.modelName}:${ref.materialName}`;
+}
+
+interface StoredParameters {
+  version: 1;
+  savedAt: number;
+  records: Array<{ identity: string; info: { name: string; group?: string; priority?: number; description?: string } }>;
+}
+
+export async function loadStoredParameters(ref: GxMaterialRef): Promise<StoredParameters['records']> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const stored = await withStore<StoredParameters | undefined>('readonly', (store) => store.get(parametersStorageKey(ref)));
+    return stored?.version === 1 && Array.isArray(stored.records) ? stored.records : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveStoredParameters(ref: GxMaterialRef, records: StoredParameters['records']): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const record: StoredParameters = { version: 1, savedAt: Date.now(), records };
+  try {
+    await withStore<IDBValidKey>('readwrite', (store) => store.put(record, parametersStorageKey(ref)));
+  } catch {
+    // Names are a convenience, never state the editor depends on.
   }
 }

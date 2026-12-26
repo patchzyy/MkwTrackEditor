@@ -1,43 +1,44 @@
-import { Copy, CopyPlus, Focus, Trash2, Unlink } from 'lucide-react';
+import { AlignCenterHorizontal, AlignLeft, AlignStartVertical, BookmarkPlus, Copy, CopyPlus, Eye, Focus, MessageSquare, MoveHorizontal, Search, SlidersHorizontal, Trash2, Unlink, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ClipboardEvent as ReactClipboardEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import type { CompiledShader, GraphDiagnostic, GraphInlineValue, GxMaterialDoc } from '../../lib/gxMaterial';
+import type { CompiledShader, GraphDiagnostic, GraphInlineLiteral, GxMaterialDoc } from '../../lib/gxMaterial';
 import { ContextMenu, type MenuSection } from '../components';
 import type { VisualTextureInfo } from '../visual/visualArchive';
 import { GraphNodeCard } from './GraphNodeCard';
 import {
   ADDABLE_NODE_TYPES,
-  PALETTE_GROUPS,
-  addNode,
+  addNodeWired,
   canConnect,
   compatibleNodeTypes,
   connectEdge,
   connectedSockets,
-  copyNodes,
   createNode,
   deleteNodes,
   duplicateNodes,
   edgesTouching,
   fitView,
-  fitViewReadable,
   graphBounds,
+  insertRecipe,
+  insertReroute,
   marqueeRect,
   moveNodes,
-  nodeRect,
-  nodeSpec,
+  nodeShape,
+  nodeTitle,
   nodeTypeTitle,
+  paletteGroups,
   nodesInMarquee,
   parseClipboard,
-  pasteNodes,
   patchNode,
   removeEdges,
   setInputValue,
@@ -55,7 +56,54 @@ import {
   type SocketRef,
   type Viewport,
 } from './graphModel';
-import type { MaterialDocChange } from './MaterialInspector';
+import {
+  alignNodes,
+  copySelection as copyWithValues,
+  distributeNodes,
+  downstreamNodes,
+  dragSet,
+  findNodes,
+  pasteSelection,
+  straightenWires,
+  upstreamNodes,
+  wrapInComment,
+  type AlignMode,
+} from './graphTools';
+import { uniqueTextureName } from './textureNames';
+import type { ImportedTexture, MaterialDocChange } from './MaterialInspector';
+import { encodeTex0Data, floorPowerOfTwo } from '../../lib/tex0Codec';
+import { PALETTE_GROUP_ORDER, allNodeUis, allRecipes, nodeUi, socketTypeStyle, type NodeRecipe } from './nodes';
+import { canExposeParameter, defaultParameterName, setNodeParameter } from './parameters';
+import { COMMON_PALETTE_KEYS, loadRecent, pushRecent, saveRecent, searchPalette, type PaletteEntry } from './paletteSearch';
+import { addSnippet, loadSnippets, removeSnippet, saveSnippets, snippetName, type GraphSnippet } from './snippets';
+import { useNodePreviews } from './useNodePreviews';
+
+/** What holding a key and clicking the grid places (`NodeUiDef.hotkey`, `NodeRecipe.hotkey`). */
+type HotkeyTarget = { kind: 'node'; type: EditorGraphNodeType } | { kind: 'recipe'; recipe: NodeRecipe };
+
+function hotkeyTable(): Map<string, HotkeyTarget> {
+  const table = new Map<string, HotkeyTarget>();
+  for (const def of allNodeUis()) if (def.hotkey && def.create) table.set(def.hotkey.toLowerCase(), { kind: 'node', type: def.type });
+  for (const recipe of allRecipes()) if (recipe.hotkey) table.set(recipe.hotkey.toLowerCase(), { kind: 'recipe', recipe });
+  return table;
+}
+
+/** Which side of a recipe can take a wire dragged off a pin (built once, thrown away). */
+function recipeFitsPin(recipe: NodeRecipe, from: SocketRef, context: { doc: GxMaterialDoc | null; graph: EditorShaderGraph }): boolean {
+  try {
+    const build = recipe.build((local, x, y) => ({ id: local, x, y }), { ...context, textures: {} });
+    return from.side === 'output' ? build.entry?.input !== undefined : build.entry?.output !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export interface GraphEditOptions {
+  record?: boolean;
+  doc?: GxMaterialDoc;
+  newTextures?: ImportedTexture[];
+  status?: string;
+}
 
 export interface GraphEditorProps {
   graph: EditorShaderGraph;
@@ -64,7 +112,7 @@ export interface GraphEditorProps {
   textures: VisualTextureInfo[];
   archivePath: string;
   archiveBytes: Uint8Array | null;
-  onChangeGraph: (graph: EditorShaderGraph, options?: { record?: boolean; undoFrom?: EditorShaderGraph }) => void;
+  onChangeGraph: (graph: EditorShaderGraph, options?: GraphEditOptions) => void;
   onChangeDoc: MaterialDocChange;
   onUndo: () => void;
   onRedo: () => void;
@@ -85,12 +133,20 @@ export interface GraphEditorProps {
   selectionRequest?: { nodeIds: string[]; key: number } | null;
   /** Offered in the empty-graph card next to "add a node", e.g. the preset menu. */
   emptyAction?: ReactNode;
+  /** Draw a preview swatch on every card (the dock's Previews toggle). */
+  previews?: boolean;
+  /** Shows one node's output in the viewport instead of the material's, until called with null. */
+  onPreviewNode?: (nodeId: string | null) => void;
+  /** The node being previewed in the viewport, for the banner. */
+  previewNodeId?: string | null;
+  /** A short sentence for the status line (what a paste had to do). */
+  onStatus?: (message: string) => void;
 }
 
 type Drag =
   /** Right-, middle- or space-drag. A right press that never moves is a click: it opens a menu. */
   | { kind: 'pan'; button: number; startX: number; startY: number; panX: number; panY: number; nodeId: string | null }
-  | { kind: 'node'; ids: string[]; lastX: number; lastY: number; moved: boolean; before: EditorShaderGraph }
+  | { kind: 'node'; ids: string[]; lastX: number; lastY: number; moved: boolean }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'wire'; from: SocketRef; x: number; y: number };
 
@@ -164,6 +220,10 @@ export function GraphEditor({
   onSelectionChange,
   selectionRequest,
   emptyAction,
+  previews = false,
+  onPreviewNode,
+  previewNodeId = null,
+  onStatus,
 }: GraphEditorProps) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState<Viewport>({ panX: -80, panY: -160, zoom: 1 });
@@ -182,6 +242,13 @@ export function GraphEditor({
   const trackpadUntilRef = useRef(0);
   /** Last pointer position over the grid, in graph space: where a paste lands. */
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  /** A letter held down over the grid: hold it and click to place that node (Unreal's hotkeys). */
+  const heldKeyRef = useRef<string | null>(null);
+  const hotkeys = useMemo(() => hotkeyTable(), []);
+  const [recent, setRecent] = useState<string[]>(() => loadRecent());
+  const [snippets, setSnippets] = useState<GraphSnippet[]>(() => loadSnippets());
+  const [find, setFind] = useState<{ query: string; index: number } | null>(null);
+  const swatches = useNodePreviews(previews, graph, doc, textures, archiveBytes);
 
   const graphRef = useRef(graph);
   graphRef.current = graph;
@@ -205,26 +272,17 @@ export function GraphEditor({
   // ------------------------------------------------------------------ framing
 
   /** Frames `ids`, or the whole graph. Never zooms past 100%: one small node should not fill the screen. */
-  const frame = useCallback((ids?: readonly string[], readable = false) => {
+  const frame = useCallback((ids?: readonly string[]) => {
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return;
     const bounds = graphBounds(graphRef.current, ids && ids.length > 0 ? ids : undefined);
-    if (readable) {
-      // Opening a material: a big graph stays at a zoom the labels can be read at, centred on the
-      // node the material ends in, instead of shrinking to a 25% overview nobody can use.
-      const output = graphRef.current.nodes.find((node) => node.type === 'output');
-      setView(fitViewReadable(bounds, output ? nodeRect(output) : null, rect.width, rect.height, 48, 1));
-      return;
-    }
-    setView(fitView(bounds, rect.width, rect.height, 48, 1));
+    setView(fitView(bounds, rect.width, rect.height, 24, 1));
   }, []);
 
-  useEffect(() => {
-    if (fitRequest === 0) return;
-    // A layout or a preset arrives in the same render as the request; wait for it to paint.
-    const handle = window.requestAnimationFrame(() => frame());
-    return () => window.cancelAnimationFrame(handle);
-  }, [frame, fitRequest]);
+  // Frame on open, material switches and explicit requests. Edits keep the user's view.
+  useLayoutEffect(() => {
+    frame();
+  }, [contextKey, fitRequest, frame]);
 
   // A newly opened material starts framed and unselected rather than wherever the last one was.
   useEffect(() => {
@@ -233,11 +291,6 @@ export function GraphEditor({
     setPalette(null);
     setMenu(null);
   }, [contextKey]);
-  const graphIdentity = `${contextKey}#${graph.nodes[0]?.id ?? ''}`;
-  useEffect(() => {
-    const timer = window.setTimeout(() => frame(undefined, true), 30);
-    return () => window.clearTimeout(timer);
-  }, [frame, graphIdentity]);
 
   // Undo, a preset or "Reset" can take selected nodes away; the selection follows.
   useEffect(() => {
@@ -254,9 +307,7 @@ export function GraphEditor({
     const ids = selectionRequest.nodeIds.filter((id) => known.has(id));
     setSelectedNodes(ids);
     setSelectedEdges([]);
-    if (ids.length === 0) return;
-    const timer = window.setTimeout(() => frame(ids), 40);
-    return () => window.clearTimeout(timer);
+    if (ids.length > 0) frame(ids);
     // Only a new key is a new request; the ids ride along with it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestKey, frame]);
@@ -280,6 +331,19 @@ export function GraphEditor({
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+    };
+  }, []);
+
+  useEffect(() => {
+    const release = (event: KeyboardEvent) => {
+      if (heldKeyRef.current === event.key.toLowerCase()) heldKeyRef.current = null;
+    };
+    const forget = () => { heldKeyRef.current = null; };
+    window.addEventListener('keyup', release);
+    window.addEventListener('blur', forget);
+    return () => {
+      window.removeEventListener('keyup', release);
+      window.removeEventListener('blur', forget);
     };
   }, []);
 
@@ -339,10 +403,75 @@ export function GraphEditor({
   }, [onChangeGraph]);
 
   const copySelection = useCallback((nodeIds: readonly string[]) => {
-    const payload = JSON.stringify(copyNodes(graphRef.current, nodeIds));
+    // The values travel too (a Colour node's colour, a Texture node's image), for another material.
+    const payload = JSON.stringify(copyWithValues(graphRef.current, nodeIds, doc));
     clipboardRef.current = payload;
     return payload;
-  }, []);
+  }, [doc]);
+
+  /** Pastes a clipboard at a graph point, bringing its values into this material where needed. */
+  const pasteAt = useCallback((text: string, x: number, y: number) => {
+    const clipboard = parseClipboard(text);
+    if (!clipboard) return false;
+    const result = pasteSelection(graphRef.current, clipboard, x, y, doc);
+    if (result.newIds.length === 0) return true;
+    onChangeGraph(result.graph, { doc: result.doc ?? undefined, status: result.notes[0] ?? 'Pasted nodes.' });
+    setSelectedNodes(result.newIds);
+    return true;
+  }, [doc, onChangeGraph]);
+
+  /** Pass the recipe, generated images and layer changes to the host as one edit. */
+  const insertRecipeAt = useCallback((recipe: NodeRecipe, x: number, y: number, from: SocketRef | null) => {
+    const current = graphRef.current;
+    const names: Record<string, string> = {};
+    const generated = recipe.textures?.({ doc, graph: current }) ?? [];
+    const newTextures: ImportedTexture[] = [];
+    if (generated.length > 0) {
+      const taken = new Set(textures.map((texture) => texture.name));
+      for (const image of generated) {
+        const name = uniqueTextureName(image.name || 'generated', [...taken]);
+        const width = Math.min(1024, Math.max(1, floorPowerOfTwo(image.width)));
+        const height = Math.min(1024, Math.max(1, floorPowerOfTwo(image.height)));
+        const format = image.format ?? 0x5;
+        const data = encodeTex0Data({ width: image.width, height: image.height, pixels: new Uint8Array(image.pixels) }, format, width, height, 1);
+        newTextures.push({ name, format, width, height, mipCount: 1, data });
+        names[image.name] = name;
+        taken.add(name);
+      }
+    }
+    const context = { doc, graph: graphRef.current, textures: names };
+    const result = insertRecipe(graphRef.current, recipe, x, y, context, from);
+    onChangeGraph(result.graph, {
+      doc: doc ? recipe.prepareDoc?.(doc, context) : undefined,
+      newTextures,
+      status: `Added "${recipe.title}".`,
+    });
+    return result.newIds;
+  }, [doc, onChangeGraph, textures]);
+
+  const applyLayout = useCallback((next: EditorShaderGraph) => {
+    if (next !== graphRef.current) onChangeGraph(next);
+  }, [onChangeGraph]);
+
+  const wrapSelection = useCallback((nodeIds: readonly string[]) => {
+    const result = wrapInComment(graphRef.current, nodeIds);
+    if (!result.commentId) return;
+    onChangeGraph(result.graph);
+    setSelectedNodes([result.commentId]);
+  }, [onChangeGraph]);
+
+  const saveSnippet = useCallback((nodeIds: readonly string[]) => {
+    const current = graphRef.current;
+    const clipboard = copyWithValues(current, nodeIds, doc);
+    if (clipboard.nodes.length === 0) return;
+    const titles = clipboard.nodes.map((node) => nodeTitle(node, current));
+    setSnippets((list) => {
+      const next = addSnippet(list, snippetName(titles, list), clipboard);
+      saveSnippets(next);
+      onStatus?.(`Saved "${next[0].name}" to My nodes. It is in the add-node menu.`);
+      return next;
+    });
+  }, [doc, onStatus]);
 
   // ------------------------------------------------------------------ palette and menus
 
@@ -364,6 +493,44 @@ export function GraphEditor({
     },
     [pointToGraph],
   );
+
+  /** The node menu's middle section: parameters, My nodes, preview in the viewport. */
+  const nodeMenuExtras = (ids: string[]): MenuSection => {
+    const current = graphRef.current;
+    const single = ids.length === 1 ? current.nodes.find((node) => node.id === ids[0]) : undefined;
+    const exposable = single !== undefined && canExposeParameter(single);
+    const exposed = single?.parameter !== undefined;
+    const onlyOutput = ids.every((id) => current.nodes.find((node) => node.id === id)?.type === 'output');
+    return {
+      id: 'extras',
+      items: [
+        {
+          id: 'parameter',
+          label: exposed ? 'Stop exposing as a parameter' : 'Expose as a parameter',
+          icon: <SlidersHorizontal size={14} />,
+          disabled: !exposable,
+          disabledReason: ids.length !== 1 ? 'Pick one node.' : 'This node has no value to expose: a colour, a texture or a speed can be.',
+          onSelect: () => {
+            if (!single) return;
+            onChangeGraph(setNodeParameter(graphRef.current, single.id, exposed ? null : { name: defaultParameterName(graphRef.current, single) }));
+            setSelectedNodes([single.id]);
+            if (!exposed) onStatus?.('Exposed as a parameter. Rename it in Details; it is listed at the top of the material.');
+          },
+        },
+        { id: 'snippet', label: 'Save to My nodes', icon: <BookmarkPlus size={14} />, disabled: onlyOutput, disabledReason: 'The Material node is the result; there is only ever one.', onSelect: () => saveSnippet(ids) },
+        ...(onPreviewNode
+          ? [{
+              id: 'preview',
+              label: previewNodeId === ids[0] ? 'Stop previewing in the viewport' : 'Preview this node in the viewport',
+              icon: <Eye size={14} />,
+              disabled: !single || single.type === 'output' || single.type === 'comment',
+              disabledReason: 'Pick one node with an output.',
+              onSelect: () => onPreviewNode(previewNodeId === ids[0] ? null : ids[0]),
+            }]
+          : []),
+      ],
+    };
+  };
 
   /** A right-click that did not drag: the node's menu, the wire's, or "add a node" on empty grid. */
   const openContextMenu = useCallback(
@@ -399,6 +566,33 @@ export function GraphEditor({
                 { id: 'frame', label: 'Frame', icon: <Focus size={14} />, shortcut: 'F', onSelect: () => frame(ids) },
               ],
             },
+            nodeMenuExtras(ids),
+            {
+              id: 'arrange',
+              title: 'Arrange',
+              items: [
+                ...(['left', 'center', 'right', 'top', 'middle', 'bottom'] as AlignMode[]).map((mode) => ({
+                  id: `align-${mode}`,
+                  label: `Align ${mode === 'center' ? 'centres' : mode === 'middle' ? 'middles' : `${mode} edges`}`,
+                  icon: mode === 'left' ? <AlignLeft size={14} /> : mode === 'center' ? <AlignCenterHorizontal size={14} /> : mode === 'top' ? <AlignStartVertical size={14} /> : undefined,
+                  disabled: ids.length < 2,
+                  disabledReason: 'Select two or more nodes.',
+                  onSelect: () => applyLayout(alignNodes(graphRef.current, ids, mode)),
+                })),
+                { id: 'distribute-h', label: 'Space evenly across', icon: <MoveHorizontal size={14} />, disabled: ids.length < 3, disabledReason: 'Select three or more nodes.', onSelect: () => applyLayout(distributeNodes(graphRef.current, ids, 'horizontal')) },
+                { id: 'distribute-v', label: 'Space evenly down', disabled: ids.length < 3, disabledReason: 'Select three or more nodes.', onSelect: () => applyLayout(distributeNodes(graphRef.current, ids, 'vertical')) },
+                { id: 'straighten', label: 'Straighten wires', shortcut: 'Q', onSelect: () => applyLayout(straightenWires(graphRef.current, ids)) },
+                { id: 'comment', label: 'Wrap in a comment', icon: <MessageSquare size={14} />, shortcut: 'C', onSelect: () => wrapSelection(ids) },
+              ],
+            },
+            {
+              id: 'select',
+              title: 'Select',
+              items: [
+                { id: 'upstream', label: 'Everything feeding this', onSelect: () => setSelectedNodes([...new Set([...ids, ...upstreamNodes(graphRef.current, ids)])]) },
+                { id: 'downstream', label: 'Everything this feeds', onSelect: () => setSelectedNodes([...new Set([...ids, ...downstreamNodes(graphRef.current, ids)])]) },
+              ],
+            },
             {
               id: 'delete',
               items: [
@@ -424,7 +618,8 @@ export function GraphEditor({
       }
       openPalette(clientX, clientY);
     },
-    [copySelection, deleteSelection, duplicateSelection, frame, onChangeGraph, openPalette, pointToGraph, selectedNodes],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [applyLayout, copySelection, deleteSelection, duplicateSelection, frame, onChangeGraph, openPalette, pointToGraph, selectedNodes, wrapSelection, saveSnippet, onPreviewNode],
   );
 
   // ------------------------------------------------------------------ dragging
@@ -437,8 +632,15 @@ export function GraphEditor({
         openPalette(clientX, clientY, from);
         return;
       }
-      const [nodeId, socket, side] = (target.dataset.socket ?? '').split('|');
-      if (!nodeId || side === from.side) return;
+      let [nodeId, socket, side] = (target.dataset.socket ?? '').split('|');
+      if (!nodeId) return;
+      if (side === from.side) {
+        // A reroute dot is one target: dropped on its "wrong" half, a wire takes the other pin.
+        const dot = graphRef.current.nodes.find((node) => node.id === nodeId);
+        if (!dot || nodeShape(dot) !== 'dot') return;
+        side = from.side === 'output' ? 'input' : 'output';
+        socket = side === 'input' ? 'in' : 'out';
+      }
       const to: SocketRef = { node: nodeId, socket, side: side as 'input' | 'output' };
       const [output, input] = from.side === 'output' ? [from, to] : [to, from];
       const verdict = canConnect(graphRef.current, output, input);
@@ -491,9 +693,7 @@ export function GraphEditor({
         setSelectedNodes((current) => (drag.additive ? [...new Set([...current, ...hits])] : hits));
         setSelectedEdges([]);
       } else if (drag.kind === 'node' && drag.moved) {
-        // The whole drag coalesces into one graph-history entry: the moves themselves were not
-        // recorded, and the release records the pre-drag graph as the step to come back to.
-        onChangeGraph(graphRef.current, { record: true, undoFrom: drag.before });
+        onChangeGraph(graphRef.current);
       } else if (drag.kind === 'wire') {
         finishWire(drag.from, event.clientX, event.clientY);
       }
@@ -526,6 +726,20 @@ export function GraphEditor({
       }
       if (event.button !== 0) return;
       const point = pointToGraph(event.clientX, event.clientY);
+      // Holding a letter and clicking the grid places that node, as in Unreal (hold M, click: Multiply).
+      const held = heldKeyRef.current ? hotkeys.get(heldKeyRef.current) : undefined;
+      if (held) {
+        event.preventDefault();
+        if (held.kind === 'node') {
+          const node = createNode(held.type, point.x, point.y, { doc, graph: graphRef.current });
+          onChangeGraph(addNodeWired(graphRef.current, node, null).graph);
+          setSelectedNodes([node.id]);
+        } else {
+          setSelectedNodes(insertRecipeAt(held.recipe, point.x, point.y, null));
+        }
+        setSelectedEdges([]);
+        return;
+      }
       const wire = wireAtPoint(graph, point.x, point.y, 8 / view.zoom);
       if (wire) {
         setSelectedEdges([wire.id]);
@@ -538,7 +752,7 @@ export function GraphEditor({
       }
       setDrag({ kind: 'marquee', x0: point.x, y0: point.y, x1: point.x, y1: point.y, additive: event.shiftKey || event.ctrlKey });
     },
-    [graph, pointToGraph, view.panX, view.panY, view.zoom],
+    [doc, graph, hotkeys, insertRecipeAt, onChangeGraph, pointToGraph, view.panX, view.panY, view.zoom],
   );
 
   const onPointerDownNode = useCallback(
@@ -560,7 +774,9 @@ export function GraphEditor({
       setSelectedNodes(next);
       setSelectedEdges([]);
       const point = pointToGraph(event.clientX, event.clientY);
-      setDrag({ kind: 'node', ids: next.length > 0 ? next : [nodeId], lastX: point.x, lastY: point.y, moved: false, before: graphRef.current });
+      // A comment box carries the nodes inside it along.
+      const ids = dragSet(graphRef.current, next.length > 0 ? next : [nodeId]);
+      setDrag({ kind: 'node', ids, lastX: point.x, lastY: point.y, moved: false });
     },
     [pointToGraph, selectedNodes],
   );
@@ -586,27 +802,33 @@ export function GraphEditor({
   );
 
   const addFromPalette = useCallback(
-    (type: EditorGraphNodeType) => {
+    (entry: PaletteEntry) => {
       if (!palette) return;
-      const node = createNode(type, palette.graphX, palette.graphY);
-      let next = addNode(graphRef.current, node);
-      if (palette.from) {
-        const spec = nodeSpec(type);
-        const list = palette.from.side === 'output' ? spec.inputs : spec.outputs;
-        for (const socket of list) {
-          const other: SocketRef = { node: node.id, socket: socket.name, side: palette.from.side === 'output' ? 'input' : 'output' };
-          const [output, input] = palette.from.side === 'output' ? [palette.from, other] : [other, palette.from];
-          if (!canConnect(next, output, input).ok) continue;
-          next = connectEdge(next, output, input);
-          break;
-        }
+      const current = graphRef.current;
+      if (entry.kind === 'recipe') {
+        const recipe = allRecipes().find((candidate) => candidate.id === entry.ref);
+        if (!recipe) return;
+        setSelectedNodes(insertRecipeAt(recipe, palette.graphX, palette.graphY, palette.from));
+      } else if (entry.kind === 'snippet') {
+        const snippet = snippets.find((candidate) => candidate.id === entry.ref);
+        if (snippet) pasteAt(JSON.stringify(snippet.clipboard), palette.graphX, palette.graphY);
+      } else {
+        const node = createNode(entry.ref as EditorGraphNodeType, palette.graphX, palette.graphY, { doc, graph: current });
+        // Wired to the pin it was dragged from; a coordinate node dropped on a texture's UV input is
+        // inserted into the chain rather than replacing it.
+        const result = addNodeWired(current, node, palette.from);
+        onChangeGraph(result.graph);
+        setSelectedNodes([node.id]);
       }
-      onChangeGraph(next);
-      setSelectedNodes([node.id]);
+      setRecent((list) => {
+        const next = pushRecent(list, entry.key);
+        saveRecent(next);
+        return next;
+      });
       setPalette(null);
       surfaceRef.current?.focus({ preventScroll: true });
     },
-    [onChangeGraph, palette],
+    [doc, insertRecipeAt, onChangeGraph, palette, pasteAt, snippets],
   );
 
   // ------------------------------------------------------------------ keyboard
@@ -647,6 +869,23 @@ export function GraphEditor({
         setSelectedNodes(graph.nodes.map((node) => node.id));
         return;
       }
+      if (ctrl && key === 'f') {
+        handled();
+        setFind((current) => current ?? { query: '', index: 0 });
+        return;
+      }
+      if (!ctrl && !event.altKey && key === 'q') {
+        handled();
+        applyLayout(straightenWires(graphRef.current, selectedNodes));
+        return;
+      }
+      if (!ctrl && !event.altKey && key === 'c' && selectedNodes.length > 0) {
+        handled();
+        wrapSelection(selectedNodes);
+        return;
+      }
+      // Any other letter is remembered while held: hold it and click the grid to place its node.
+      if (!ctrl && !event.altKey && event.key.length === 1 && hotkeys.has(key)) heldKeyRef.current = key;
       if (!ctrl && !event.altKey && key === 'f') {
         handled();
         frame(selectedNodes);
@@ -660,11 +899,13 @@ export function GraphEditor({
       if (event.key === 'Escape') {
         setPalette(null);
         setMenu(null);
+        setFind(null);
         setSelectedNodes([]);
         setSelectedEdges([]);
+        if (previewNodeId) onPreviewNode?.(null);
       }
     },
-    [deleteSelection, duplicateSelection, frame, graph.nodes, onRedo, onUndo, selectedEdges, selectedNodes],
+    [applyLayout, deleteSelection, duplicateSelection, frame, graph.nodes, hotkeys, onPreviewNode, onRedo, onUndo, previewNodeId, selectedEdges, selectedNodes, wrapSelection],
   );
 
   const onCopy = useCallback(
@@ -679,16 +920,11 @@ export function GraphEditor({
   const onPaste = useCallback(
     (event: ReactClipboardEvent<HTMLDivElement>) => {
       const text = event.clipboardData.getData('text/plain') || clipboardRef.current || '';
-      const clipboard = parseClipboard(text);
-      if (!clipboard) return;
-      event.preventDefault();
       // Pasted where the pointer is, as Unreal does; with no pointer over the grid, near the top left.
       const at = pointerRef.current ?? { x: view.panX + 60, y: view.panY + 60 };
-      const result = pasteNodes(graph, clipboard, at.x, at.y);
-      onChangeGraph(result.graph);
-      setSelectedNodes(result.newIds);
+      if (pasteAt(text, at.x, at.y)) event.preventDefault();
     },
-    [graph, onChangeGraph, view.panX, view.panY],
+    [pasteAt, view.panX, view.panY],
   );
 
   // ------------------------------------------------------------------ render
@@ -700,7 +936,7 @@ export function GraphEditor({
     const start = socketPosition(fromNode, edge.from.socket, 'output');
     const end = socketPosition(toNode, edge.to.socket, 'input');
     if (!start || !end) return [];
-    return [{ edge, start, end, alpha: socketType(graph, fromNode.id, edge.from.socket, 'output') === 'alpha' }];
+    return [{ edge, start, end, type: socketType(graph, fromNode.id, edge.from.socket, 'output') }];
   });
 
   const dragWire = drag?.kind === 'wire'
@@ -716,20 +952,43 @@ export function GraphEditor({
     : null;
 
   const marquee = drag?.kind === 'marquee' ? marqueeRect(drag.x0, drag.y0, drag.x1, drag.y1) : null;
-  const query = paletteQuery.trim().toLowerCase();
-  const paletteGroups = PALETTE_GROUPS.map((group) => ({
-    title: group.title,
-    types: group.types.filter((type) =>
-      (palette?.types ?? []).includes(type) &&
-      (query.length === 0 || `${nodeTypeTitle(type)} ${NODE_SUMMARY[type]}`.toLowerCase().includes(query)),
-    ),
-  })).filter((group) => group.types.length > 0);
-  const paletteTypes = paletteGroups.flatMap((group) => group.types);
-  const activeType = paletteTypes[Math.min(paletteIndex, paletteTypes.length - 1)];
+  const paletteEntries: PaletteEntry[] = palette
+    ? [
+        ...paletteGroups().flatMap((group) => [
+          ...group.types
+            .filter((type) => palette.types.includes(type))
+            .map((type): PaletteEntry => {
+              const ui = nodeUi(type);
+              return {
+                key: `node:${type}`, kind: 'node', ref: type, title: nodeTypeTitle(type), summary: NODE_SUMMARY[type] ?? '',
+                description: ui?.description, keywords: ui?.keywords ?? [], group: group.id, groupTitle: group.title, order: ui?.palette?.order ?? 0,
+              };
+            }),
+          ...group.recipes
+            .filter((recipe) => !palette.from || recipeFitsPin(recipe, palette.from, { doc, graph }))
+            .map((recipe): PaletteEntry => ({
+              key: `recipe:${recipe.id}`, kind: 'recipe', ref: recipe.id, title: recipe.title, summary: recipe.summary,
+              description: recipe.description, keywords: recipe.keywords ?? [], group: group.id, groupTitle: group.title, order: recipe.palette.order,
+            })),
+        ]),
+        ...(palette.from ? [] : snippets.map((snippet, index): PaletteEntry => ({
+          key: `snippet:${snippet.id}`, kind: 'snippet', ref: snippet.id, title: snippet.name,
+          summary: `${snippet.clipboard.nodes.length} node${snippet.clipboard.nodes.length === 1 ? '' : 's'} you saved.`,
+          keywords: ['my nodes', 'snippet'], group: 'mine', groupTitle: 'My nodes', order: index,
+        }))),
+      ]
+    : [];
+  const paletteSections = palette ? searchPalette(paletteEntries, paletteQuery, recent, [...PALETTE_GROUP_ORDER.map((group) => group.id), 'mine'], palette.from ? [] : COMMON_PALETTE_KEYS) : [];
+  const paletteItems = paletteSections.flatMap((section) => section.entries.map((entry) => ({ section: section.title, entry })));
+  const activeItem = paletteItems[Math.min(paletteIndex, paletteItems.length - 1)];
+  const activeEntry = activeItem?.entry;
+  const activeHotkey = activeEntry?.kind === 'node' ? nodeUi(activeEntry.ref)?.hotkey : activeEntry?.kind === 'recipe' ? allRecipes().find((recipe) => recipe.id === activeEntry.ref)?.hotkey : undefined;
+  const findMatches = find ? findNodes(graph, find.query, doc) : [];
+  const previewTitle = previewNodeId ? graph.nodes.find((node) => node.id === previewNodeId) : undefined;
   const isEmpty = !graph.nodes.some((node) => node.type !== 'output' && node.type !== 'comment');
 
   const onPatchNode = (nodeId: string, patch: Partial<EditorGraphNode>) => onChangeGraph(patchNode(graph, nodeId, patch));
-  const onSetInputValue = (nodeId: string, socket: string, value: GraphInlineValue) => onChangeGraph(setInputValue(graph, nodeId, socket, value));
+  const onSetInputValue = (nodeId: string, socket: string, value: GraphInlineLiteral) => onChangeGraph(setInputValue(graph, nodeId, socket, value));
 
   return (
     <div
@@ -747,6 +1006,18 @@ export function GraphEditor({
       onPointerLeave={() => { pointerRef.current = null; }}
       onDoubleClick={(event) => {
         if ((event.target as Element).closest('[data-node], [data-graph-overlay]')) return;
+        // On a wire: bend it with a reroute dot, as in Unreal. On empty grid: add a node.
+        const point = pointToGraph(event.clientX, event.clientY);
+        const wire = wireAtPoint(graphRef.current, point.x, point.y, 8 / viewRef.current.zoom);
+        if (wire) {
+          const result = insertReroute(graphRef.current, wire.id, point.x, point.y);
+          if (result.rerouteId) {
+            onChangeGraph(result.graph);
+            setSelectedNodes([result.rerouteId]);
+            setSelectedEdges([]);
+          }
+          return;
+        }
         openPalette(event.clientX, event.clientY);
       }}
       // The right button is handled on release (see the pan drag); the browser's own menu never shows.
@@ -760,12 +1031,14 @@ export function GraphEditor({
         style={{ transform: `translate(${-view.panX * view.zoom}px, ${-view.panY * view.zoom}px) scale(${view.zoom})` }}
       >
         <svg className="graphWires" width="1" height="1" aria-hidden="true">
-          {wires.map(({ edge, start, end, alpha }) => (
+          {wires.map(({ edge, start, end, type }) => (
             <path
               key={edge.id}
+              style={{ '--pin': socketTypeStyle(type).colour, '--pin-mix': `${socketTypeStyle(type).wireMix}%` } as CSSProperties}
               className={[
                 'graphWire',
-                alpha && 'graphWire--alpha',
+                type === 'alpha' && 'graphWire--alpha',
+                type === 'uv' && 'graphWire--uv',
                 (selectedEdges.includes(edge.id) || selectedNodes.includes(edge.from.node) || selectedNodes.includes(edge.to.node)) && 'selected',
                 diagnosticEdges.has(edge.id) && 'invalid',
               ].filter(Boolean).join(' ')}
@@ -779,9 +1052,13 @@ export function GraphEditor({
           <div className="graphMarquee" style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }} />
         )}
 
-        {graph.nodes.map((node) => (
+        {/* Comment boxes first, so they sit behind the nodes they hold. */}
+        {[...graph.nodes.filter((node) => node.type === 'comment'), ...graph.nodes.filter((node) => node.type !== 'comment')].map((node) => (
           <GraphNodeCard
             key={node.id}
+            cost={compiled?.nodeStages?.[node.id]}
+            swatch={swatches.get(node.id)}
+            previewing={node.id === previewNodeId}
             graph={graph}
             node={node}
             doc={doc}
@@ -805,11 +1082,7 @@ export function GraphEditor({
 
       {isEmpty && !palette && (
         <div className="graphEmpty" data-graph-overlay onPointerDown={(event) => event.stopPropagation()}>
-          <strong>Start building this shader</strong>
-          <span>
-            Right-click the grid to add a node, then drag from its pin into the Material node&apos;s
-            <em> Colour</em> or <em>Alpha</em>.
-          </span>
+          <strong>Empty graph</strong>
           <div className="graphEmptyActions">
             <button
               type="button"
@@ -826,15 +1099,54 @@ export function GraphEditor({
         </div>
       )}
 
-      <p className="graphHints" aria-hidden="true">
-        <span><kbd>Right-drag</kbd> pan</span>
-        <span><kbd>Scroll</kbd> zoom</span>
-        <span><kbd>Right-click</kbd> add node</span>
-        <span><kbd>F</kbd> frame</span>
-      </p>
       <p className="graphZoom" aria-live="off">{Math.round(view.zoom * 100)}%</p>
 
       {rejectMessage && <p className="graphReject" role="status">{rejectMessage}</p>}
+
+      {previewTitle && onPreviewNode && (
+        <div className="graphPreviewBanner" data-graph-overlay role="status" onPointerDown={(event) => event.stopPropagation()}>
+          <Eye size={13} aria-hidden="true" />
+          <span>The viewport shows <strong>{nodeTitle(previewTitle, graph)}</strong> only.</span>
+          <button type="button" onClick={() => onPreviewNode(null)}>Stop</button>
+        </div>
+      )}
+
+      {find && (
+        <div className="graphFind" data-graph-overlay role="search" onPointerDown={(event) => event.stopPropagation()}>
+          <Search size={13} aria-hidden="true" />
+          <input
+            autoFocus
+            type="search"
+            placeholder="Find a node…"
+            aria-label="Find a node"
+            value={find.query}
+            onChange={(event) => {
+              const query = event.currentTarget.value;
+              setFind({ query, index: 0 });
+              const first = findNodes(graphRef.current, query, doc)[0];
+              if (first) {
+                setSelectedNodes([first]);
+                frame([first]);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setFind(null);
+                surfaceRef.current?.focus({ preventScroll: true });
+              }
+              if (event.key === 'Enter' && findMatches.length > 0) {
+                const index = (find.index + (event.shiftKey ? findMatches.length - 1 : 1)) % findMatches.length;
+                setFind({ ...find, index });
+                setSelectedNodes([findMatches[index]]);
+                frame([findMatches[index]]);
+              }
+            }}
+          />
+          <span className="graphFindCount">{find.query.trim() ? (findMatches.length === 0 ? 'none' : `${Math.min(find.index, findMatches.length - 1) + 1} of ${findMatches.length}`) : ''}</span>
+          <button type="button" aria-label="Close" onClick={() => { setFind(null); surfaceRef.current?.focus({ preventScroll: true }); }}><X size={12} /></button>
+        </div>
+      )}
 
       {palette && (
         <div
@@ -843,8 +1155,8 @@ export function GraphEditor({
           // Kept inside the surface: opened near the bottom or the right edge it would otherwise
           // hang off the dock, where the shell clips it.
           style={{
-            left: Math.max(4, Math.min(palette.screenX, (surfaceRef.current?.clientWidth ?? 0) - 284)),
-            top: Math.max(4, Math.min(palette.screenY, (surfaceRef.current?.clientHeight ?? 0) - 324)),
+            left: Math.max(4, Math.min(palette.screenX, (surfaceRef.current?.clientWidth ?? 0) - 484)),
+            top: Math.max(4, Math.min(palette.screenY, (surfaceRef.current?.clientHeight ?? 0) - 344)),
           }}
           role="dialog"
           aria-label="Add node"
@@ -855,7 +1167,7 @@ export function GraphEditor({
             autoFocus
             type="search"
             className="graphPaletteSearch"
-            placeholder={palette.from ? 'Add a node wired to this pin…' : 'Search nodes…'}
+            placeholder={palette.from ? 'Add a node wired to this pin…' : 'Search nodes — try "lerp", "1-x", "scroll"…'}
             aria-label="Search node types"
             value={paletteQuery}
             onChange={(event) => {
@@ -870,39 +1182,69 @@ export function GraphEditor({
               if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
                 const delta = event.key === 'ArrowDown' ? 1 : -1;
-                setPaletteIndex((index) => (Math.min(index, paletteTypes.length - 1) + delta + paletteTypes.length) % Math.max(1, paletteTypes.length));
+                setPaletteIndex((index) => (Math.min(index, paletteItems.length - 1) + delta + paletteItems.length) % Math.max(1, paletteItems.length));
               }
-              if (event.key === 'Enter' && activeType) addFromPalette(activeType);
+              if (event.key === 'Enter' && activeEntry) addFromPalette(activeEntry);
             }}
           />
-          {/* Grouped like Unreal's menu: what a material is normally made of first, then the
-              hardware showing through under Advanced. Every heading is a signpost, not a
-              disclosure, because hiding a node is how a node nobody finds happens. */}
-          <ul className="graphPaletteList" role="listbox" aria-label="Node types">
-            {paletteGroups.map((group) => (
-              <li key={group.title} className="graphPaletteGroup">
-                <span className="graphPaletteHeading">{group.title}</span>
-                <ul>
-                  {group.types.map((type) => (
-                    <li key={type}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={type === activeType}
-                        className={type === activeType ? 'active' : undefined}
-                        onPointerEnter={() => setPaletteIndex(paletteTypes.indexOf(type))}
-                        onClick={() => addFromPalette(type)}
-                      >
-                        <strong>{nodeTypeTitle(type)}</strong>
-                        <span>{NODE_SUMMARY[type]}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </li>
-            ))}
-            {paletteTypes.length === 0 && <li className="graphPaletteEmpty">No node matches that.</li>}
-          </ul>
+          <div className="graphPaletteBody">
+            {/* Grouped like Unreal's menu when nothing is typed (Recent first); one ranked list as
+                soon as something is. Every heading is a signpost, not a disclosure. */}
+            <ul className="graphPaletteList" role="listbox" aria-label="Node types">
+              {paletteSections.map((section) => (
+                <li key={section.title} className="graphPaletteGroup">
+                  <span className="graphPaletteHeading">{section.title}</span>
+                  <ul>
+                    {section.entries.map((entry) => {
+                      const flatIndex = paletteItems.findIndex((item) => item.section === section.title && item.entry.key === entry.key);
+                      const active = flatIndex === Math.min(paletteIndex, paletteItems.length - 1);
+                      return (
+                        <li key={entry.key}>
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            className={active ? 'active' : undefined}
+                            onPointerEnter={() => setPaletteIndex(flatIndex)}
+                            onClick={() => addFromPalette(entry)}
+                          >
+                            <strong>{entry.title}</strong>
+                            {paletteQuery.trim() && <em className="graphPaletteWhere">{entry.groupTitle}</em>}
+                            <span>{entry.summary}</span>
+                          </button>
+                          {entry.kind === 'snippet' && (
+                            <button
+                              type="button"
+                              className="graphPaletteRemove"
+                              aria-label={`Remove ${entry.title} from My nodes`}
+                              title="Remove from My nodes"
+                              onClick={() => setSnippets((list) => {
+                                const next = removeSnippet(list, entry.ref);
+                                saveSnippets(next);
+                                return next;
+                              })}
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </li>
+              ))}
+              {paletteItems.length === 0 && <li className="graphPaletteEmpty">No node matches that.</li>}
+            </ul>
+            {activeEntry && (
+              <aside className="graphPaletteDetail" aria-live="polite">
+                <strong>{activeEntry.title}</strong>
+                <p>{activeEntry.description ?? activeEntry.summary}</p>
+                {activeEntry.keywords.length > 0 && <p className="graphPaletteAlso">Also found as: {activeEntry.keywords.slice(0, 6).join(', ')}</p>}
+                {activeHotkey && <p className="graphPaletteAlso">Hold <kbd>{activeHotkey}</kbd> and click the grid to place one.</p>}
+                {activeEntry.kind === 'recipe' && <p className="graphPaletteAlso">Adds several nodes, already wired.</p>}
+              </aside>
+            )}
+          </div>
         </div>
       )}
 

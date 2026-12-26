@@ -704,7 +704,9 @@ describe('MKW track loading', () => {
     expect(courseKmp?.data).toBeTruthy();
 
     const baseKmp = parseKmp(courseKmp!.data!);
-    const patched = appendKmpGobj(baseKmp, 0x0d0, { x: 10, y: 20, z: 30 });
+    const ids = [0x0d0, 0x0f3, 0x200, 0x1f5];
+    let patched = baseKmp.original;
+    for (const id of ids) patched = appendKmpGobj(parseKmp(patched), id, { x: 10, y: 20, z: 30 });
     const track: TrackDocument = {
       fileName: '0.szs',
       compressed: true,
@@ -714,8 +716,9 @@ describe('MKW track loading', () => {
       brresSummaries: {},
       warnings: [],
     };
-    const issues = validateTrack(track).map((item) => item.code);
-    expect(issues).toContain('object.route-required');
+    const warnings = validateTrack(track).filter(item => item.code === 'object.route-required');
+    const added = track.kmp!.entities.filter(entity => entity.section === 'GOBJ').slice(-ids.length);
+    expect(added.map(entity => warnings.some(issue => issue.entityId === entity.id))).toEqual([true, true, true, false]);
   });
 
   it.runIf(existsSync(sampleTrack))('warns when Daisy Circuit Mii audience objects are duplicated', () => {

@@ -13,6 +13,10 @@ public:
     void init() override;
     void calc() override;
 
+    [[nodiscard]] u32 animationState() const {
+        return m_state;
+    }
+
     /// @addr{0x8082E4F8}
     [[nodiscard]] u32 loadFlags() const override {
         return 1;

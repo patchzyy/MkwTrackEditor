@@ -1,7 +1,5 @@
 import {
   Clapperboard,
-  ChevronDown,
-  ChevronUp,
   Maximize2,
   Pause,
   Play,
@@ -21,11 +19,11 @@ import {
   useState,
   type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { Button, IconButton } from '../components/Button';
 import type { CameraPreviewProgress } from '../Noclip3DViewport';
-import type { ModeBottomDock } from '../modes/types';
 import {
   insertIntoChainOrder,
   removeFromChainOrder,
@@ -68,7 +66,12 @@ export interface TimelinePreview {
 }
 
 export interface CameraTimelineProps {
-  dock: ModeBottomDock;
+  /** False while the drawer shows another tab; the timeline re-measures when it comes back. */
+  visible: boolean;
+  /** Opens the three-shot intro setup next to the timeline. */
+  onSetUpIntro?: () => void;
+  /** Docked at the right of the timeline (the intro setup) while set. */
+  sidePanel?: ReactNode;
   chainKind: CameraChainKind;
   /** The switch only shows when both the opening and the selection-screen sequence exist. */
   showChainSwitch: boolean;
@@ -200,6 +203,7 @@ const Clip = memo(function Clip({
 }: ClipProps) {
   const color = toCssColor(row?.typeInfo.color ?? [0.6, 0.6, 0.66]);
   const label = row?.typeInfo.label ?? 'Unknown';
+  const name = row?.name ?? `Camera ${layout.cameraIndex + 1}`;
   return (
     <div
       className={['cameraClip', selected ? 'isSelected' : '', dragging ? 'isDragging' : '', warning ? 'hasWarning' : ''].filter(Boolean).join(' ')}
@@ -207,7 +211,7 @@ const Clip = memo(function Clip({
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      aria-label={`Camera ${layout.cameraIndex}, ${formatSeconds(durationFrames)}`}
+      aria-label={`${name}, ${formatSeconds(durationFrames)}`}
       title={`${row?.typeInfo.description ?? ''}\nClick to select, double-click to play from here${canEdit ? ', drag to reorder' : ''}.`.trim()}
       data-camera-index={layout.cameraIndex}
       onPointerDown={(event) => onPointerDown(event, layout)}
@@ -221,7 +225,7 @@ const Clip = memo(function Clip({
       }}
     >
       <div className="cameraClipTop">
-        <span className="cameraClipName">Camera {layout.cameraIndex}</span>
+        <span className="cameraClipName">{name}</span>
         <span className="cameraClipTime">{formatSeconds(durationFrames)}</span>
       </div>
       <div className="cameraClipBottom">
@@ -236,7 +240,7 @@ const Clip = memo(function Clip({
             type="button"
             className="cameraClipRemove"
             title="Take this shot out of the sequence. The camera stays in the track."
-            aria-label={`Take camera ${layout.cameraIndex} out of the sequence`}
+            aria-label={`Take ${name} out of the sequence`}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation();
@@ -262,13 +266,15 @@ const Clip = memo(function Clip({
 });
 
 /**
- * Camera mode's bottom dock: the opening (or selection-screen) pan laid out as a timeline.
+ * The Camera Timeline tab: the opening (or selection-screen) pan laid out as a timeline.
  * Shots are clips whose width is their duration; the playhead scrubs the whole sequence in the
  * viewport. Every edit here goes through the same document edits the inspector and the outliner
  * use, one undo step per gesture.
  */
 export function CameraTimeline({
-  dock,
+  visible,
+  onSetUpIntro,
+  sidePanel,
   chainKind,
   showChainSwitch,
   onChangeChainKind,
@@ -327,7 +333,7 @@ export function CameraTimeline({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [dock.open]);
+  }, [visible]);
 
   const fitPxPerFrame = useCallback(
     (totalFrames: number) => {
@@ -368,7 +374,7 @@ export function CameraTimeline({
     }
     element.addEventListener('wheel', onWheel, { passive: false });
     return () => element.removeEventListener('wheel', onWheel);
-  }, [dock.open]);
+  }, [visible]);
 
   // --- Layout. ------------------------------------------------------------------------------
   const effectiveSpecs = useMemo(
@@ -587,7 +593,7 @@ export function CameraTimeline({
 
   // --- Keyboard. ----------------------------------------------------------------------------
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key !== ' ') return;
+    if (event.key !== ' ' || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select')) return;
     event.preventDefault();
@@ -603,32 +609,19 @@ export function CameraTimeline({
   );
   const draggedRow = drag ? rowByIndex.get(drag.cameraIndex) : undefined;
   const sequenceName = chainKind === 'opening' ? 'opening pan' : 'selection-screen pan';
-  const canPlay = hasClips || preview !== null;
+  const canPlay = hasClips || preview !== null || rows.some((row) => row.id === selectedId);
   const playing = preview?.playing ?? false;
 
   return (
     <section
-      className={`contentBrowser cameraTimelineDock${dock.open ? '' : ' collapsed'}${dock.resizing ? ' resizing' : ''}`}
-      style={{ height: `${dock.open ? dock.height : dock.collapsedHeight}px` }}
+      className={sidePanel ? 'cameraTimelineDock hasSidePanel' : 'cameraTimelineDock'}
       aria-label="Camera timeline"
       onKeyDown={handleKeyDown}
       onKeyUp={(event) => {
         if (event.key === ' ' && !(event.target as HTMLElement).closest('input, textarea, select')) event.preventDefault();
       }}
     >
-      <div
-        className="contentBrowserResizeHandle"
-        onPointerDown={dock.onBeginResize}
-        onDoubleClick={dock.onResetSize}
-        role="separator"
-        aria-label="Resize timeline"
-        aria-orientation="horizontal"
-        title="Drag to resize, double-click to reset"
-      />
-
       <div className="cameraTimelineHeader">
-        <Clapperboard size={14} aria-hidden="true" className="cameraTimelineIcon" />
-        <strong className="cameraTimelineTitle">Timeline</strong>
         {showChainSwitch && (
           <div className="cameraTimelineSwitch" role="tablist" aria-label="Which sequence to show">
             <button
@@ -691,45 +684,45 @@ export function CameraTimeline({
         </output>
 
         <div className="cameraTimelineHeaderEnd">
-          {dock.open && (
-            <>
-              <Button
-                size="sm"
-                icon={<Plus size={14} />}
-                tooltip={`Add a camera where you are looking from, at the end of the ${sequenceName}`}
-                tooltipSide="top"
-                disabled={!canEdit}
-                onClick={onAddShot}
-              >
-                Add shot
-              </Button>
-              <IconButton
-                size="sm"
-                variant="ghost"
-                icon={<Maximize2 size={14} />}
-                tooltip="Fit the whole sequence (Ctrl + scroll zooms)"
-                tooltipSide="top"
-                disabled={!hasClips}
-                onClick={() => {
-                  setPxPerFrame(fitPxPerFrame(chain.totalFrames));
-                  if (scrollRef.current) scrollRef.current.scrollLeft = 0;
-                }}
-              />
-            </>
+          <Button
+            size="sm"
+            icon={<Plus size={14} />}
+            tooltip={`Add a camera where you are looking from, at the end of the ${sequenceName}`}
+            tooltipSide="top"
+            disabled={!canEdit}
+            onClick={onAddShot}
+          >
+            Add shot
+          </Button>
+          {onSetUpIntro && (
+            <Button
+              size="sm"
+              icon={<Clapperboard size={14} />}
+              tooltip="Set up three intro shots from focus points and captured views"
+              tooltipSide="top"
+              disabled={!canEdit}
+              active={sidePanel !== undefined && sidePanel !== null}
+              onClick={onSetUpIntro}
+            >
+              Intro shots
+            </Button>
           )}
           <IconButton
             size="sm"
             variant="ghost"
-            icon={dock.open ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
-            tooltip={dock.open ? 'Collapse timeline' : 'Expand timeline'}
-            aria-label={dock.open ? 'Collapse timeline' : 'Expand timeline'}
+            icon={<Maximize2 size={14} />}
+            tooltip="Fit the whole sequence (Ctrl + scroll zooms)"
             tooltipSide="top"
-            className="collapseButton"
-            onClick={dock.onToggleOpen}
+            disabled={!hasClips}
+            onClick={() => {
+              setPxPerFrame(fitPxPerFrame(chain.totalFrames));
+              if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+            }}
           />
         </div>
       </div>
 
+      <div className="cameraTimelineMain">
       <div ref={bodyRef} className="cameraTimelineBody" tabIndex={-1}>
         <div ref={scrollRef} className={`cameraTimelineScroll${scrubbing ? ' isScrubbing' : ''}`}>
           <div className="cameraTimelineContent" style={{ width: contentWidth }}>
@@ -817,13 +810,15 @@ export function CameraTimeline({
                   }}
                 >
                   <span className="cameraChipDot" />
-                  <span className="cameraChipName">Camera {row.index}</span>
+                  <span className="cameraChipName">{row.name ?? `Camera ${row.index + 1}`}</span>
                   <span className="cameraChipType">{area ?? row.typeInfo.label}</span>
                 </button>
               );
             })}
           </div>
         </div>
+      </div>
+      {sidePanel}
       </div>
 
       {drag && (
@@ -840,7 +835,7 @@ export function CameraTimeline({
           aria-hidden="true"
         >
           <div className="cameraClipTop">
-            <span className="cameraClipName">Camera {drag.cameraIndex}</span>
+            <span className="cameraClipName">{draggedRow?.name ?? `Camera ${drag.cameraIndex + 1}`}</span>
             <span className="cameraClipTime">{formatSeconds(drag.durationFrames)}</span>
           </div>
           <div className="cameraClipBottom">

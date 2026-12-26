@@ -1,8 +1,9 @@
 // Probe body for scripts/camera-ui-probe.mjs: proves a CAME view-point handle can be grabbed and
 // dragged in the 3D viewport, and that the drag lands in the document (and undoes cleanly).
-clickText('Camera');
-await sleep(1500);
-qa('.cameraRow')[0].click();
+const { selectRow } = await import('/scripts/editor-probe-helpers.js');
+const camera = await selectRow('camera', 'CAME-');
+if (!camera) return { found: false, error: 'No camera in the Outliner' };
+window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
 await sleep(1600);
 
 const canvas = q('.viewport canvas');
@@ -43,9 +44,8 @@ for (let step = 1; step <= 6; step++) {
 canvas.dispatchEvent(new PointerEvent('pointerup', { ...opts(hit.x + 84, hit.y + 48), buttons: 0 }));
 await sleep(500);
 const after = viewOf(hit.pick.which);
-await shot('camera-mode-viewpoint-drag');
+await shot('camera-viewpoint-drag');
 
-document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
 window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
 await sleep(600);
 const undone = viewOf(hit.pick.which);

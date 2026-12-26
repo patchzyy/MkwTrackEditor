@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Check } from 'lucide-react';
 import { KbdSequence } from './Tooltip';
 
 export interface MenuItem {
@@ -11,6 +12,8 @@ export interface MenuItem {
   /** Shown as a tooltip-style hint under the label when the item is disabled. */
   disabledReason?: string;
   danger?: boolean;
+  /** Draws a check mark in the icon slot (toggle entries such as Show menu layers). */
+  checked?: boolean;
   onSelect?: () => void;
 }
 
@@ -24,6 +27,8 @@ export interface MenuSection {
 function classNames(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(' ');
 }
+
+const enabledItems = '[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
 
 /**
  * Floating menu surface used by the File menu, the viewport overlay popover and
@@ -49,6 +54,7 @@ export function MenuSurface({
   children?: ReactNode;
 }) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const [position, setPosition] = useState<{ top: number; left: number }>({ top: anchor.bottom ?? anchor.top, left: anchor.left });
 
   useLayoutEffect(() => {
@@ -62,13 +68,21 @@ export function MenuSurface({
     setPosition({ top, left });
   }, [align, anchor.bottom, anchor.left, anchor.right, anchor.top]);
 
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface || surface.contains(document.activeElement)) return;
+    if (document.activeElement instanceof HTMLElement) previousFocus.current = document.activeElement;
+    surface.querySelector<HTMLButtonElement>(enabledItems)?.focus({ preventScroll: true });
+  }, []);
+
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       if (!surfaceRef.current?.contains(event.target as Node)) onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' || event.key === 'Tab') {
         event.stopPropagation();
+        previousFocus.current?.focus({ preventScroll: true });
         onClose();
       }
     };
@@ -90,10 +104,13 @@ export function MenuSurface({
       aria-label={label}
       style={{ top: `${position.top}px`, left: `${position.left}px`, minWidth: `${minWidth}px` }}
       onKeyDown={(event) => {
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        if ((event.target as Element).closest('input, textarea, select, [contenteditable]')) return;
         event.preventDefault();
-        const items = Array.from(surfaceRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(enabledItems));
         if (items.length === 0) return;
+        if (event.key === 'Home') return items[0].focus();
+        if (event.key === 'End') return items[items.length - 1].focus();
         const current = items.indexOf(document.activeElement as HTMLButtonElement);
         const delta = event.key === 'ArrowDown' ? 1 : -1;
         items[(current + delta + items.length) % items.length].focus();
@@ -107,8 +124,9 @@ export function MenuSurface({
             <button
               key={item.id}
               type="button"
-              role="menuitem"
-              className={classNames('uiMenuItem', item.danger && 'is-danger')}
+              role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+              aria-checked={item.checked}
+              className={classNames('uiMenuItem', item.danger && 'is-danger', item.checked && 'is-checked')}
               disabled={item.disabled}
               title={item.disabled ? item.disabledReason : undefined}
               onClick={() => {
@@ -116,7 +134,7 @@ export function MenuSurface({
                 onClose();
               }}
             >
-              <span className="uiMenuItemIcon">{item.icon}</span>
+              <span className="uiMenuItemIcon">{item.icon ?? (item.checked ? <Check size={13} /> : null)}</span>
               <span className="uiMenuItemLabel">{item.label}</span>
               {item.disabled && item.disabledReason ? (
                 <span className="uiMenuItemHint">{item.disabledReason}</span>

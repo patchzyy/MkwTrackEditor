@@ -144,7 +144,7 @@ export async function exportTextureAsPng(
   texture: VisualTextureInfo,
 ): Promise<void> {
   const data = archiveBytes.subarray(texture.dataOffset, texture.dataOffset + texture.dataCapacity);
-  const image = await decodeTextureImage({ ...texture, data }, 0);
+  const image = await decodeTextureImage({ ...texture, data, archiveBytes }, 0);
   if (!image) throw new Error(`${texture.name} could not be decoded.`);
   const canvas = textureImageToCanvas(image);
   if (!canvas) throw new Error('This browser cannot render the texture to a PNG.');

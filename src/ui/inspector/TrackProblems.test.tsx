@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { TrackIssue } from '../../lib/kmpValidation';
-import { TrackProblems } from './TrackProblems';
+import { buildIssueRows, issueCounts } from './issueRows';
+import { IssuesList } from './TrackProblems';
 
 const issue = (n: number, level: TrackIssue['level'] = 'warning'): TrackIssue => ({
   level,
@@ -10,33 +11,46 @@ const issue = (n: number, level: TrackIssue['level'] = 'warning'): TrackIssue =>
   entityId: `GOBJ-${n}`,
 });
 
-describe('TrackProblems', () => {
-  it('shows the counts, the fix button and only the first three issues', () => {
+describe('buildIssueRows', () => {
+  it('lists errors before warnings and counts load warnings', () => {
+    const rows = buildIssueRows([issue(1), issue(2, 'error')], ['Could not read a file']);
+    expect(rows.map((row) => row.text)).toEqual(['Problem number 2', 'Problem number 1', 'Could not read a file']);
+    expect(issueCounts(rows)).toEqual({ errors: 1, warnings: 2 });
+  });
+
+  it('uses the plain sentence and keeps the raw message as detail', () => {
+    const [row] = buildIssueRows([{ level: 'error', code: 'x', message: 'Object 4 references missing route 9.' }]);
+    expect(row.text).toBe('An object points to a route that does not exist.');
+    expect(row.detail).toBe('Object 4 references missing route 9.');
+  });
+
+  it('attaches the one-click repair when there is one', () => {
+    const run = vi.fn();
+    const rows = buildIssueRows([issue(1), issue(2)], [], (candidate) => (candidate.entityId === 'GOBJ-2' ? { label: 'Fix it', run } : null));
+    expect(rows[0].fix).toBeNull();
+    expect(rows[1].fix?.label).toBe('Fix it');
+  });
+});
+
+describe('IssuesList', () => {
+  it('shows every issue with counts and Fix all when something is repairable', () => {
     const issues = [issue(1), issue(2), issue(3), issue(4), issue(5)];
-    const markup = renderToStaticMarkup(<TrackProblems issues={issues} onFixAll={vi.fn()} onSelectEntity={vi.fn()} />);
+    const markup = renderToStaticMarkup(
+      <IssuesList issues={issues} quickFix={() => ({ label: 'Fix', run: vi.fn() })} onFixAll={vi.fn()} onSelectEntity={vi.fn()} />,
+    );
     expect(markup).toContain('0 errors');
     expect(markup).toContain('5 warnings');
-    expect(markup).toContain('Fix all repairable issues');
-    expect(markup).toContain('Problem number 3');
-    expect(markup).not.toContain('Problem number 4');
-    expect(markup).toContain('Show all 5');
+    expect(markup).toContain('Fix all');
+    expect(markup).toContain('Problem number 5');
   });
 
-  it('lists errors before warnings', () => {
-    const markup = renderToStaticMarkup(<TrackProblems issues={[issue(1), issue(2), issue(3, 'error')]} onSelectEntity={vi.fn()} />);
-    expect(markup.indexOf('Problem number 3')).toBeLessThan(markup.indexOf('Problem number 1'));
+  it('offers no Fix all when nothing is repairable', () => {
+    const markup = renderToStaticMarkup(<IssuesList issues={[issue(1)]} onFixAll={vi.fn()} />);
+    expect(markup).not.toContain('Fix all');
   });
 
-  it('counts load warnings and offers no Show all when everything fits', () => {
-    const markup = renderToStaticMarkup(<TrackProblems issues={[issue(1)]} loadWarnings={['Could not read a file']} />);
-    expect(markup).toContain('2 warnings');
-    expect(markup).toContain('Could not read a file');
-    expect(markup).not.toContain('Show all');
-  });
-
-  it('says so when there is nothing to fix', () => {
-    const markup = renderToStaticMarkup(<TrackProblems issues={[]} onFixAll={vi.fn()} />);
-    expect(markup).toContain('ready to export');
-    expect(markup).not.toContain('Fix all repairable issues');
+  it('says so quietly when there is nothing to fix', () => {
+    const markup = renderToStaticMarkup(<IssuesList issues={[]} onFixAll={vi.fn()} />);
+    expect(markup).toContain('No problems found.');
   });
 });

@@ -1,26 +1,29 @@
 import { AlertTriangle } from 'lucide-react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
-import type { GraphDiagnostic, GraphInlineValue, GxMaterialDoc } from '../../lib/gxMaterial';
-import { ColorField, Tooltip } from '../components';
-import { TexturePreview } from '../visual/TexturePreview';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type { GraphDiagnostic, GraphInlineLiteral, GraphSocketType, GxMaterialDoc } from '../../lib/gxMaterial';
+import { inlineLiteralRange } from '../../lib/gxMaterial/graphLiterals';
+import { Tooltip } from '../components';
 import type { VisualTextureInfo } from '../visual/visualArchive';
-import { colorRegisterName, konstColorName, socketLabel } from './gxOptions';
 import {
-  INLINE_VALUES,
   NODE_CATEGORY,
   NODE_SUMMARY,
   inlineValue,
-  inlineValueLabel,
+  isSocketDimmed,
   nodeCaption,
   nodeSize,
+  nodeSocketLabel,
   nodeSpec,
   nodeTitle,
   socketType,
+  unusedNote,
   type EditorGraphNode,
   type EditorShaderGraph,
 } from './graphModel';
-import { colorToRgb255, registerToRgb255, rgb255ToColor, rgb255ToRegister, setColorRegister, setKonstColor } from './materialDoc';
 import type { MaterialDocChange } from './MaterialInspector';
+import { InlineValueChip } from './InlineValueEditor';
+import { costLabel } from './graphStats';
+import { socketTypeStyle } from './nodes/uiRegistry';
+import { nodeViews } from './nodes/views';
 
 export interface GraphNodeCardProps {
   graph: EditorShaderGraph;
@@ -35,7 +38,7 @@ export interface GraphNodeCardProps {
   /** `node|socket|side` of every socket with a wire on it. */
   connected: ReadonlySet<string>;
   onPatch: (patch: Partial<EditorGraphNode>) => void;
-  onSetInputValue: (socket: string, value: GraphInlineValue) => void;
+  onSetInputValue: (socket: string, value: GraphInlineLiteral) => void;
   onChangeDoc: MaterialDocChange;
   /**
    * Re-reads the material's stages and rebuilds the graph. Offered on a "Special step" card,
@@ -46,15 +49,13 @@ export interface GraphNodeCardProps {
   rawStagesConvertible?: boolean;
   onPointerDownNode: (event: ReactPointerEvent<HTMLElement>, nodeId: string) => void;
   onPointerDownSocket: (event: ReactPointerEvent<HTMLElement>, nodeId: string, socket: string, side: 'input' | 'output') => void;
+  /** The stages this node's work landed on (`CompiledShader.nodeStages`), for its cost chip. */
+  cost?: readonly number[];
+  /** A preview swatch of the node's output, as a data URL (the dock's Previews toggle). */
+  swatch?: string;
+  /** This node is what the viewport shows right now ("Preview this node"). */
+  previewing?: boolean;
 }
-
-/**
- * Keeps a left press on a control from starting a node drag. Right and middle presses still reach
- * the canvas, so a right-drag pans from anywhere, controls included.
- */
-const stop = (event: ReactPointerEvent) => {
-  if (event.button === 0) event.stopPropagation();
-};
 
 /**
  * One node in the shader graph, drawn the way Unreal draws a material node: a header strip
@@ -63,85 +64,58 @@ const stop = (event: ReactPointerEvent) => {
  * wire of its own. Settings live in the Details panel (`GraphNodeDetails`); the card keeps only
  * what is worth reading at a glance: a texture's thumbnail, a colour's swatch, a value.
  *
+ * What a particular node type draws comes from the node registry (`nodes/views.ts`): a `Shell`
+ * replaces the whole card (a comment frame, a reroute dot), a `Card` is the body under the pins.
+ *
  * The card is drawn at exactly `nodeSize`, which is what the wires and the layout assume.
  */
-export function GraphNodeCard({
-  graph,
-  node,
-  doc,
-  textures,
-  archivePath,
-  archiveBytes,
-  selected,
-  shake,
-  diagnostics,
-  connected,
-  onPatch,
-  onSetInputValue,
-  onChangeDoc,
-  onConvertRawStages,
-  rawStagesConvertible,
-  onPointerDownNode,
-  onPointerDownSocket,
-}: GraphNodeCardProps) {
-  if (node.type === 'comment') {
-    return (
-      <div
-        className={selected ? 'graphNode graphComment selected' : 'graphNode graphComment'}
-        style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
-        data-node={node.id}
-        onPointerDown={(event) => onPointerDownNode(event, node.id)}
-      >
-        <textarea
-          className="graphCommentText"
-          value={node.text}
-          aria-label="Comment"
-          onPointerDown={stop}
-          onChange={(event) => onPatch({ text: event.currentTarget.value } as Partial<EditorGraphNode>)}
-        />
-        <span
-          className="graphCommentResize"
-          aria-hidden="true"
-          onPointerDown={(event) => {
-            event.stopPropagation();
-            event.preventDefault();
-            const startX = event.clientX;
-            const startY = event.clientY;
-            const startWidth = node.width;
-            const startHeight = node.height;
-            const move = (moveEvent: PointerEvent) => {
-              onPatch({
-                width: Math.max(120, startWidth + (moveEvent.clientX - startX)),
-                height: Math.max(80, startHeight + (moveEvent.clientY - startY)),
-              } as Partial<EditorGraphNode>);
-            };
-            const up = () => {
-              window.removeEventListener('pointermove', move);
-              window.removeEventListener('pointerup', up);
-            };
-            window.addEventListener('pointermove', move);
-            window.addEventListener('pointerup', up);
-          }}
-        />
-      </div>
-    );
+export function GraphNodeCard(props: GraphNodeCardProps) {
+  const {
+    graph,
+    node,
+    doc,
+    textures,
+    archivePath,
+    archiveBytes,
+    selected,
+    shake,
+    diagnostics,
+    connected,
+    onPatch,
+    onSetInputValue,
+    onChangeDoc,
+    onConvertRawStages,
+    rawStagesConvertible,
+    onPointerDownNode,
+    onPointerDownSocket,
+    cost,
+    swatch,
+    previewing = false,
+  } = props;
+  const views = nodeViews(node.type);
+  if (views?.Shell) {
+    const Shell = views.Shell;
+    return <Shell {...props} />;
   }
 
   const spec = nodeSpec(node.type);
   const size = nodeSize(node);
   const category = NODE_CATEGORY[node.type] ?? 'math';
-  const title = nodeTitle(node);
-  const caption = nodeCaption(node, doc);
+  // An exposed node goes by its parameter name, Unreal-style, with what it is as the caption.
+  const kind = nodeTitle(node, graph, doc);
+  const title = node.parameter?.name || kind;
+  const caption = node.parameter?.name ? kind : nodeCaption(node, doc);
   const error = diagnostics.find((entry) => entry.severity === 'error');
   const warning = diagnostics.find((entry) => entry.severity === 'warning');
   const rows = Math.max(spec.inputs.length, spec.outputs.length);
   const unused = node.unusedResult === true;
+  const Body = views?.Card;
 
   const tooltip = (
     <span className="graphNodeTip">
       <strong>{title}{caption ? ` · ${caption}` : ''}</strong>
       <span>{NODE_SUMMARY[node.type] ?? ''}</span>
-      {unused && <span>Nothing later reads this result, so deleting it changes nothing on screen.</span>}
+      {unused && <span>{unusedNote(node)}</span>}
     </span>
   );
 
@@ -154,6 +128,8 @@ export function GraphNodeCard({
         unused && 'unused',
         selected && 'selected',
         shake && 'shake',
+        previewing && 'previewing',
+        node.parameter && 'graphNode--parameter',
       ].filter(Boolean).join(' ')}
       style={{ left: node.x, top: node.y, width: size.width, height: size.height }}
       data-node={node.id}
@@ -167,6 +143,12 @@ export function GraphNodeCard({
             {caption && <span className="graphNodeCaption"> · {caption}</span>}
           </span>
         </Tooltip>
+        {cost && cost.length > 0 && (
+          <span className="graphNodeCost" title={`Takes ${costLabel(cost)} of 16: step ${cost.map((stage) => stage + 1).join(', ')}.`}>
+            {cost.length}
+          </span>
+        )}
+        {swatch && <img className="graphNodeSwatch" src={swatch} alt="" title="What this node outputs" draggable={false} />}
         {(error || warning) && (
           <Tooltip label={(error ?? warning)!.message} side="top">
             <span className={error ? 'graphNodeBadge error' : 'graphNodeBadge warning'}>
@@ -180,13 +162,18 @@ export function GraphNodeCard({
         {Array.from({ length: rows }, (_, index) => {
           const input = spec.inputs[index];
           const output = spec.outputs[index];
+          const outputType = output ? socketType(graph, node.id, output.name, 'output') : 'rgb';
           return (
             <div className="graphRow" key={index}>
               {input ? (
                 <InputPin
                   node={node}
+                  graph={graph}
+                  doc={doc}
                   name={input.name}
-                  alpha={socketType(graph, node.id, input.name, 'input') === 'alpha'}
+                  label={nodeSocketLabel(node, input.name, doc)}
+                  dimmed={isSocketDimmed(node, input.name, doc)}
+                  type={socketType(graph, node.id, input.name, 'input')}
                   wired={connected.has(`${node.id}|${input.name}|input`)}
                   onPointerDownSocket={onPointerDownSocket}
                   onSetInputValue={onSetInputValue}
@@ -197,14 +184,16 @@ export function GraphNodeCard({
                   className={[
                     'graphSocket',
                     'graphSocket--out',
-                    socketType(graph, node.id, output.name, 'output') === 'alpha' && 'graphSocket--alpha',
+                    pinClass(outputType),
                     connected.has(`${node.id}|${output.name}|output`) && 'wired',
+                    isSocketDimmed(node, output.name, doc) && 'dimmed',
                   ].filter(Boolean).join(' ')}
+                  style={pinStyle(outputType)}
                   data-socket={`${node.id}|${output.name}|output`}
-                  title={`${socketLabel(output.name)} — gives ${socketType(graph, node.id, output.name, 'output') === 'alpha' ? 'an alpha' : 'a colour'}. Drag to wire it.`}
+                  title={outputPinHint(graph, node, output.name, nodeSocketLabel(node, output.name, doc), outputType, doc)}
                   onPointerDown={(event) => onPointerDownSocket(event, node.id, output.name, 'output')}
                 >
-                  <span className="graphSocketLabel">{socketLabel(output.name)}</span>
+                  <span className="graphSocketLabel">{nodeSocketLabel(node, output.name, doc)}</span>
                   <i />
                 </span>
               )}
@@ -213,76 +202,19 @@ export function GraphNodeCard({
         })}
       </div>
 
-      {node.type === 'texture' && (
-        <div className="graphNodeBody graphNodeBody--texture">
-          <TexturePreview
-            archivePath={archivePath}
-            archiveBytes={archiveBytes}
-            texture={textures.find((texture) => texture.name === doc?.samplers[node.sampler]?.texture) ?? null}
-            revision={0}
-          />
-          <span className="graphNodeMeta">UV set {node.texCoord + 1}</span>
-        </div>
-      )}
-
-      {node.type === 'constant' && doc?.konstColors[node.slot] && (
-        <div className="graphNodeBody" onPointerDown={stop}>
-          <ColorField
-            label={konstColorName(node.slot)}
-            value={colorToRgb255(doc.konstColors[node.slot])}
-            onChange={(rgb) => onChangeDoc(setKonstColor(doc, node.slot, rgb255ToColor(rgb, doc.konstColors[node.slot].a)), { status: `${konstColorName(node.slot)} changed.` })}
-          />
-        </div>
-      )}
-
-      {node.type === 'register' && doc?.colorRegisters[node.slot] && (
-        <div className="graphNodeBody" onPointerDown={stop}>
-          <ColorField
-            label={colorRegisterName(node.slot)}
-            value={registerToRgb255(doc.colorRegisters[node.slot])}
-            onChange={(rgb) => onChangeDoc(setColorRegister(doc, node.slot, rgb255ToRegister(rgb, doc.colorRegisters[node.slot].a)), { status: `${colorRegisterName(node.slot)} changed.` })}
-          />
-        </div>
-      )}
-
-      {node.type === 'output' && (
-        <div className="graphNodeBody">
-          <span className="graphNodeMeta">What the material draws</span>
-        </div>
-      )}
-
-      {node.type === 'value' && (
-        <div className="graphNodeBody" onPointerDown={stop}>
-          <InlineValueSwitch
-            label="Value"
-            value={node.value}
-            onChange={(value) => onPatch({ value } as Partial<EditorGraphNode>)}
-          />
-        </div>
-      )}
-
-      {/* Read-only on purpose: a stage the graph cannot express, kept exactly as the file had it.
-          Never a dead end: the card says in one sentence what it is that cannot be drawn, and
-          offers to redraw the whole graph. Every field of it is in the Details panel. */}
-      {node.type === 'rawStage' && (
-        <div className="graphNodeBody graphNodeBody--raw" onPointerDown={stop}>
-          <p className="graphRawStageNote">
-            {node.reason ?? 'This step does something the node editor cannot draw.'}
-            {' '}Kept exactly as the file had it; the <strong>Stages</strong> tab shows every field.
-          </p>
-          {onConvertRawStages && (
-            <button
-              type="button"
-              className="graphRawStageConvert"
-              onClick={onConvertRawStages}
-              title={rawStagesConvertible
-                ? 'This editor can draw this step now. Rebuild the graph from the material\'s steps.'
-                : 'Rebuild the graph from the material\'s steps.'}
-            >
-              {rawStagesConvertible ? 'Convert to nodes' : 'Rebuild from steps'}
-            </button>
-          )}
-        </div>
+      {Body && (
+        <Body
+          node={node}
+          graph={graph}
+          doc={doc}
+          textures={textures}
+          archivePath={archivePath}
+          archiveBytes={archiveBytes}
+          onPatch={onPatch}
+          onChangeDoc={onChangeDoc}
+          onConvertRawStages={onConvertRawStages}
+          rawStagesConvertible={rawStagesConvertible}
+        />
       )}
 
       {node.label && <p className="graphNodeLabel">{node.label}</p>}
@@ -290,17 +222,67 @@ export function GraphNodeCard({
   );
 }
 
+/** Pin colour per socket type: colour pins blue, alpha grey, coordinates green. */
+function pinClass(type: GraphSocketType): string | false {
+  return type === 'alpha' ? 'graphSocket--alpha' : type === 'uv' ? 'graphSocket--uv' : false;
+}
+
+/** The pin's colour from the socket-type table (`SOCKET_TYPE_STYLES`), as a custom property. */
+function pinStyle(type: GraphSocketType): CSSProperties {
+  return { '--pin': socketTypeStyle(type).colour } as CSSProperties;
+}
+
+/** "Colour — gives a colour. Feeds Multiply · A. Drag to wire it." */
+function outputPinHint(graph: EditorShaderGraph, node: EditorGraphNode, socket: string, label: string, type: GraphSocketType, doc: GxMaterialDoc | null): string {
+  const readers = graph.edges.filter((edge) => edge.from.node === node.id && edge.from.socket === socket);
+  const names = readers.slice(0, 3).map((edge) => {
+    const reader = graph.nodes.find((entry) => entry.id === edge.to.node);
+    return reader ? `${nodeTitle(reader, graph, doc)} · ${nodeSocketLabel(reader, edge.to.socket, doc)}` : '';
+  }).filter(Boolean);
+  const feeds = names.length === 0 ? '' : ` Feeds ${names.join(', ')}${readers.length > names.length ? ` and ${readers.length - names.length} more` : ''}.`;
+  return `${label} — gives ${socketTypeStyle(type).words}.${feeds} Drag to wire it.`;
+}
+
+/** "Mix — takes a colour. Wired from Texture 1 · Alpha." / "… Unwired: reads ½." */
+function inputPinHint(graph: EditorShaderGraph, node: EditorGraphNode, socket: string, label: string, type: GraphSocketType, value: unknown, doc: GxMaterialDoc | null): string {
+  const edge = graph.edges.find((entry) => entry.to.node === node.id && entry.to.socket === socket);
+  const source = edge ? graph.nodes.find((entry) => entry.id === edge.from.node) : undefined;
+  const takes = `${label} — takes ${socketTypeStyle(type).words}.`;
+  if (edge && source) return `${takes} Wired from ${nodeTitle(source, graph, doc)} · ${nodeSocketLabel(source, edge.from.socket, doc)}.`;
+  if (value !== null && value !== undefined) return `${takes} Unwired: reads ${describeLiteral(value)}. Wire something in, or set a value here.`;
+  if (type === 'uv') return `${takes} Nothing wired: the mesh's own UVs.`;
+  return `${takes} Wire something in.`;
+}
+
+function describeLiteral(value: unknown): string {
+  if (typeof value === 'number') return value === 0.5 ? '½' : String(Math.round(value * 1000) / 1000);
+  if (value && typeof value === 'object' && 'r' in value) {
+    const color = value as { r: number; g: number; b: number };
+    const hex = (channel: number) => Math.round(Math.max(0, Math.min(1, channel)) * 255).toString(16).padStart(2, '0');
+    return `#${hex(color.r)}${hex(color.g)}${hex(color.b)}`;
+  }
+  return 'a value';
+}
+
 function InputPin({
   node,
+  graph,
+  doc,
   name,
-  alpha,
+  label,
+  dimmed,
+  type,
   wired,
   onPointerDownSocket,
   onSetInputValue,
 }: {
   node: EditorGraphNode;
+  graph: EditorShaderGraph;
+  doc: GxMaterialDoc | null;
   name: string;
-  alpha: boolean;
+  label: string;
+  dimmed: boolean;
+  type: GraphSocketType;
   wired: boolean;
   onPointerDownSocket: GraphNodeCardProps['onPointerDownSocket'];
   onSetInputValue: GraphNodeCardProps['onSetInputValue'];
@@ -309,41 +291,24 @@ function InputPin({
   return (
     <span className="graphRowIn">
       <span
-        className={['graphSocket', 'graphSocket--in', alpha && 'graphSocket--alpha', wired && 'wired'].filter(Boolean).join(' ')}
+        className={['graphSocket', 'graphSocket--in', pinClass(type), wired && 'wired', dimmed && 'dimmed'].filter(Boolean).join(' ')}
+        style={pinStyle(type)}
         data-socket={`${node.id}|${name}|input`}
-        title={`${socketLabel(name)} — takes ${alpha ? 'an alpha' : 'a colour'}.${value !== null ? ' Wire something in, or set a value here.' : ' Wire something in.'}`}
+        title={inputPinHint(graph, node, name, label, type, value, doc)}
         onPointerDown={(event) => onPointerDownSocket(event, node.id, name, 'input')}
       >
         <i />
-        <span className="graphSocketLabel">{socketLabel(name)}</span>
+        <span className="graphSocketLabel">{label}</span>
       </span>
       {value !== null && (
-        <InlineValueSwitch label={socketLabel(name)} value={value} onChange={(next) => onSetInputValue(name, next)} />
+        <InlineValueChip
+          label={label}
+          value={value}
+          allowColor={type === 'rgb'}
+          {...inlineLiteralRange(node, name)}
+          onChange={(next) => onSetInputValue(name, next)}
+        />
       )}
-    </span>
-  );
-}
-
-/**
- * The value typed into an unwired input, Unreal-style. The hardware's free constants are exactly
- * 0, ½ and 1, so this is a three-way switch rather than a number field.
- */
-function InlineValueSwitch({ label, value, onChange }: { label: string; value: GraphInlineValue; onChange: (value: GraphInlineValue) => void }) {
-  return (
-    <span className="graphInline" role="radiogroup" aria-label={`${label} value`} onPointerDown={stop}>
-      {INLINE_VALUES.map((option) => (
-        <button
-          key={option}
-          type="button"
-          role="radio"
-          aria-checked={value === option}
-          className={value === option ? 'active' : undefined}
-          title={`${label} = ${option}`}
-          onClick={() => onChange(option)}
-        >
-          {inlineValueLabel(option)}
-        </button>
-      ))}
     </span>
   );
 }

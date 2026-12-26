@@ -1,4 +1,6 @@
 import { getBrresThumbnail, type BrresThumbnailOptions } from './thumbnail';
+import { BRRES_PALETTES_GROUP, findSubFile, readBrresRaw } from './brres/brresRaw';
+import { isIndexedTexture, readPalette } from './tex0Brres';
 
 /** A GX texture that has been decoded to straight RGBA8, ready for a canvas. */
 export interface DecodedTextureImage {
@@ -11,6 +13,8 @@ export interface DecodedTextureImage {
 /** The subset of a TEX0 needed to decode it; matches `Tex0Location` plus the pixel bytes. */
 export interface DecodableTexture {
   name?: string;
+  archiveBytes?: Uint8Array;
+  palette?: string;
   format: number;
   width: number;
   height: number;
@@ -31,6 +35,15 @@ export async function decodeTextureImage(texture: DecodableTexture, level = 0): 
   ]);
   try {
     const copy = texture.data.slice();
+    let palette = null;
+    if (isIndexedTexture(texture.format)) {
+      if (!texture.archiveBytes || !texture.name) return null;
+      const raw = readBrresRaw(texture.archiveBytes);
+      const name = texture.palette || (await import('./gxMaterial/archive')).defaultTexturePalette(raw, texture.name);
+      const entry = name && findSubFile(raw, BRRES_PALETTES_GROUP, name);
+      palette = entry ? readPalette(entry) : null;
+      if (!palette) return null;
+    }
     const input = {
       name: texture.name ?? 'texture',
       format: texture.format,
@@ -38,8 +51,8 @@ export async function decodeTextureImage(texture: DecodableTexture, level = 0): 
       height: texture.height,
       mipCount: Math.max(1, texture.mipCount),
       data: new ArrayBufferSlice(copy.buffer, copy.byteOffset, copy.byteLength),
-      paletteFormat: null,
-      paletteData: null,
+      paletteFormat: palette?.format ?? null,
+      paletteData: palette ? ArrayBufferSlice.fromView(palette.data) : null,
     };
     const mipChain = GXTexture.calcMipChain(input, input.mipCount);
     const mip = mipChain.mipLevels[Math.min(level, mipChain.mipLevels.length - 1)];

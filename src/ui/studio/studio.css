@@ -1,9 +1,6 @@
 /*
- * Model Studio.
- *
- * A full-window workspace layered over the track editor. It uses the same tokens as the rest of
- * the editor (see docs/UI.md) and the same panel shapes, so it reads as the same application
- * looking at a different thing — which is exactly what an Unreal asset editor does.
+ * Model Studio: a full-window asset editor over the level editor, shaped like Unreal's Static Mesh
+ * editor. Design tokens only (src/styles.css); no colour literals.
  */
 
 .studioRoot {
@@ -11,26 +8,40 @@
   inset: 0;
   z-index: 60;
   display: grid;
-  grid-template-rows: var(--topbar-height) 1fr var(--status-bar-height);
+  grid-template-rows: var(--topbar-height) minmax(0, 1fr) var(--status-bar-height);
   background: var(--surface-0);
   color: var(--text);
   font-size: var(--font-size-md);
-  --studio-outliner-width: 264px;
+}
+
+.studioRoot.is-resizing-left,
+.studioRoot.is-resizing-details {
+  cursor: ew-resize;
+  user-select: none;
+}
+
+.studioRoot.is-resizing-graph {
+  cursor: ns-resize;
+  user-select: none;
 }
 
 .studioRoot.is-dragTarget::after {
-  content: 'Drop a .brres, .szs or .u8 to open it in the studio';
+  content: 'Drop to open';
   position: absolute;
   inset: var(--space-4);
   z-index: 5;
   display: grid;
   place-items: center;
   border: 2px dashed var(--accent-border);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: var(--accent-soft);
   color: var(--accent-text);
   font-size: var(--font-size-lg);
   pointer-events: none;
+}
+
+.studioFileInput {
+  display: none;
 }
 
 /* ---------------------------------------------------------------- header */
@@ -38,219 +49,136 @@
 .studioHeader {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  min-width: 0;
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--border);
-  background: var(--surface-1);
+  background: var(--toolbar, var(--surface-1));
 }
 
 .studioHeaderTitle {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
-  color: var(--text-secondary);
-}
-
-.studioHeaderTitle > svg {
-  align-self: center;
+  padding-left: var(--space-1);
   color: var(--text-muted);
 }
 
 .studioHeaderTitle strong {
+  overflow: hidden;
+  color: var(--text-strong);
   font-size: var(--font-size-md);
   font-weight: 600;
-  white-space: nowrap;
-}
-
-.studioHeaderSubtitle {
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.studioHeaderDirty {
-  align-self: center;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-pill);
-  color: var(--accent-text);
-  font-size: var(--font-size-xs);
-  line-height: 16px;
+.studioHeaderKind {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.studioHeaderKind::after {
+  content: '·';
+  margin-left: var(--space-2);
+  color: var(--text-dim);
+}
+
+.studioHeaderSubtitle {
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.studioDirtyDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-secondary);
 }
 
 .studioHeaderSpacer {
   flex: 1;
 }
 
-.studioHeaderGroup {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 .studioHeaderDivider {
   flex: none;
   width: 1px;
   height: 18px;
+  margin: 0 var(--space-1);
   background: var(--border-strong);
 }
 
-/* Until the tips have been opened once, the button carries a small dot so it gets found. */
-.studioTipsTrigger.is-new {
-  position: relative;
+.studioSplit {
+  display: inline-flex;
+  align-items: stretch;
 }
 
-.studioTipsTrigger.is-new::after {
-  content: '';
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
+.studioSplit > .uiButton:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
-.studioFileInput {
-  display: none;
-}
-
-/* ---------------------------------------------------------------- tips */
-
-.studioTips {
-  position: absolute;
-  top: calc(var(--topbar-height) + var(--space-3));
-  right: var(--space-4);
-  z-index: 8;
-  display: flex;
-  flex-direction: column;
-  width: min(480px, calc(100vw - 2 * var(--space-4)));
-  max-height: calc(100vh - var(--topbar-height) - var(--status-bar-height) - 2 * var(--space-4));
-  border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-lg);
-  background: var(--surface-menu);
-  box-shadow: var(--shadow-3);
-}
-
-.studioTipsHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border);
-  color: var(--accent-text);
-}
-
-.studioTipsHeader strong {
-  flex: 1;
-  color: var(--text);
-  font-size: var(--font-size-md);
-}
-
-.studioTipsBody {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  padding: var(--space-4);
-  overflow-y: auto;
-}
-
-.studioTipsBody h3 {
-  margin: 0 0 var(--space-3);
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.studioTipsBody ul {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.studioTipsBody li {
-  display: grid;
-  grid-template-columns: 136px minmax(0, 1fr);
-  gap: var(--space-3);
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
-}
-
-.studioTipsBody li strong {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.studioTipsBody li span {
-  color: var(--text-muted);
+.studioSplit > .studioSplitArrow {
+  min-width: 0;
+  padding: 0 var(--space-1);
+  border-left: 1px solid var(--accent-press);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
 /* ---------------------------------------------------------------- body */
 
 .studioBody {
   display: grid;
-  /* The details column's width is set inline, because it is resizable. */
-  grid-template-columns: var(--studio-outliner-width) minmax(0, 1fr) 340px;
   min-height: 0;
 }
 
-.studioCenter {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  background: var(--surface-0);
-}
-
-/* The graph dock keeps the height it is given; the preview above it takes the rest. */
-.studioCenter > .materialDock {
-  flex: none;
-}
-
-/* The outliner and Details share one header shape, the same one the graph dock uses. */
-.studioPanelHeader {
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-}
-
-.studioDetails {
+.studioColumn {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--border);
+}
+
+.studioRail {
+  display: flex;
+  justify-content: center;
+  padding-top: var(--space-1);
   background: var(--surface-1);
+  border-right: 1px solid var(--border);
 }
 
-.studioDetailsBody {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-3) var(--space-4) var(--space-5);
+.studioBody > .studioRail:last-child {
+  border-right: 0;
+  border-left: 1px solid var(--border);
 }
 
-.studioDetailsHandle {
+.studioResizeHandle {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -3px;
   z-index: 4;
   width: 6px;
   cursor: ew-resize;
   touch-action: none;
 }
 
-.studioDetailsHandle::before {
+.studioResizeHandle.is-right {
+  right: -3px;
+}
+
+.studioResizeHandle.is-left {
+  left: -3px;
+}
+
+.studioResizeHandle::before {
   content: '';
   position: absolute;
   top: 0;
@@ -261,12 +189,417 @@
   transition: background var(--dur-fast) var(--ease);
 }
 
-.studioDetailsHandle:hover::before,
-.studioDetailsHandle.isActive::before {
+.studioResizeHandle:hover::before,
+.is-resizing-left .studioResizeHandle.is-right::before,
+.is-resizing-details .studioResizeHandle.is-left::before {
   background: var(--accent);
 }
 
+.studioCenter {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-0);
+}
+
+.studioCenter > .materialDock {
+  flex: none;
+}
+
+.studioCenter > .materialDock:not(.materialDock--fullscreen) {
+  max-height: calc(100% - 160px);
+}
+
+/* ---------------------------------------------------------------- left panel */
+
+.studioLeft {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.studioLeftBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.studioSearch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  color: var(--text-dim);
+}
+
+.studioSearch:focus-within {
+  border-color: var(--accent-border);
+}
+
+.studioSearch input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-height-sm);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  outline: none;
+}
+
+.studioScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--space-3);
+}
+
+.studioEmpty {
+  margin: var(--space-4);
+  color: var(--text-dim);
+  font-size: var(--font-size-sm);
+}
+
+.studioGroups,
+.studioRows,
+.studioUsedBy,
+.studioTextureGrid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studioGroupHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 26px;
+  padding: 0 var(--space-2) 0 var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.studioGroupHeader:hover {
+  background: var(--surface-hover);
+}
+
+.studioGroupHeader.is-hidden .studioGroupLabel {
+  color: var(--text-dim);
+}
+
+.studioTwisty {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+  color: var(--text-dim);
+}
+
+.studioGroupLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studioGroupDetail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studioGroupLabel + .studioEye {
+  margin-left: auto;
+}
+
+.studioEye {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.studioEye:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.studioEye.is-off {
+  color: var(--text-disabled);
+}
+
+.studioRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 30px;
+  padding: 0 var(--space-2) 0 22px;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.studioRow:hover {
+  background: var(--surface-hover);
+}
+
+.studioRow.is-selected {
+  background: var(--selection);
+  color: var(--selection-text, var(--text-strong));
+}
+
+.studioRowLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studioRowDetail {
+  flex: none;
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.studioBadge {
+  flex: none;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 16px;
+}
+
+.studioRow.is-selected .studioBadge {
+  border-color: var(--selection-border);
+  color: var(--text);
+}
+
+/* Texture swatches and thumbnails sit on a checkerboard so transparency reads. */
+.studioThumb {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-3);
+  background-image:
+    linear-gradient(45deg, var(--surface-2) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--surface-2) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--surface-2) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--surface-2) 75%);
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+  background-size: 8px 8px;
+  color: var(--text-dim);
+}
+
+.studioThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: auto;
+}
+
+.studioSwatch {
+  width: 22px;
+  height: 22px;
+}
+
+.studioHiddenParts {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.studioHiddenToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.studioHiddenToggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* Textures tab */
+
+.studioTextureGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+}
+
+.studioTextureCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.studioTextureCard:hover {
+  background: var(--surface-hover);
+}
+
+.studioTextureCard.is-selected {
+  border-color: var(--selection-border);
+  background: var(--selection);
+}
+
+.studioTextureCard.is-dropTarget {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.studioTextureCardThumb {
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.studioTextureCardThumb img {
+  object-fit: contain;
+}
+
+.studioTextureCardName {
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studioTextureCardSize {
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.studioTextureCardActions {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.studioTextureCard:hover .studioTextureCardActions,
+.studioTextureCard:focus-within .studioTextureCardActions {
+  opacity: 1;
+}
+
+.studioTextureCardActions .uiButton {
+  background: var(--surface-overlay);
+}
+
+/* Animations tab */
+
+.studioAnimations section + section {
+  margin-top: var(--space-3);
+}
+
+.studioSectionTitle {
+  margin: var(--space-3) var(--space-3) var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.studioClipFile {
+  margin: var(--space-2) var(--space-3) var(--space-1);
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.studioClip,
+.studioAnimToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 26px;
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.studioClip:hover,
+.studioAnimToggle:hover {
+  background: var(--surface-hover);
+}
+
+.studioClip.is-on {
+  color: var(--text-strong);
+}
+
+.studioClip input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 /* ---------------------------------------------------------------- viewport */
+
+.studioViewportWrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.studioViewportWrap.is-imageDrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+}
 
 .studioViewport {
   position: relative;
@@ -280,11 +613,6 @@
   width: 100%;
   height: 100%;
   touch-action: none;
-  cursor: grab;
-}
-
-.studioCanvas:active {
-  cursor: grabbing;
 }
 
 .studioViewportError {
@@ -298,73 +626,35 @@
   font-size: var(--font-size-sm);
 }
 
-/* One row of preview switches along the top, like the toolbar of an Unreal viewport. */
 .studioViewToolbar {
   position: absolute;
-  top: var(--space-3);
-  left: var(--space-3);
+  top: var(--space-2);
+  left: var(--space-2);
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
-  max-width: calc(100% - 2 * var(--space-3));
-  padding: var(--space-1);
-  border: 1px solid var(--border-overlay);
+  gap: 2px;
+  padding: 2px;
   border-radius: var(--radius-md);
   background: var(--surface-overlay);
-  backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-1);
 }
 
 .studioViewToolbarDivider {
   width: 1px;
   height: 16px;
-  margin: 0 var(--space-2);
+  margin: 0 var(--space-1);
   background: var(--border-strong);
-}
-
-.studioViewChip {
-  height: var(--control-height-sm);
-  padding: 0 var(--space-3);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  transition:
-    background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
-}
-
-.studioViewChip:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.studioViewChip.is-on {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.studioViewChip:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .studioViewSelection {
   position: absolute;
-  left: var(--space-3);
-  bottom: var(--space-3);
+  left: var(--space-2);
+  bottom: var(--space-2);
   display: flex;
   align-items: baseline;
-  gap: var(--space-3);
-  max-width: 45%;
+  gap: var(--space-2);
+  max-width: 50%;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-overlay);
+  padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md);
   background: var(--surface-overlay);
   color: var(--text-muted);
@@ -377,17 +667,21 @@
   overflow: hidden;
   color: var(--text);
   font-size: var(--font-size-sm);
+  font-weight: 600;
   text-overflow: ellipsis;
 }
 
-.studioViewNavHint {
+.studioViewDropHint {
   position: absolute;
-  right: var(--space-3);
-  bottom: var(--space-3);
+  top: 50%;
+  left: 50%;
   margin: 0;
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  text-shadow: 0 1px 2px rgb(0 0 0 / 80%);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-overlay);
+  color: var(--text-strong);
+  font-size: var(--font-size-sm);
+  transform: translate(-50%, -50%);
   pointer-events: none;
 }
 
@@ -395,198 +689,185 @@
 
 .studioTransport {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
+  gap: var(--space-1);
+  height: 34px;
+  padding: 0 var(--space-2);
   border-top: 1px solid var(--border);
   background: var(--surface-1);
 }
 
-.studioTransportButtons {
-  display: flex;
-  gap: var(--space-1);
+.studioTransport .studioTransportClip {
+  flex: 0 1 180px;
+  min-width: 110px;
+  margin-right: var(--space-2);
 }
 
 .studioTransportScrubber {
   flex: 1;
   min-width: 120px;
+  margin: 0 var(--space-2);
   accent-color: var(--accent);
 }
 
 .studioTransportReadout {
-  display: flex;
-  flex-direction: column;
-  min-width: 96px;
-  line-height: 1.2;
-}
-
-.studioTransportReadout strong {
-  font-size: var(--font-size-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.studioTransportReadout span {
-  color: var(--text-dim);
+  min-width: 64px;
+  color: var(--text-muted);
   font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .studioTransport .studioTransportSpeed {
   flex: none;
-  width: 68px;
+  width: 64px;
+  margin: 0 var(--space-1);
 }
 
-.studioTransportStatus {
-  flex: 0 1 280px;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* ---------------------------------------------------------------- details */
 
-/* ---------------------------------------------------------------- outliner */
-
-.studioOutliner {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--border);
+.studioDetails {
+  border-left: 1px solid var(--border);
   background: var(--surface-1);
 }
 
-.studioOutlinerSearch {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-dim);
-}
-
-.studioOutlinerSearch input {
-  flex: 1;
-  min-width: 0;
-  height: var(--control-height-sm);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-input);
-  color: var(--text);
-  font-size: var(--font-size-sm);
-}
-
-.studioOutlinerBody {
+.studioDetailsBody {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3) var(--space-5);
 }
 
-.studioTree {
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.studioDetailsHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
 }
 
-.studioTreeRow {
+.studioDetailsHeaderThumb {
+  width: 40px;
+  height: 40px;
+}
+
+.studioDetailsHeaderText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.studioDetailsHeaderText strong {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--font-size-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studioDetailsHeaderText span {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.studioTexturePreview {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed, var(--surface-0));
+}
+
+.studioTexturePreview.is-dropTarget {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.studioTexturePreviewImage {
+  width: 100%;
+  max-width: 320px;
+  aspect-ratio: 1;
+  border: 0;
+}
+
+.studioTexturePreviewImage img {
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.studioDetailsActions {
+  display: flex;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+.studioDetailsSection {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.studioDetailsSection .studioSectionTitle {
+  margin: var(--space-2) 0;
+}
+
+.studioLink {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 24px;
-  padding-right: var(--space-3);
-  cursor: default;
-  font-size: var(--font-size-sm);
-}
-
-.studioTreeRow:hover {
-  background: var(--surface-hover);
-}
-
-.studioTreeRow.is-material {
-  cursor: pointer;
-}
-
-.studioTreeRow.is-selected {
-  background: var(--selection);
-  box-shadow: inset 2px 0 0 var(--selection-border);
-}
-
-.studioTreeRow.is-disabled {
-  color: var(--text-disabled);
-}
-
-.studioTreeTwisty {
-  display: inline-flex;
-  justify-content: center;
-  width: 14px;
-  flex: none;
-}
-
-.studioTreeTwistyButton,
-.studioTreeEye,
-.studioTreePlay {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex: none;
-  padding: 0;
+  width: 100%;
+  height: 26px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
   cursor: pointer;
 }
 
-.studioTreeTwistyButton:hover,
-.studioTreeEye:hover,
-.studioTreePlay:hover:not(:disabled) {
-  background: var(--surface-raised);
-  color: var(--text);
+.studioLink:hover {
+  background: var(--surface-hover);
 }
 
-.studioTreeEye.is-hidden {
-  color: var(--text-disabled);
+.studioLink .studioRowDetail {
+  margin-left: auto;
 }
 
-.studioTreePlay.is-playing {
-  color: var(--accent);
+.studioDisclosure {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.studioTreePlay:disabled {
-  color: var(--text-disabled);
-  cursor: not-allowed;
+.studioFacts {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0 0;
+  font-size: var(--font-size-sm);
 }
 
-.studioTreeIcon {
-  display: inline-flex;
-  width: 16px;
-  justify-content: center;
-  flex: none;
-  color: var(--text-dim);
+.studioFacts dt {
+  color: var(--text-muted);
 }
 
-/* The name wins the space; the detail (a path, a count) takes what is left and ellipsises first. */
-.studioTreeLabel {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.studioTreeDetail {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font-size: var(--font-size-xs);
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.studioFacts dd {
+  margin: 0;
 }
 
 /* ---------------------------------------------------------------- status bar */
@@ -595,10 +876,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  min-width: 0;
   padding: 0 var(--space-3);
   border-top: 1px solid var(--border);
   background: var(--surface-1);
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: var(--font-size-xs);
 }
 
@@ -618,12 +900,34 @@
   color: var(--text-dim);
 }
 
-@media (max-width: 1280px) {
-  .studioRoot {
-    --studio-outliner-width: 224px;
-  }
+/* ---------------------------------------------------------------- copy look dialog */
 
-  .studioViewNavHint {
-    display: none;
-  }
+.studioCopyList {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  margin-top: var(--space-2);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-recessed);
+}
+
+.studioCopyItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 24px;
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.studioCopyItem:hover {
+  background: var(--surface-hover);
+}
+
+.studioCopyItem input {
+  margin: 0;
+  accent-color: var(--accent);
 }

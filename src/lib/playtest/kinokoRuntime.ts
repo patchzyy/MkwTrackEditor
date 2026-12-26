@@ -12,6 +12,7 @@
 import createKinokoModule, { type KinokoModule, type KinokoPtr } from './wasm/kinoko.mjs';
 import kinokoWasmUrl from './wasm/kinoko.wasm?url';
 import { encodeYaz0Uncompressed } from '../yaz0';
+import { FLOOR, type FloorProbe } from '../routeMotion/floor';
 import {
   PlaytestError,
   type CreatePlaytestRuntimeOptions,
@@ -19,6 +20,8 @@ import {
   type PlaytestCourseOptions,
   type PlaytestInput,
   type PlaytestKartState,
+  type PlaytestObjectPose,
+  type PlaytestKartVisualState,
   type PlaytestQuat,
   type PlaytestRaceState,
   type PlaytestRuntime,
@@ -27,6 +30,8 @@ import {
   type PlaytestTrick,
   type PlaytestVec3,
   type PlaytestMiniTurbo,
+  createPlaytestKartVisualState,
+  PLAYTEST_TIRE_VISUAL_FLOATS,
 } from './types';
 
 // Buffer layouts; keep in step with native/kinoko-shim/kinoko_shim.h.
@@ -76,6 +81,9 @@ export function readMiniTurbo(kind: number, charge: number, out: PlaytestMiniTur
 const RACE_STATE_INTS = 8;
 const RACE_STATE_FLOATS = 8;
 const CAMERA_STATE_FLOATS = 8;
+const KART_VISUAL_FLOATS = 104;
+const KART_VISUAL_FLOORS_OFFSET = 96;
+const KART_VISUAL_TIRES_OFFSET = 16;
 
 const COMMON_ARCHIVE_PATH = 'Race/Common.szs';
 /** Kinoko keys courses by slot; the shim always loads whatever is registered here. */
@@ -208,6 +216,9 @@ class KinokoRuntime implements PlaytestRuntime {
   #raceIntsPtr: KinokoPtr = 0;
   #raceFloatsPtr: KinokoPtr = 0;
   #cameraPtr: KinokoPtr = 0;
+  #floorPtr: KinokoPtr = 0;
+  #objectPtr: KinokoPtr = 0;
+  #visualPtr: KinokoPtr = 0;
 
   #loaded = false;
   #disposed = false;
@@ -227,6 +238,9 @@ class KinokoRuntime implements PlaytestRuntime {
     this.#raceIntsPtr = module._malloc(RACE_STATE_INTS * 4);
     this.#raceFloatsPtr = module._malloc(RACE_STATE_FLOATS * 4);
     this.#cameraPtr = module._malloc(CAMERA_STATE_FLOATS * 4);
+    this.#floorPtr = module._malloc(6 * 4);
+    this.#objectPtr = module._malloc(17 * 4);
+    this.#visualPtr = module._malloc(KART_VISUAL_FLOATS * 4);
   }
 
   get disposed(): boolean {
@@ -431,6 +445,28 @@ class KinokoRuntime implements PlaytestRuntime {
     return state;
   }
 
+  readonly probeFloor: FloorProbe = (x, y, z, radius, mask = FLOOR, cached = false) => {
+    if (!this.#loaded || !(radius > 0) || !Number.isFinite(x + y + z + radius)) return null;
+    return this.#guard('check object floor contact', (module) => {
+      const flags = module._kinoko_probe_floor(x, y, z, radius, mask, Number(cached), this.#floorPtr);
+      if (!flags) return null;
+      const p = this.#floorPtr >> 2;
+      const h = module.HEAPF32;
+      return { mask: flags >>> 0, offset: [h[p], h[p + 1], h[p + 2]], normal: [h[p + 3], h[p + 4], h[p + 5]] };
+    });
+  };
+
+  readonly readObjectPose = (index: number, id: number): PlaytestObjectPose | null => {
+    if (!this.#loaded) return null;
+    return this.#guard('read the course object pose', (module) => {
+      if (!module._kinoko_read_object_pose(index, id, this.#objectPtr)) return null;
+      const base = this.#objectPtr >> 2;
+      const h = module.HEAPF32;
+      const vector = (i: number): PlaytestObjectPose['pos'] => [h[base + i], h[base + i + 1], h[base + i + 2]];
+      return { pos: vector(0), basis: [vector(3), vector(6), vector(9)], scale: vector(12), state: h[base + 15], frame: h[base + 16] };
+    });
+  };
+
   readCameraState(out?: PlaytestCameraState): PlaytestCameraState | null {
     const state: PlaytestCameraState = out ?? {
       position: vec3(),
@@ -452,6 +488,33 @@ class KinokoRuntime implements PlaytestRuntime {
     });
 
     return ok ? state : null;
+  }
+
+  readKartVisualState(out?: PlaytestKartVisualState): PlaytestKartVisualState {
+    const state = out ?? createPlaytestKartVisualState();
+
+    this.#guard('read the kart model state', (module) => {
+      module._kinoko_read_kart_visual_state(this.#visualPtr);
+      const floats = module.HEAPF32.subarray(this.#visualPtr >> 2, (this.#visualPtr >> 2) + KART_VISUAL_FLOATS);
+      state.steering = floats[0];
+      state.hopStickX = floats[1];
+      state.driftState = floats[2];
+      state.flags = floats[3] >>> 0;
+      state.tireCount = Math.min(4, floats[4] | 0);
+      state.scale.x = floats[7] > 0 ? floats[7] : 1;
+      state.scale.y = floats[5] > 0 ? floats[5] : 1;
+      state.scale.z = floats[8] > 0 ? floats[8] : 1;
+      state.startBoostCharge = floats[6];
+      state.flags2 = floats[9] >>> 0;
+      state.speedRatio = floats[10];
+      state.airtime = floats[11];
+      state.mtCharge = floats[12];
+      state.smtCharge = floats[13];
+      for (let i = 0; i < 4; i++) state.floors[i] = floats[KART_VISUAL_FLOORS_OFFSET + i];
+      state.tires.set(floats.subarray(KART_VISUAL_TIRES_OFFSET, KART_VISUAL_TIRES_OFFSET + 4 * PLAYTEST_TIRE_VISUAL_FLOATS));
+    });
+
+    return state;
   }
 
   restart(): void {
@@ -481,11 +544,32 @@ class KinokoRuntime implements PlaytestRuntime {
       module._free(this.#raceIntsPtr);
       module._free(this.#raceFloatsPtr);
       module._free(this.#cameraPtr);
+      module._free(this.#floorPtr);
+      module._free(this.#objectPtr);
+      module._free(this.#visualPtr);
     } catch (cause) {
       // The instance is being thrown away either way; a trap during teardown is not actionable.
       this.#onLog(`kinoko: teardown failed: ${String(cause)}`);
     }
   }
+}
+
+let wasmBytes: Promise<Uint8Array | null> | null = null;
+
+function loadWasmBytes(): Promise<Uint8Array | null> {
+  wasmBytes ??= fetch(kinokoWasmUrl)
+    .then(async (response) => (response.ok ? new Uint8Array(await response.arrayBuffer()) : null))
+    .catch(() => null)
+    .then((bytes) => {
+      if (!bytes) wasmBytes = null;
+      return bytes;
+    });
+  return wasmBytes;
+}
+
+/** Downloads the WebAssembly binary ahead of time, so starting a session does not wait for it. */
+export function warmKinokoRuntime(): void {
+  if (typeof fetch === 'function') void loadWasmBytes();
 }
 
 export const createKinokoRuntime: PlaytestRuntimeFactory = async (
@@ -503,9 +587,10 @@ export const createKinokoRuntime: PlaytestRuntimeFactory = async (
 
   let module: KinokoModule;
   try {
+    // Tests hand us the bytes directly; the browser reuses the prefetched binary, or lets Vite's asset URL resolve it.
+    const wasmBinary = options.wasmBinary ?? (typeof fetch === 'function' ? await loadWasmBytes() : null);
     module = await createKinokoModule({
-      // Tests hand us the bytes directly; the browser lets Vite's asset URL resolve them.
-      ...(options.wasmBinary ? { wasmBinary: options.wasmBinary } : { locateFile: () => kinokoWasmUrl }),
+      ...(wasmBinary ? { wasmBinary } : { locateFile: () => kinokoWasmUrl }),
       print: record,
       printErr: record,
     });

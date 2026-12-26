@@ -48,19 +48,27 @@ export function isCollisionSnap(event: { ctrlKey: boolean; metaKey: boolean }): 
 }
 
 /**
- * What a camera gesture does with its deltas. `look` rotates a first-person camera in place;
- * `orbit` swings an orthographic camera around its target; `pan` slides it sideways.
+ * What a camera gesture does with its deltas (Unreal's viewport scheme):
+ *
+ * - `look` turns a first-person camera in place (right-drag; WASD/QE fly while it is held).
+ * - `drive` turns left/right and moves forward/back along the ground (left-drag on nothing).
+ * - `orbit` swings the camera around the selection (Alt+left-drag), or an orthographic camera
+ *   around its target.
+ * - `pan` slides the camera sideways and up/down (middle-drag).
+ * - `dolly` moves along the view direction (Alt+right-drag).
+ * - `zoom` is the Blender presets' Ctrl+middle-drag.
  */
-export type CameraGestureMode = 'look' | 'orbit' | 'pan' | 'zoom';
+export type CameraGestureMode = 'look' | 'drive' | 'orbit' | 'pan' | 'dolly' | 'zoom';
 
 /**
  * What a press turned out to mean.
  *
- * - `select` — a left press with nothing draggable under it. It selects on release if the
- *   pointer stayed inside the slop, and turns into a camera gesture if it did not.
+ * - `select` — a press with nothing draggable under it. A left one selects on release if the
+ *   pointer stayed inside the slop; a right one opens the context menu. Either turns into a
+ *   camera gesture once it travels.
  * - `drag` — a gizmo handle, an entity, a marquee, a checkpoint being drawn, a path link. Owns
  *   the pointer until the button is released, wherever that happens.
- * - `camera` — a right or middle press: the camera and nothing else.
+ * - `camera` — the Blender presets' middle press: the camera and nothing else.
  */
 export type ViewportGestureKind = 'select' | 'drag' | 'camera';
 
@@ -130,7 +138,12 @@ export interface CameraGestureOptions {
   mouseLookAllowed: boolean;
 }
 
-/** Which camera gesture a button starts, or `null` when that button does not drive the camera. */
+/**
+ * Which camera gesture a drag with this button starts, or `null` when that button does not drive
+ * the camera. The editor preset is Unreal's: right-drag looks, left-drag drives, middle-drag
+ * pans, Alt+left orbits the selection, Alt+right dollies. Orthographic views pan with every
+ * button and orbit with Alt+left.
+ */
 export function cameraModeForButton(button: ViewportMouseButton, options: CameraGestureOptions): CameraGestureMode | null {
   if (!options.mouseLookAllowed) return null;
   if (options.preset && options.preset !== 'editor') {
@@ -139,18 +152,38 @@ export function cameraModeForButton(button: ViewportMouseButton, options: Camera
     if (options.modifiers?.ctrlKey) return 'zoom';
     return 'orbit';
   }
-  if (button === 'middle') return options.orthographic ? 'pan' : 'look';
-  if (button === 'right' || button === 'left') return options.orthographic ? 'orbit' : 'look';
+  const alt = options.modifiers?.altKey === true;
+  if (button === 'middle') return 'pan';
+  if (options.orthographic) {
+    if (button === 'left' && alt) return 'orbit';
+    return button === 'left' || button === 'right' ? 'pan' : null;
+  }
+  if (button === 'right') return alt ? 'dolly' : 'look';
+  if (button === 'left') return alt ? 'orbit' : 'drive';
   return null;
 }
 
 /**
  * Pointer lock is for the right-button first-person look only: it is the one gesture where the
- * cursor should stay put and turning past the window edge has to keep working. Left-drag looking
- * uses pointer capture and a cursor change instead, so a stuck lock can never eat a user's mouse.
+ * cursor should stay put and turning past the window edge has to keep working. It is only taken
+ * once the press has travelled, so a plain right-click (the context menu) never locks anything.
+ * Every other drag uses pointer capture and a cursor change, so a stuck lock cannot eat the mouse.
  */
 export function usesPointerLock(gesture: ViewportGesture): boolean {
-  return gesture.kind === 'camera' && gesture.button === 'right' && gesture.camera === 'look';
+  return gesture.button === 'right' && gesture.camera === 'look';
+}
+
+/** A right press that never travelled is a context-menu click. */
+export function isContextClick(gesture: ViewportGesture, reason: GestureEndReason): boolean {
+  return gesture.kind === 'select' && gesture.button === 'right' && !gesture.moved && reason === 'pointerup';
+}
+
+/**
+ * Whether a press takes pointer capture straight away. A right press waits until it travels:
+ * a plain right-click must leave the pointer alone so the context menu can open under it.
+ */
+export function capturesOnPress(button: ViewportMouseButton): boolean {
+  return button !== 'right';
 }
 
 /**

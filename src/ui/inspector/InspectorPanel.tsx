@@ -1,7 +1,6 @@
 import { PanelRightClose } from 'lucide-react';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { IconButton } from '../components/Button';
-import { DetailsSheet } from './PropertySheet';
 
 /** Right sidebar: the Details panel. Every editor mode supplies what it shows. */
 export function InspectorPanel({
@@ -27,19 +26,18 @@ export function InspectorPanel({
           onDoubleClick={onResetSize}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize inspector"
-          title="Drag to resize · double-click to reset"
+          aria-label="Resize the Details panel. Double-click to reset."
         />
       )}
       <div className="panelHeader">
         <div>
           <h2>Details</h2>
         </div>
-        <IconButton size="sm" variant="ghost" icon={<PanelRightClose size={15} />} tooltip="Hide inspector" tooltipSide="left" onClick={onClose} />
+        <IconButton size="sm" variant="ghost" icon={<PanelRightClose size={15} />} tooltip="Hide Details" tooltipSide="left" onClick={onClose} />
       </div>
       <div className="rightSidebarPanels">
         <section className="sidebarPane detailsPane">
-          <div className="paneBody">{modeContent !== undefined && modeContent !== null && <DetailsSheet>{modeContent}</DetailsSheet>}</div>
+          <div className="paneBody">{modeContent}</div>
         </section>
       </div>
     </aside>

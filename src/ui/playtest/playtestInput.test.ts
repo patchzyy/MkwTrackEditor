@@ -9,7 +9,9 @@ import {
 import {
   PLAYTEST_CONTROL_HINTS,
   PLAYTEST_EXIT_CODE,
+  PLAYTEST_HUD_HINTS,
   PLAYTEST_RESTART_CODE,
+  PlaytestKeyboard,
   applyDeadZone,
   isPlaytestKeyCode,
   mergePlaytestInputs,
@@ -91,6 +93,32 @@ describe('playtestInputFromKeys', () => {
   });
 });
 
+describe('PlaytestKeyboard', () => {
+  it('keeps quick wheelie and item taps through renders without physics steps', () => {
+    const keyboard = new PlaytestKeyboard();
+    keyboard.press('Space');
+    for (const code of ['KeyE', 'KeyC']) {
+      keyboard.press(code);
+      keyboard.release(code);
+    }
+    expect(keyboard.read()).toEqual(keys('Space', 'KeyE', 'KeyC'));
+    expect(keyboard.read()).toEqual(keys('Space', 'KeyE', 'KeyC'));
+    keyboard.consume();
+    expect(keyboard.read()).toEqual(keys('Space'));
+    keyboard.release('Space');
+    expect(keyboard.read()).toEqual(NEUTRAL_PLAYTEST_INPUT);
+  });
+
+  it('drops held and queued keys together on blur', () => {
+    const keyboard = new PlaytestKeyboard();
+    keyboard.press('ShiftLeft');
+    keyboard.press('KeyQ');
+    keyboard.release('KeyQ');
+    keyboard.clear();
+    expect(keyboard.read()).toEqual(NEUTRAL_PLAYTEST_INPUT);
+  });
+});
+
 describe('applyDeadZone', () => {
   it('zeroes small deflections and rescales the rest to reach full lock', () => {
     expect(applyDeadZone(0.1, 0.2)).toBe(0);
@@ -120,6 +148,8 @@ describe('playtestInputFromGamepad', () => {
     expect(playtestInputFromGamepad(pad({ pressed: [7] }))?.drift).toBe(true);
     expect(playtestInputFromGamepad(pad({ pressed: [12] }))?.trick).toBe('up');
     expect(playtestInputFromGamepad(pad({ pressed: [13] }))?.trick).toBe('down');
+    expect(playtestInputFromGamepad(pad({ pressed: [14] }))?.trick).toBe('left');
+    expect(playtestInputFromGamepad(pad({ pressed: [15] }))?.trick).toBe('right');
   });
 
   it('reads the left stick and flips the browser Y axis so up is positive', () => {
@@ -185,5 +215,22 @@ describe('the hop button as brake', () => {
     expect(hints.get('Brake / reverse')).toContain('Shift');
     expect(hints.get('Hop / drift')).toContain('Shift');
     expect(hints.get('Stand-still mini-turbo')).toContain('Shift');
+  });
+
+  it('names only keys the session consumes in the HUD hint line', () => {
+    const codes: Record<string, string[]> = {
+      Space: ['Space'],
+      '← →': ['ArrowLeft', 'ArrowRight'],
+      Shift: ['ShiftLeft', 'ShiftRight'],
+      C: ['KeyC'],
+      Z: ['KeyZ'],
+      'E / Q': ['KeyE', 'KeyQ'],
+      R: [PLAYTEST_RESTART_CODE],
+      Esc: [PLAYTEST_EXIT_CODE],
+    };
+    for (const hint of PLAYTEST_HUD_HINTS) {
+      expect(codes[hint.keys], hint.keys).toBeDefined();
+      for (const code of codes[hint.keys]) expect(isPlaytestKeyCode(code)).toBe(true);
+    }
   });
 });

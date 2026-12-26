@@ -1,180 +1,124 @@
-import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseCommonResourceArchive, type CommonResourceArchive, type ObjFlowTable } from '../../lib/objflow';
-import type { TrackDocument } from '../../lib/track';
-import { isBrowsableObjectEntry } from '../objects/objectCatalog';
-import { browserEntryDrag, browserFolderEntries, OBJECT_DRAG_TYPE } from './browserEntries';
+import { describe, expect, it } from 'vitest';
+import { parseCommonResourceArchive } from '../../lib/objflow';
+import { buildLibraryEntries, buildMarkerEntries, buildObjectEntries, type BrowserEntry } from './browserEntries';
 import {
-  browserGroups,
-  browserItemSearchText,
-  buildBrowserFolders,
-  classifyObjectFolder,
-  filterBrowserFolder,
-  isCourseAssetBrowserItem,
-  kmpPointCatalog,
-  objectTitleForId,
-  type BrowserFolder,
+  buildFolderTree,
+  entriesInFolder,
+  findFolder,
+  flattenFolderIds,
+  folderPath,
+  parseStoredKeys,
+  pushRecent,
+  RECENT_LIMIT,
+  visibleEntries,
+  type BrowserSources,
 } from './browserFolders';
 
-const objFlowEntries = [
-  { objectId: 0x65, name: 'itembox', resources: 'itembox' },
-  { objectId: 0x191, name: 'kuribo', resources: 'kuribo' },
-  { objectId: 0x148, name: 'kinoko_lift1', resources: 'kinoko_lift1' },
-  { objectId: 0x2c1, name: 'castle_tree1', resources: 'castle_tree1' },
-];
-const objFlow: ObjFlowTable = {
-  entries: objFlowEntries,
-  byId: new Map(objFlowEntries.map((entry) => [entry.objectId, entry])),
-};
-const commonArchive = { objFlow, resourceEntries: [], byBaseName: new Map() } as unknown as CommonResourceArchive;
+const objFlow = parseCommonResourceArchive(new Uint8Array(readFileSync('public/data/MarioKartWii/Race/Common.szs'))).objFlow;
+const objects = buildObjectEntries(objFlow);
+const goomba = objects.find((entry) => entry.name === 'Goomba')!;
+const itemBox = objects.find((entry) => entry.name === 'Item box')!;
 
-const track = {
-  fileName: 'Z0.szs',
-  brresFiles: ['./course_model.brres', './vrcorn_model.brres'],
-  brresSummaries: {},
-  archiveEntries: [],
-  warnings: [],
-} as unknown as TrackDocument;
-
-function folderById(folders: BrowserFolder[], id: string): BrowserFolder {
-  const found = folders.find((folder) => folder.id === id);
-  if (!found) throw new Error(`missing folder ${id}`);
-  return found;
+function sources(overrides: Partial<BrowserSources> = {}): BrowserSources {
+  return {
+    objects,
+    markers: buildMarkerEntries(),
+    models: [],
+    materials: [],
+    textures: [],
+    library: buildLibraryEntries([]),
+    favourites: new Set(),
+    recent: [],
+    placedObjectIds: new Set(),
+    hasTrack: true,
+    ...overrides,
+  };
 }
 
-describe('buildBrowserFolders', () => {
-  it('keeps every object searchable and draggable beyond the old catalog and category limits', () => {
-    const entries = ['kuribo', 'tree', 'lift', 'statue'].flatMap((name, category) =>
-      Array.from({ length: 80 }, (_, index) => ({ objectId: 0x8000 + category * 80 + index, name: `${name}_${index}`, resources: '' })),
-    );
-    const folders = buildBrowserFolders({
-      track: null,
-      objFlow: { entries, byId: new Map(entries.map((entry) => [entry.objectId, entry])) },
-      commonArchive: null,
-      courseAssetDb: null,
-    });
+const ids = (entries: BrowserEntry[]) => entries.map((entry) => entry.id);
 
-    expect(folderById(folders, 'common').items).toHaveLength(320);
-    for (const id of ['enemies', 'nature', 'gameplay', 'props']) {
-      expect(folderById(folders, id).items).toHaveLength(80);
-    }
-    const results = browserFolderEntries(filterBrowserFolder(folderById(folders, 'common'), 'statue_79'), {
-      track: null, commonArchive: null, commonBrresSummaries: {},
-    });
-    expect(results).toHaveLength(1);
-    expect(browserEntryDrag(results[0])).toEqual({ type: OBJECT_DRAG_TYPE, value: String(entries.at(-1)!.objectId) });
+describe('folder tree', () => {
+  it('has Objects, Track markers, This track and My Assets, with counts', () => {
+    const tree = buildFolderTree(sources());
+    expect(tree.map((node) => node.label)).toEqual(['Objects', 'Track markers', 'This track', 'My Assets']);
+    expect(tree[0].count).toBe(objects.length);
+    expect(findFolder(tree, 'track')!.children!.map((node) => node.label)).toEqual(['Models', 'Materials', 'Textures']);
+    expect(findFolder(tree, 'objects/Enemies')!.count).toBeGreaterThan(5);
   });
 
-  it('offers every browsable type from the bundled game object table', () => {
-    const common = parseCommonResourceArchive(new Uint8Array(readFileSync('public/data/MarioKartWii/Race/Common.szs')));
-    const folders = buildBrowserFolders({ track: null, objFlow: common.objFlow, commonArchive: common, courseAssetDb: null });
-    const entries = browserFolderEntries(folderById(folders, 'common'), {
-      track: null, commonArchive: common, commonBrresSummaries: {},
-    });
-    expect(common.objFlow.entries.length).toBeGreaterThan(180);
-    expect(entries.map((entry) => entry.kind === 'object' ? entry.objectId : -1).sort((a, b) => a - b)).toEqual(
-      common.objFlow.entries.filter(isBrowsableObjectEntry).map((entry) => entry.objectId).sort((a, b) => a - b),
-    );
-    for (const entry of entries) expect(browserEntryDrag(entry)?.type).toBe(OBJECT_DRAG_TYPE);
+  it('hides track folders until a track is open', () => {
+    const tree = buildFolderTree(sources({ hasTrack: false }));
+    expect(flattenFolderIds(tree)).not.toContain('track');
+    expect(flattenFolderIds(tree)).not.toContain('objects/placed');
   });
 
-  it('always offers the track-mesh folder, even with nothing loaded', () => {
-    const folders = buildBrowserFolders({ track: null, objFlow: null, commonArchive: null, courseAssetDb: null });
-    const trackFolder = folderById(folders, 'track');
-    expect(trackFolder.detail).toBe('Load a track to list track assets');
-    expect(trackFolder.items).toEqual([]);
+  it('puts every object in exactly one category folder', () => {
+    const tree = buildFolderTree(sources());
+    const categoryIds = flattenFolderIds(tree).filter((id) => id.startsWith('objects/') && !['objects/favourites', 'objects/recent', 'objects/placed'].includes(id));
+    const seen = categoryIds.flatMap((id) => ids(entriesInFolder(id, sources())));
+    expect(seen.length).toBe(objects.length);
+    expect(new Set(seen).size).toBe(objects.length);
   });
 
-  it('lists the KMP record catalog with friendly labels', () => {
-    const folders = buildBrowserFolders({ track: null, objFlow: null, commonArchive: null, courseAssetDb: null });
-    const kmp = folderById(folders, 'kmp');
-    expect(kmp.kind).toBe('kmp');
-    expect(kmp.items).toHaveLength(kmpPointCatalog.length);
-    expect(kmpPointCatalog.map((item) => item.label)).toContain('Enemy Route Node');
-  });
-
-  it('splits real ObjFlow objects into the themed folders and lists track assets', () => {
-    const folders = buildBrowserFolders({ track, objFlow, commonArchive, courseAssetDb: null });
-    expect(folderById(folders, 'track').items).toEqual(track.brresFiles);
-    expect(folderById(folders, 'common').items.length).toBeGreaterThan(0);
-    expect(folderById(folders, 'featured').items.length).toBeGreaterThan(0);
-  });
-
-  it('files every folder under a group that the folder tree knows about', () => {
-    const folders = buildBrowserFolders({ track, objFlow, commonArchive, courseAssetDb: null });
-    const groupIds = new Set(browserGroups.map((group) => group.id));
-    expect(folders.length).toBeGreaterThan(0);
-    for (const folder of folders) expect(groupIds.has(folder.group)).toBe(true);
-    expect(folderById(folders, 'kmp').group).toBe('trackData');
-    expect(folderById(folders, 'track').group).toBe('thisTrack');
-  });
-
-  it('classifies objects into enemies, nature, gameplay and props', () => {
-    expect(classifyObjectFolder({ objectId: 0x191, name: 'kuribo', resources: 'kuribo' })).toBe('enemies');
-    expect(classifyObjectFolder({ objectId: 0x2c1, name: 'castle_tree1', resources: 'castle_tree1' })).toBe('nature');
-    expect(classifyObjectFolder({ objectId: 0x65, name: 'itembox', resources: 'itembox' })).toBe('gameplay');
-    expect(classifyObjectFolder({ objectId: 0x999, name: 'zzz_statue', resources: 'zzz_statue' })).toBe('props');
+  it('builds the breadcrumb path', () => {
+    const tree = buildFolderTree(sources());
+    expect(folderPath(tree, 'track/materials').map((node) => node.label)).toEqual(['This track', 'Materials']);
   });
 });
 
-describe('filterBrowserFolder', () => {
-  const objectFolder: BrowserFolder = {
-    id: 'common',
-    group: 'objects',
-    label: 'All objects',
-    detail: '2 placeable game objects',
-    kind: 'object',
-    items: [
-      { objectId: 0x65, name: 'itembox', resources: 'itembox' },
-      { objectId: 0x191, name: 'kuribo', resources: 'kuribo' },
-    ],
-  };
-
-  it('returns the folder untouched for an empty query', () => {
-    expect(filterBrowserFolder(objectFolder, '   ')).toBe(objectFolder);
-    expect(filterBrowserFolder(null, 'x')).toBeNull();
+describe('Favourites, Recently used and In this track', () => {
+  it('are filters over the same tiles, not copies', () => {
+    const state = sources({ favourites: new Set([goomba.family]), recent: [itemBox.family, goomba.family, 'gone', itemBox.family], placedObjectIds: new Set([0x65, 0x76]) });
+    const favourites = entriesInFolder('objects/favourites', state);
+    expect(favourites).toEqual([goomba]);
+    expect(favourites[0]).toBe(entriesInFolder('objects', state).find((entry) => entry.id === goomba.id));
+    expect(ids(entriesInFolder('objects/recent', state))).toEqual([itemBox.id, goomba.id]);
+    // Two placed item box variants are still one tile.
+    expect(ids(entriesInFolder('objects/placed', state))).toEqual([itemBox.id]);
   });
 
-  it('filters objects and reports how many matched', () => {
-    const filtered = filterBrowserFolder(objectFolder, 'kuribo');
-    expect(filtered?.items).toHaveLength(1);
-    expect(filtered?.detail).toBe('1 matching objects');
+  it('keeps the recent list short and unique', () => {
+    let recent: string[] = [];
+    for (let i = 0; i < RECENT_LIMIT + 5; i++) recent = pushRecent(recent, `f${i}`);
+    recent = pushRecent(recent, `f${RECENT_LIMIT + 2}`);
+    expect(recent).toHaveLength(RECENT_LIMIT);
+    expect(recent[0]).toBe(`f${RECENT_LIMIT + 2}`);
+    expect(new Set(recent).size).toBe(recent.length);
   });
 
-  it('filters KMP records by label, section and category', () => {
-    const folder: BrowserFolder = { id: 'kmp', group: 'trackData', label: 'Points and routes', detail: '', kind: 'kmp', items: kmpPointCatalog };
-    expect(filterBrowserFolder(folder, 'checkpoint')?.items).toHaveLength(1);
-    expect(filterBrowserFolder(folder, 'jgpt')?.items).toHaveLength(1);
+  it('reads stored keys defensively', () => {
+    expect(parseStoredKeys('["a", 3, "b"]')).toEqual(['a', 'b']);
+    expect(parseStoredKeys('{oops')).toEqual([]);
+    expect(parseStoredKeys('{"a":1}')).toEqual([]);
+    expect(parseStoredKeys(null)).toEqual([]);
   });
-
-  it('filters track asset paths', () => {
-    const folder: BrowserFolder = { id: 'track', group: 'thisTrack', label: 'Track meshes', detail: '', kind: 'brres', items: ['./course_model.brres', './vrcorn_model.brres'] };
-    expect(filterBrowserFolder(folder, 'vrcorn')?.items).toEqual(['./vrcorn_model.brres']);
-  });
-
 });
 
-describe('browser item helpers', () => {
-  it('recognises course assets and includes their track label in the search text', () => {
-    const asset = {
-      id: 'a',
-      source: 'sharedObjectDir',
-      trackFile: null,
-      trackLabel: 'Shared objects',
-      path: 'Object/kuribo.brres',
-      baseName: 'kuribo.brres',
-      kind: 'sharedObject' as const,
-      objectId: 0x191,
-      objectLabel: 'Goomba',
+describe('search and type filters', () => {
+  it('searches everything, wherever the user is', () => {
+    const state = sources({ library: buildLibraryEntries([{ id: 'x', name: 'Goomba statue', fileName: 'statue.brres', size: 1, addedAt: 0, models: ['statue'], textureCount: 0, thumbnail: null }]) });
+    const found = visibleEntries('track/textures', state, 'goomba', new Set());
+    expect(ids(found)).toEqual(expect.arrayContaining([goomba.id, 'library:x']));
+    expect(ids(found).filter((id) => id === goomba.id)).toHaveLength(1);
+  });
+
+  it('shows only materials sampling the exact texture from the matching files', () => {
+    const texture = {
+      kind: 'texture' as const, id: 'ice', name: 'ice', summary: '', archivePath: 'a', archives: ['a', 'b'],
+      texture: { name: 'ice', width: 4, height: 4, format: 0, formatLabel: 'I4', mipCount: 1, byteLength: 32, dataOffset: 0, dataCapacity: 32, usedBy: [] },
     };
-    expect(isCourseAssetBrowserItem(asset)).toBe(true);
-    expect(browserItemSearchText(asset)).toContain('shared objects');
-    expect(isCourseAssetBrowserItem({ objectId: 0x65, name: 'itembox', resources: 'itembox' })).toBe(false);
+    const materials = ['a', 'b', 'c'].map((archivePath, index) => ({
+      kind: 'material' as const, id: archivePath, archivePath, name: 'ice', summary: '', modelName: 'course',
+      materialIndex: 0, textures: index === 0 ? ['ice_wall'] : ['ice'],
+    }));
+    expect(ids(visibleEntries('all', sources({ materials }), texture, new Set()))).toEqual(['b']);
   });
 
-  it('resolves friendly object titles through the ObjFlow table', () => {
-    expect(objectTitleForId(objFlow, 0x65)).toBe('Item Box');
-    expect(objectTitleForId(null, 0x191)).toBe('Kuribo');
-    expect(objectTitleForId(null, 0xfffe)).toBe('Unknown object');
+  it('narrows by asset type', () => {
+    const found = visibleEntries('objects', sources(), '', new Set(['marker']));
+    expect(found).toEqual([]);
+    const markers = visibleEntries('markers', sources(), 'checkpoint', new Set(['marker']));
+    expect(markers.map((entry) => entry.name)).toEqual(['Checkpoint']);
   });
 });

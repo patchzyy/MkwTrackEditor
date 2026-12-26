@@ -1,7 +1,8 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { patchBrresNodeTransform, type BrresTransform, type EditorProjectState } from '../../lib/brresEditor';
 import type { ViewportTransformSelection } from '../../lib/brresRenderAdapter';
-import type { GravityAreaPatch } from '../../lib/gravityField';
+import { GRAVITY_AREA_TYPE, gravityRecordFromEntity, planAreaTypeChange, type GravityAreaPatch } from '../../lib/gravityField';
+import { snapGateEndHeight, topCollisionHeight, type CheckpointGate3D } from '../../lib/checkpoint3d';
 import {
   appendKmpArea,
   appendKmpGravityGate,
@@ -17,16 +18,21 @@ import {
   insertKmpPathPoint,
   mergeKmpPathGroupWithNext,
   moveKmpEntity,
+  kmpGravityUpAt,
   parseKmp,
   patchKmpCameraHeaderField,
+  patchKmpCheckpointGate,
+  patchKmpCheckpointMusic,
+  readKmpCheckpointLayout,
   patchKmpEntityPosition,
   patchKmpEntityRotation,
   patchKmpEntityRouteIndex,
   patchKmpEntityScale,
   patchKmpGobjObjectId,
-  patchKmpGobjPresenceFlags,
   patchKmpGobjSetting,
   patchKmpPathGroupLinks,
+  resetKmpGobjBehavior,
+  setKmpCheckpoints3D,
   splitKmpPathGroup,
   type AppendableKmpPointSection,
   type AppendableKmpSection,
@@ -66,7 +72,7 @@ import {
 } from '../camera/cameraDocument';
 import type { CommonResourceArchive } from '../../lib/objflow';
 import { findArchiveData } from '../inspector/postEffectResources';
-import { replaceArchiveFile, replaceCourseKmp, type TrackDocument } from '../../lib/track';
+import { replaceArchiveFile, replaceCourseKmp, setRrConditionFile, type RrConditionFile, type TrackDocument } from '../../lib/track';
 import { buildFillBetweenPositions, type FillBetweenSelection } from '../fillBetween';
 import { friendlyGroupSectionLabel, friendlySectionSingularLabel, friendlyTrackAssetName } from '../labels';
 import { browserObjectTitle } from '../objects/objectCatalog';
@@ -143,6 +149,71 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     else applyEditorChange(materializeViewportInteractionTrack(currentTrack, nextTrack));
   }
 
+  /** Turns Retro Rewind 3D checkpoints on or off for the whole track. */
+  function setCheckpoints3D(enabled: boolean) {
+    const currentTrack = trackRef.current;
+    if (!currentTrack?.kmp) return;
+    const kcl = currentTrack.kcl;
+    let bytes: Uint8Array;
+    try {
+      bytes = setKmpCheckpoints3D(
+        currentTrack.kmp,
+        enabled,
+        kcl ? (x, z) => topCollisionHeight(kcl, x, z) : undefined,
+        currentTrack.checkpointLayoutBefore3D ?? null,
+      );
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (bytes === currentTrack.kmp.original) return;
+    // The layout travels with the track snapshot, so undo/redo keeps it with its KMP bytes.
+    const nextTrack = replaceCourseKmp(currentTrack, bytes);
+    const layout = enabled ? readKmpCheckpointLayout(currentTrack.kmp) : null;
+    if (layout) nextTrack.checkpointLayoutBefore3D = layout;
+    else delete nextTrack.checkpointLayoutBefore3D;
+    applyEditorChange(nextTrack);
+    setStatus(enabled ? '3D checkpoints are on: every checkpoint is now a gate with heights.' : '3D checkpoints are off: checkpoints are flat again.');
+  }
+
+  /** Sets 3D gate fields on the selected checkpoint(s). */
+  function patchCheckpointGate(patch: Partial<CheckpointGate3D>) {
+    patchSelectedEntity((kmp, entity) => patchKmpCheckpointGate(kmp, entity, patch));
+  }
+
+  function patchCheckpointMusic(field: 'action' | 'jingle', value: number) {
+    const currentTrack = trackRef.current;
+    if (!currentTrack?.kmp) return;
+    const selected = new Set(selection.selectedIdsRef.current);
+    const indices = currentTrack.kmp.entities
+      .filter((entity) => entity.checkpoint && (selected.has(entity.id) || entity.id === selection.selectedIdRef.current))
+      .map((entity) => entity.index);
+    const bytes = patchKmpCheckpointMusic(currentTrack.kmp, indices, field, value);
+    if (bytes !== currentTrack.kmp.original) applyEditorChange(replaceCourseKmp(currentTrack, bytes));
+  }
+
+  /** Points the selected checkpoint(s) along the gravity field "up" at their midpoint. */
+  function checkpointUpFromGravity() {
+    patchSelectedEntity((kmp, entity) => (entity.checkpoint ? patchKmpCheckpointGate(kmp, entity, { up: kmpGravityUpAt(kmp, entity.position) }) : kmp.original));
+  }
+
+  /** Snaps both ends of the selected checkpoint(s) to the collision surface nearest their height, straight up or down. */
+  function snapCheckpointHeights() {
+    const kcl = trackRef.current?.kcl;
+    if (!kcl) {
+      setStatus('This track has no collision to snap to.');
+      return;
+    }
+    patchSelectedEntity((kmp, entity) => {
+      const checkpoint = entity.checkpoint;
+      if (!checkpoint?.up) return kmp.original;
+      return patchKmpCheckpointGate(kmp, entity, {
+        leftY: snapGateEndHeight(kcl, checkpoint.left) ?? checkpoint.left.y,
+        rightY: snapGateEndHeight(kcl, checkpoint.right) ?? checkpoint.right.y,
+      });
+    });
+  }
+
   function rotateEntity(entity: KmpEntity, rotation: Vec3) {
     patchSelectedEntity({ field: 'rotation', value: rotation }, entity.id);
   }
@@ -154,6 +225,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   function patchSelectedEntity(
     patch: ((kmp: KmpDocument, entity: KmpEntity) => Uint8Array) | { field: 'position' | 'rotation' | 'scale'; value: Vec3 },
     primaryId = selection.selectedIdRef.current,
+    enableFile?: RrConditionFile,
   ) {
     const currentTrack = trackRef.current;
     if (!currentTrack?.kmp || !primaryId) return;
@@ -180,8 +252,12 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
         current = { ...current, original: patch(current, entity) };
       }
     }
-    if (typeof patch !== 'function' && editSessionRef.current) applyTransientEditorChange(nextTrack);
-    else applyEditorChange(typeof patch !== 'function' ? materializeViewportInteractionTrack(currentTrack, nextTrack) : replaceCourseKmp(currentTrack, current.original));
+    if (typeof patch === 'function') {
+      if (current.original === currentTrack.kmp.original) return;
+      const updated = replaceCourseKmp(currentTrack, current.original);
+      applyEditorChange(enableFile ? setRrConditionFile(updated, enableFile, true) : updated);
+    } else if (editSessionRef.current) applyTransientEditorChange(nextTrack);
+    else applyEditorChange(materializeViewportInteractionTrack(currentTrack, nextTrack));
   }
 
   function selectMatchingObjects() {
@@ -196,6 +272,23 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   function applyAreaPatches(patches: GravityAreaPatch[]) {
     if (!track?.kmp || patches.length === 0) return;
     applyEditorChange(replaceCourseKmp(track, patchKmpAreaFields(track.kmp, patches)));
+  }
+
+  /** Adds a gravity field (an AREA of type 71 with its defaults) at `position`, as one step. */
+  function addGravityField(position: Vec3) {
+    if (!track?.kmp) return;
+    try {
+      const appended = parseKmp(appendKmpArea(track.kmp, position));
+      const entity = appended.entities.filter((candidate) => candidate.section === 'AREA').at(-1);
+      const record = entity ? gravityRecordFromEntity(entity) : null;
+      if (!entity || !record) throw new Error('Could not add the gravity field.');
+      const bytes = patchKmpAreaFields(appended, planAreaTypeChange(record, GRAVITY_AREA_TYPE));
+      const id = `AREA-${entity.index}`;
+      applyEditorChange(replaceCourseKmp(track, bytes), id, true, [id]);
+      setStatus(`Added a gravity field at ${position.x.toFixed(1)}, ${position.y.toFixed(1)}, ${position.z.toFixed(1)}.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** Adds a gravity gate after the given gate and selects it. */
@@ -214,8 +307,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   function selectArea(index: number) {
     const id = `AREA-${index}`;
     if (!track?.kmp?.entities.some((candidate) => candidate.id === id)) return;
-    selection.setSelectedId(id);
-    selection.setSelectedIds([id]);
+    selection.selectOnly(id);
   }
 
   function updateViewportTransformSelection(selectionTarget: ViewportTransformSelection, patch: Partial<BrresTransform>) {
@@ -278,7 +370,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
       const nextTrack = replaceCourseKmp(track, nextKmp);
       const newSelectedId = `POTI-${entity.routePoint.routeIndex}-${entity.routePoint.pointIndex + 1}`;
       applyEditorChange(nextTrack, newSelectedId, true, [newSelectedId]);
-      setStatus(`Added node to object route ${entity.routePoint.routeIndex}`);
+      setStatus(`Added node to object route ${entity.routePoint.routeIndex + 1}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
     }
@@ -292,11 +384,11 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
       let label: string;
       if (target.section === 'POTI') {
         const route = track.kmp.routes[target.routeIndex];
-        if (!route) throw new Error(`Cannot add POTI node: route ${target.routeIndex} is missing.`);
+        if (!route) throw new Error(`Cannot add a point to missing route ${target.routeIndex + 1}.`);
         const nextPointIndex = Math.max(0, Math.min(target.afterPointIndex + 1, route.points.length));
         nextKmp = appendKmpPotiPoint(track.kmp, target.routeIndex, target.afterPointIndex, position);
         newSelectedId = `POTI-${target.routeIndex}-${nextPointIndex}`;
-        label = `object route ${target.routeIndex} node`;
+        label = `object route ${target.routeIndex + 1} node`;
       } else {
         const graph = track.kmp.pathGraphs.find((candidate) => candidate.pointSection === target.section);
         const group = graph?.groups[target.groupIndex];
@@ -331,7 +423,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
       const routeIndex = Math.max(0, routedDoc.routes.length - 1);
       const nextTrack = replaceCourseKmp(track, patchKmpEntityRouteIndex(routedDoc, liveEntity, routeIndex));
       applyEditorChange(nextTrack, entity.id, true, [entity.id]);
-      setStatus(`Created movement path ${routeIndex} for ${entityLabel(entity)}.`);
+      setStatus(`Created movement path ${routeIndex + 1} for ${entityLabel(entity)}.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
     }
@@ -340,19 +432,10 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   function resetObjectBehavior(entity: KmpEntity) {
     if (!track?.kmp || entity.section !== 'GOBJ') return;
     try {
-      let nextDoc = track.kmp;
-      let liveEntity = nextDoc.entities.find((candidate) => candidate.id === entity.id);
+      const liveEntity = track.kmp.entities.find((candidate) => candidate.id === entity.id);
       if (!liveEntity) return;
-      nextDoc = parseKmp(patchKmpEntityRouteIndex(nextDoc, liveEntity, 0xffff));
-      liveEntity = nextDoc.entities.find((candidate) => candidate.id === entity.id);
-      if (!liveEntity) return;
-      for (let i = 0; i < 8; i++) {
-        nextDoc = parseKmp(patchKmpGobjSetting(nextDoc, liveEntity, i, 0));
-        liveEntity = nextDoc.entities.find((candidate) => candidate.id === entity.id);
-        if (!liveEntity) return;
-      }
-      nextDoc = parseKmp(patchKmpGobjPresenceFlags(nextDoc, liveEntity, 0x003f));
-      applyEditorChange(replaceCourseKmp(track, nextDoc.original), entity.id, true, [entity.id]);
+      const nextKmp = resetKmpGobjBehavior(track.kmp, liveEntity);
+      applyEditorChange(replaceCourseKmp(track, nextKmp), entity.id, true, [entity.id]);
       setStatus(`Reset ${entityLabel(entity)} to default object behavior.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
@@ -375,12 +458,11 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     const routeId = `POTI-${entity.routeIndex}-0`;
     const routeEntity = track.kmp.entities.find((candidate) => candidate.id === routeId);
     if (!routeEntity) {
-      setStatus(`Could not find movement path ${entity.routeIndex} for ${entityLabel(entity)}.`);
+      setStatus(`Could not find movement path ${entity.routeIndex + 1} for ${entityLabel(entity)}.`);
       return;
     }
-    selection.setSelectedId(routeId);
-    selection.setSelectedIds([routeId]);
-    setStatus(`Selected movement path ${entity.routeIndex} for ${entityLabel(entity)}.`);
+    selection.selectOnly(routeId);
+    setStatus(`Selected movement path ${entity.routeIndex + 1} for ${entityLabel(entity)}.`);
   }
 
   function applySafeFallingRockDefaults(entity: KmpEntity) {
@@ -434,7 +516,6 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     const deletable = selectedEntities.filter((entity) => entity.section !== 'STGI').sort(getDeletionOrder);
     if (deletable.length === 0) return;
     const label = deletable.length === 1 ? entityLabel(deletable[0]) : `${deletable.length} selected elements`;
-    if (!window.confirm(`Delete ${label}?`)) return;
     try {
       let current = track.kmp;
       let deletedCount = 0;
@@ -640,7 +721,6 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   /** Deletes a camera and renumbers every reference to it. */
   function deleteCameraEntry(index: number) {
     if (!track?.kmp) return;
-    if (!window.confirm(`Delete camera ${index}? Everything that points at a later camera is renumbered.`)) return;
     try {
       const result = deleteCamera(track.kmp, index);
       applyEditorChange(replaceCourseKmp(track, result.bytes), result.selectedId, true, result.selectedId ? [result.selectedId] : []);
@@ -702,11 +782,17 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   return {
     moveEntity,
     moveCheckpointEndpoint,
+    setCheckpoints3D,
+    patchCheckpointGate,
+    patchCheckpointMusic,
+    checkpointUpFromGravity,
+    snapCheckpointHeights,
     rotateEntity,
     scaleEntity,
     patchSelectedEntity,
     selectMatchingObjects,
     applyAreaPatches,
+    addGravityField,
     extendGravityChain,
     selectArea,
     updateViewportTransformSelection,

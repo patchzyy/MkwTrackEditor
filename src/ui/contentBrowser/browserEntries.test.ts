@@ -1,181 +1,249 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { NoclipBrresSummary } from '../../lib/noclipBrres';
-import type { CommonResourceArchive } from '../../lib/objflow';
-import type { TrackDocument } from '../../lib/track';
+import { LIBRARY_ASSET_DRAG_TYPE, type LibraryAsset } from '../../lib/assetLibrary';
+import { getObjFlowResourceNames, parseCommonResourceArchive } from '../../lib/objflow';
+import type { VisualArchiveInfo, VisualTextureInfo } from '../visual/visualArchive';
 import {
-  browserEntryDrag,
-  browserEntryFacts,
-  browserEntryHint,
-  browserFolderEntries,
+  MATERIAL_DRAG_TYPE,
   OBJECT_DRAG_TYPE,
   POINT_DRAG_TYPE,
+  TEXTURE_DRAG_TYPE,
+  browserEntryDetail,
+  browserEntryDrag,
+  buildLibraryEntries,
+  buildMarkerEntries,
+  buildObjectEntries,
+  buildPlacedOnlyObjectEntries,
+  buildTrackAssetEntries,
+  chosenObjectId,
+  matchesQuery,
+  objectResourceNames,
 } from './browserEntries';
-import { kmpPointCatalog, type BrowserFolder } from './browserFolders';
 
-const summary: NoclipBrresSummary = {
-  models: [{ name: 'itembox', nodes: 3, materials: 2, shapes: 4 }],
-  textures: [
-    { name: 'box', width: 64, height: 64, format: 'CMPR' },
-    { name: 'glow', width: 128, height: 64, format: 'RGB5A3' },
-  ],
-  previewDataUrl: 'data:image/png;base64,AA',
-  animations: { srt0: ['spin'], pat0: [], clr0: [], chr0: [], vis0: [], scn0: [] },
-};
+const objFlow = parseCommonResourceArchive(new Uint8Array(readFileSync('public/data/MarioKartWii/Race/Common.szs'))).objFlow;
 
-// ObjFlow resource names are normalised to `<name>.brres`, so that is the key both the
-// archive index and the parsed-summary map are looked up by.
-const commonArchive = {
-  byBaseName: new Map([['itembox.brres', {}]]),
-} as unknown as CommonResourceArchive;
+function texture(name: string, overrides: Partial<VisualTextureInfo> = {}): VisualTextureInfo {
+  return { name, width: 64, height: 64, format: 14, formatLabel: 'CMPR', mipCount: 1, byteLength: 2048, dataOffset: 0, dataCapacity: 2048, usedBy: [], ...overrides };
+}
 
-const track = {
-  brresSummaries: { './course_model.brres': summary },
-} as unknown as TrackDocument;
+function archive(path: string, role: VisualArchiveInfo['role'], models: Array<{ name: string; materials: string[][] }>, textures: VisualTextureInfo[] = []): VisualArchiveInfo {
+  return {
+    path,
+    label: path.replace(/\.brres$/, ''),
+    role,
+    byteLength: 1,
+    animations: [],
+    textures,
+    models: models.map((model) => ({
+      name: model.name,
+      materialCount: model.materials.length,
+      shapeCount: 1,
+      nodeCount: 1,
+      textureCount: 1,
+      triangleCount: 1200,
+      materials: model.materials.map((textures, index) => ({
+        index,
+        name: `mat_${model.name}_${index}`,
+        translucent: false,
+        blendModeLabel: 'None',
+        cullModeLabel: 'Both sides',
+        tevStageCount: 1,
+        texGenCount: 1,
+        indirectStageCount: 0,
+        alphaTestLabel: 'always',
+        depthWrite: true,
+        textures,
+        lightSetIndex: 0,
+        fogIndex: 0,
+      })),
+    })),
+  };
+}
 
-const context = { track, commonArchive, commonBrresSummaries: { 'itembox.brres': summary } };
-const emptyContext = { track: null, commonArchive: null, commonBrresSummaries: {} };
+describe('object tiles', () => {
+  const objects = buildObjectEntries(objFlow);
 
-const objectFolder: BrowserFolder = {
-  id: 'common',
-  group: 'objects',
-  label: 'All objects',
-  detail: '',
-  kind: 'object',
-  items: [
-    { objectId: 0x65, name: 'itembox', resources: 'itembox' },
-    {
-      id: 'asset-1',
-      source: 'sharedObjectDir',
-      trackFile: null,
-      trackLabel: 'Shared objects',
-      path: 'Object/kuribo.brres',
-      baseName: 'kuribo.brres',
-      kind: 'sharedObject',
-      objectId: null,
-      objectLabel: null,
-    },
-  ],
-};
-
-describe('browserFolderEntries', () => {
-  it('returns nothing for no folder', () => {
-    expect(browserFolderEntries(null, emptyContext)).toEqual([]);
+  it('has exactly one tile per object id, for every id in ObjFlow.bin', () => {
+    const ids = objects.flatMap((entry) => entry.variants.map((variant) => variant.objectId));
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const flow of objFlow.entries) expect(ids).toContain(flow.objectId);
   });
 
-  it('turns the KMP catalog into point entries', () => {
-    const folder: BrowserFolder = { id: 'kmp', group: 'trackData', label: 'Points and routes', detail: '', kind: 'kmp', items: kmpPointCatalog };
-    const entries = browserFolderEntries(folder, emptyContext);
-    expect(entries).toHaveLength(kmpPointCatalog.length);
-    expect(entries[0]).toMatchObject({ kind: 'point', label: 'Start Point', section: 'KTPT' });
-    expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
+  it('never shows two tiles with the same name or id', () => {
+    const names = objects.map((entry) => entry.name.toLowerCase());
+    expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
+    const tileIds = objects.map((entry) => entry.id);
+    expect(new Set(tileIds).size).toBe(tileIds.length);
   });
 
-  it('turns track asset paths into entries with a friendly name', () => {
-    const folder: BrowserFolder = { id: 'track', group: 'thisTrack', label: 'Track meshes', detail: '', kind: 'brres', items: ['./course_model.brres'] };
-    const [entry] = browserFolderEntries(folder, context);
-    expect(entry.kind).toBe('trackAsset');
-    expect(entry.label).not.toContain('./');
-    expect(entry.caption.length).toBeGreaterThan(0);
+  it('never shows the same model on two tiles', () => {
+    const tileByModel = new Map<string, string>();
+    for (const entry of objects) {
+      for (const variant of entry.variants) {
+        const flow = objFlow.byId.get(variant.objectId);
+        const models = flow ? getObjFlowResourceNames(flow).filter((name) => name.endsWith('.brres')).map((name) => name.toLowerCase()).sort().join(',') : '';
+        if (!models) continue;
+        const owner = tileByModel.get(models);
+        expect(owner ?? entry.id, `${models} is on ${owner} and ${entry.id}`).toBe(entry.id);
+        tileByModel.set(models, entry.id);
+      }
+    }
   });
 
-  it('separates game objects from course assets', () => {
-    const entries = browserFolderEntries(objectFolder, context);
-    expect(entries.map((entry) => entry.kind)).toEqual(['object', 'courseAsset']);
-    expect(entries[0]).toMatchObject({ label: 'Item Box', objectId: 0x65 });
-    expect(entries[1]).toMatchObject({ label: 'kuribo', objectId: null });
+  it('folds numbered and collision variants into one tile', () => {
+    const monty = objects.find((entry) => entry.variants.some((variant) => variant.objectId === 0x192))!;
+    expect(monty.name).toBe('Monty Mole');
+    expect(monty.variants.map((variant) => variant.objectId)).toEqual(expect.arrayContaining([0x192, 0x19a]));
+    const marioTree = objects.find((entry) => entry.variants.some((variant) => variant.objectId === 0x133))!;
+    expect(marioTree.variants.map((variant) => variant.label)).toEqual(['Standard', 'With collision']);
+    const itemBox = objects.find((entry) => entry.name === 'Item box')!;
+    expect(itemBox.variants[0].objectId).toBe(0x65);
+    expect(itemBox.variants.length).toBeGreaterThan(3);
+  });
+
+  it('drags the chosen variant', () => {
+    const marioTree = objects.find((entry) => entry.variants.some((variant) => variant.objectId === 0x133))!;
+    expect(browserEntryDrag(marioTree)).toEqual({ type: OBJECT_DRAG_TYPE, value: String(0x133) });
+    const chosen = new Map([[marioTree.family, 0x134]]);
+    expect(chosenObjectId(marioTree, chosen)).toBe(0x134);
+    expect(browserEntryDrag(marioTree, chosen)).toEqual({ type: OBJECT_DRAG_TYPE, value: String(0x134) });
+    // A stale choice that is not in the family falls back to the first member.
+    expect(chosenObjectId(marioTree, new Map([[marioTree.family, 0x65]]))).toBe(0x133);
+  });
+
+  it('says where an object is used', () => {
+    const goomba = objects.find((entry) => entry.name === 'Goomba')!;
+    expect(browserEntryDetail(goomba)).toMatch(/^Used in /);
+    const testSphere = objects.find((entry) => entry.name === 'Test sphere')!;
+    expect(browserEntryDetail(testSphere)).toBe('Not used on any retail track');
+  });
+
+  it('adds a tile for a placed id nothing else covers, once', () => {
+    const extra = buildPlacedOnlyObjectEntries([0x65, 0x4ff, 0x4ff], objects);
+    expect(extra.map((entry) => entry.variants[0].objectId)).toEqual([0x4ff]);
+    expect(extra[0].category).toBe('Other');
+  });
+
+  it('searches names, categories and variant names, not descriptions', () => {
+    const wiggler = objects.find((entry) => entry.name === 'Wiggler')!;
+    expect(matchesQuery(wiggler, 'tree')).toBe(false);
+    const goomba = objects.find((entry) => entry.name === 'Goomba')!;
+    expect(matchesQuery(goomba, 'goom')).toBe(true);
+    expect(matchesQuery(goomba, 'enemies goomba')).toBe(true);
+    expect(matchesQuery(goomba, 'kuribo')).toBe(false);
   });
 });
 
-describe('browserEntryDrag', () => {
-  it('drags a point by its section', () => {
-    const [point] = browserFolderEntries(
-      { id: 'kmp', group: 'trackData', label: '', detail: '', kind: 'kmp', items: [kmpPointCatalog[0]] },
-      emptyContext,
+describe('track asset tiles', () => {
+  const shared = texture('ef_sand');
+  const archives = [
+    archive('course_model.brres', 'course', [{ name: 'course', materials: [['road'], []] }], [texture('road'), shared]),
+    archive('vrcorn_model.brres', 'skybox', [{ name: 'vrcorn', materials: [['sky']] }], [texture('sky'), shared]),
+    archive('kuribo.brres', 'object', [{ name: 'kuribo', materials: [['kuribo_body']] }], [texture('kuribo_body')]),
+  ];
+  const { models, materials, textures } = buildTrackAssetEntries(archives, (name) => (name === 'kuribo' ? 'Goomba' : null));
+
+  it('names models the way players know them and leaves object models to the object tiles', () => {
+    expect(models.map((model) => model.name)).toEqual(['Track model', 'Skybox']);
+    expect(materials.find((material) => material.modelName === 'kuribo')?.summary).toContain('Material on Goomba');
+  });
+
+  it('assigns a shared model to its own object instead of an earlier secondary user', () => {
+    const nameFor = objectResourceNames(objFlow);
+    expect(nameFor('Press')).toBe('Factory press');
+    expect(nameFor('kuribo')).toBe('Goomba');
+  });
+
+  it('uses readable labels without changing the editable material or texture names', () => {
+    const source = archive('course_model.brres', 'course', [{ name: 'course', materials: [['ice_wall'], ['ice_wall']] }], [texture('ice_wall')]);
+    source.models[0].materials[0].name = 'Material.004';
+    source.models[0].materials[1].name = 'Material.005';
+    const result = buildTrackAssetEntries([source, source]);
+    expect(result.materials.map((entry) => entry.displayName)).toEqual(['Ice wall', 'Ice wall (Track model)']);
+    expect(result.textures[0].displayName).toBe('Ice wall');
+    expect(matchesQuery(result.materials[0], 'material.004')).toBe(true);
+    expect(matchesQuery(result.materials[0], 'ice wall')).toBe(true);
+    expect(JSON.parse(browserEntryDrag(result.materials[0])!.value).materialName).toBe('Material.004');
+    expect(JSON.parse(browserEntryDrag(result.textures[0])!.value).textureName).toBe('ice_wall');
+  });
+
+  it('compares the texture bytes at each offset before combining same-sized copies', () => {
+    const files = ['a.brres', 'b.brres', 'c.brres'].map((path, dataOffset) =>
+      archive(path, 'object', [], [texture('ice', { dataOffset, byteLength: 2 })]),
     );
-    expect(browserEntryDrag(point)).toEqual({ type: POINT_DRAG_TYPE, value: 'KTPT' });
+    const bytes = new Map([
+      ['a.brres', { bytes: new Uint8Array([1, 2]) }],
+      ['b.brres', { bytes: new Uint8Array([0, 1, 3]) }],
+      ['c.brres', { bytes: new Uint8Array([0, 0, 1, 2]) }],
+    ]);
+    const result = buildTrackAssetEntries(files, undefined, bytes);
+    expect(result.textures.map((entry) => entry.archives)).toEqual([['a.brres', 'c.brres'], ['b.brres']]);
+    expect(new Set(result.textures.map((entry) => entry.displayName)).size).toBe(2);
+    expect(JSON.parse(browserEntryDrag(result.textures[1])!.value).archivePath).toBe('b.brres');
   });
 
-  it('drags an object by its id', () => {
-    const [object] = browserFolderEntries(objectFolder, context);
-    expect(browserEntryDrag(object)).toEqual({ type: OBJECT_DRAG_TYPE, value: '101' });
+  it('lists every material once with its texture', () => {
+    expect(materials).toHaveLength(4);
+    expect(new Set(materials.map((material) => material.id)).size).toBe(4);
+    expect(materials[1].summary).toContain('flat colour');
   });
 
-  it('refuses to drag a course asset with no object id, and says so', () => {
-    const [, asset] = browserFolderEntries(objectFolder, context);
-    expect(browserEntryDrag(asset)).toBeNull();
-    expect(browserEntryHint(asset)).toContain('no placeable object id');
+  it('shows a texture shared by several files once', () => {
+    expect(textures.map((entry) => entry.name)).toEqual(['road', 'ef_sand', 'sky', 'kuribo_body']);
+    const sand = textures.find((entry) => entry.name === 'ef_sand')!;
+    expect(sand.archives).toEqual(['course_model.brres', 'vrcorn_model.brres']);
+    expect(browserEntryDetail(sand)).toBe('In 2 files of this track');
   });
 
-  it('refuses to drag a track asset file', () => {
-    const [entry] = browserFolderEntries(
-      { id: 'track', group: 'thisTrack', label: '', detail: '', kind: 'brres', items: ['./course_model.brres'] },
-      context,
-    );
-    expect(browserEntryDrag(entry)).toBeNull();
+  it('keeps same-named textures of different sizes apart', () => {
+    const result = buildTrackAssetEntries([
+      archive('a.brres', 'object', [], [texture('t', { width: 32 })]),
+      archive('b.brres', 'object', [], [texture('t', { width: 64 })]),
+    ]);
+    expect(result.textures).toHaveLength(2);
   });
 
-  it('tells the user a draggable entry is draggable', () => {
-    const [object] = browserFolderEntries(objectFolder, context);
-    expect(browserEntryHint(object)).toContain('drag into the viewport');
+  it('gives materials and textures a surface-drop payload', () => {
+    const drag = browserEntryDrag(materials[0])!;
+    expect(drag.type).toBe(MATERIAL_DRAG_TYPE);
+    expect(JSON.parse(drag.value)).toEqual({ archivePath: 'course_model.brres', modelName: 'course', materialIndex: 0, materialName: 'mat_course_0' });
+    const textureDrag = browserEntryDrag(textures[0])!;
+    expect(textureDrag.type).toBe(TEXTURE_DRAG_TYPE);
+    expect(JSON.parse(textureDrag.value)).toEqual({ archivePath: 'course_model.brres', textureName: 'road' });
+    expect(browserEntryDrag(models[0])).toBeNull();
+  });
+
+  it('skips archives that could not be read', () => {
+    const broken = { ...archive('bad.brres', 'object', [{ name: 'bad', materials: [] }]), error: 'nope' };
+    expect(buildTrackAssetEntries([broken]).models).toEqual([]);
   });
 });
 
-describe('browserEntryFacts', () => {
-  it('explains a point in plain language, with no section code as the value', () => {
-    const [point] = browserFolderEntries(
-      { id: 'kmp', group: 'trackData', label: '', detail: '', kind: 'kmp', items: [kmpPointCatalog[1]] },
-      emptyContext,
-    );
-    const facts = browserEntryFacts(point, emptyContext);
-    expect(facts.map((fact) => fact.label)).toEqual(['Kind', 'Category', 'How to place']);
-    // Singular and sentence-cased: this tile is one point, not the whole section.
-    expect(facts[0].value).toBe('Enemy route point');
+describe('markers and My Assets', () => {
+  it('drags markers with the section the viewport expects', () => {
+    const start = buildMarkerEntries().find((entry) => entry.section === 'KTPT')!;
+    expect(start.name).toBe('Start position');
+    expect(browserEntryDrag(start)).toEqual({ type: POINT_DRAG_TYPE, value: 'KTPT' });
   });
 
-  it('reports an object id in both hex and decimal, and which models are loaded', () => {
-    const [object] = browserFolderEntries(objectFolder, context);
-    const facts = browserEntryFacts(object, context);
-    expect(facts[0]).toEqual({ label: 'Object id', value: '0x65 (101)' });
-    expect(facts.find((fact) => fact.label === 'Available')?.value).toBe('All models are loaded');
-    expect(facts.find((fact) => fact.label === 'Model')?.value).toContain('4 shapes');
-    expect(facts.find((fact) => fact.label === 'Textures')?.value).toContain('largest 128x64 RGB5A3');
-    expect(facts.find((fact) => fact.label === 'Animations')?.value).toBe('1 SRT0');
+  const asset = (overrides: Partial<LibraryAsset> = {}): LibraryAsset => ({
+    id: 'a1',
+    name: 'Big tree',
+    fileName: 'big_tree.brres',
+    size: 40960,
+    addedAt: 0,
+    models: ['big_tree'],
+    textureCount: 3,
+    thumbnail: null,
+    ...overrides,
   });
 
-  it('reports how many of an object’s models are missing', () => {
-    const [object] = browserFolderEntries(objectFolder, emptyContext);
-    const facts = browserEntryFacts(object, emptyContext);
-    expect(facts.find((fact) => fact.label === 'Available')?.value).toBe('0 of 1 models loaded');
-  });
-
-  it('tells the user to import Common.szs for a built-in catalog object with no resources', () => {
-    const folder: BrowserFolder = {
-      id: 'featured',
-      group: 'objects',
-      label: 'Favourites',
-      detail: '',
-      kind: 'object',
-      items: [{ id: 0x65, label: 'Item Box', category: 'Gameplay' }],
-    };
-    const [object] = browserFolderEntries(folder, emptyContext);
-    const facts = browserEntryFacts(object, emptyContext);
-    expect(facts.find((fact) => fact.label === 'Available')?.value).toContain('Common.szs');
-  });
-
-  it('says outright when a course asset cannot be placed', () => {
-    const [, asset] = browserFolderEntries(objectFolder, context);
-    const facts = browserEntryFacts(asset, context);
-    expect(facts.find((fact) => fact.label === 'Object id')?.value).toContain('Not placeable');
-    expect(facts.find((fact) => fact.label === 'From')?.value).toBe('Shared objects');
-  });
-
-  it('describes a track asset with its own file name', () => {
-    const [entry] = browserFolderEntries(
-      { id: 'track', group: 'thisTrack', label: '', detail: '', kind: 'brres', items: ['./course_model.brres'] },
-      context,
-    );
-    const facts = browserEntryFacts(entry, context);
-    expect(facts.find((fact) => fact.label === 'File')?.value).toBe('course_model.brres');
-    expect(facts.some((fact) => fact.label === 'Model')).toBe(true);
+  it('drags library models and refuses archives without one', () => {
+    const [tree] = buildLibraryEntries([asset()]);
+    expect(tree.id).toBe('library:a1');
+    expect(browserEntryDrag(tree)).toEqual({ type: LIBRARY_ASSET_DRAG_TYPE, value: 'a1' });
+    expect(matchesQuery(tree, 'big_tree.brres')).toBe(true);
+    const [empty] = buildLibraryEntries([asset({ models: [] })]);
+    expect(browserEntryDrag(empty)).toBeNull();
   });
 });

@@ -22,6 +22,7 @@ import {
 } from '../../lib/kmp';
 import type { GravityAreaRecord } from '../../lib/gravityField';
 import type { PathInfo, ReferenceCounts } from '../../lib/kmpEdit';
+import { patchObjectCondition, patchRouteCondition } from '../../lib/rrConditions';
 import type { AreaInspectorResources } from '../areas/areaInspectorConfig';
 import type { ObjectOption } from '../objects/objectCatalog';
 import type { ObjectInspectorProfile } from '../objects/objectProfiles';
@@ -39,6 +40,8 @@ export function SelectedEntityInspector({
   objectOptions,
   objectVariantOptions,
   gravityRecords,
+  hasCollision = false,
+  checkpointBadLinks,
   actions,
 }: {
   entity: KmpEntity;
@@ -51,6 +54,10 @@ export function SelectedEntityInspector({
   objectVariantOptions: ObjectOption[];
   /** Every AREA as gravity records (gate links and chains span AREAs). */
   gravityRecords?: readonly (GravityAreaRecord | undefined)[];
+  /** The track has collision, so heights can be snapped to it. */
+  hasCollision?: boolean;
+  /** Names of the checkpoints the selected checkpoint links to where the game can lose drivers. */
+  checkpointBadLinks?: readonly string[];
   actions: KmpEditActions;
 }) {
   const { patchSelectedEntity } = actions;
@@ -70,6 +77,18 @@ export function SelectedEntityInspector({
   onMoveLater={entity.section === 'STGI' ? undefined : () => actions.moveSelectedEntity(1)}
   onChangeCheckpointEndpoint={(side, position) => actions.moveCheckpointEndpoint(entity, side, position)}
   onChangeCheckpointField={(field, value) => patchSelectedEntity((kmp, entity) => patchKmpCheckpointField(kmp, entity, field, value))}
+  checkpoint3D={
+    entity.checkpoint
+      ? {
+          onToggle3D: actions.setCheckpoints3D,
+          onChangeMusic: actions.patchCheckpointMusic,
+          onChangeGate: actions.patchCheckpointGate,
+          onUpFromGravity: actions.checkpointUpFromGravity,
+          onSnapHeights: hasCollision ? actions.snapCheckpointHeights : undefined,
+          badLinks: checkpointBadLinks,
+        }
+      : undefined
+  }
   onChangePointDeviation={(value) => patchSelectedEntity((kmp, entity) => patchKmpPointDeviation(kmp, entity, value))}
   onChangePathGroupLinks={actions.changePathGroupLinks}
   onSplitPathGroup={pathInfo && pathInfo.localIndex < pathInfo.groupSize - 1 ? actions.splitSelectedPathGroup : undefined}
@@ -100,7 +119,9 @@ export function SelectedEntityInspector({
   onChangeObjectId={(objectId) => patchSelectedEntity((kmp, entity) => patchKmpGobjObjectId(kmp, entity, objectId))}
   onChangeRouteIndex={(routeIndex) => patchSelectedEntity((kmp, entity) => patchKmpEntityRouteIndex(kmp, entity, routeIndex))}
   onChangeObjectSetting={(settingIndex, value) => patchSelectedEntity((kmp, entity) => patchKmpGobjSetting(kmp, entity, settingIndex, value))}
-  onChangePresenceFlags={(value) => patchSelectedEntity((kmp, entity) => patchKmpGobjPresenceFlags(kmp, entity, value))}
+  onChangePresenceFlags={(value, mask) => patchSelectedEntity((kmp, entity) => patchKmpGobjPresenceFlags(kmp, entity, value, mask))}
+  onChangeObjectCondition={(field, value) => patchSelectedEntity((kmp, entity) => patchObjectCondition(kmp, entity, field, value), entity.id, field === 'mode' && !value ? undefined : 'enable.cobj')}
+  onChangeRouteCondition={(mask, checked) => patchSelectedEntity((kmp, entity) => patchRouteCondition(kmp, entity, mask, checked), entity.id, 'enable.rgrp')}
   gravityRecords={gravityRecords}
   onApplyAreaPatches={actions.applyAreaPatches}
   onExtendGravityChain={entity.section === 'AREA' ? () => actions.extendGravityChain(entity) : undefined}

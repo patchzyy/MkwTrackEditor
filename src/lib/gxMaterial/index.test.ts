@@ -40,11 +40,8 @@ describe('gxMaterial barrel', () => {
     expect(doc.tevStages).toHaveLength(1);
     expect(doc.translucent).toBe(false);
 
-    // The default material is the same one-stage shader the "texture x vertex colour" preset
-    // describes, so opening a new material and looking at its graph shows exactly that.
-    const compiled = compileShaderGraph(SHADER_GRAPH_PRESETS[0].graph, doc);
-    expect(compiled.ok).toBe(true);
-    expect(compiled.tevStages).toEqual(doc.tevStages);
+    // The first look in the gallery compiles on it as it is.
+    expect(compileShaderGraph(SHADER_GRAPH_PRESETS[0].graph, doc).ok).toBe(true);
 
     // And it survives the trip through the graph editor untouched.
     const again = compileShaderGraph(decompileShader(doc), doc);

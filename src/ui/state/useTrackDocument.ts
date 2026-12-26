@@ -26,6 +26,8 @@ export interface EditorUrlParams {
 
 export interface TrackDocumentState extends EditorUrlParams {
   track: TrackDocument | null;
+  savedTrack: TrackDocument | null;
+  setSavedTrack: Dispatch<SetStateAction<TrackDocument | null>>;
   /**
    * Live progress of the track currently being read, or `null` when nothing is loading. The
    * viewport turns this into the loading overlay and continues the same bar with its own
@@ -43,21 +45,9 @@ export interface TrackDocumentState extends EditorUrlParams {
   courseAssetDb: CourseAssetDatabase | null;
   objFlow: CommonResourceArchive['objFlow'] | null;
   openFiles: (files: FileList | null) => Promise<void>;
-  /**
-   * Opens a track from bytes (the one way any track gets opened). `sourceId` pins the document's
-   * identity, which Create mode uses so that later in-place updates keep the viewport's scene.
-   * Resolves `true` once the document is in place, `false` when the load failed or was replaced.
-   */
-  openTrackBytes: (bytes: Uint8Array, fileName: string, options?: OpenTrackBytesOptions) => Promise<boolean>;
   importCommonArchive: (files: FileList | null) => Promise<void>;
   /** Wires the history stack in; called from the component body before any effect runs. */
   bindHistory: (history: EditorHistory) => void;
-}
-
-export interface OpenTrackBytesOptions {
-  brresSummaryLimit?: number;
-  /** Overrides the content fingerprint the loader computed. */
-  sourceId?: string;
 }
 
 function readUrlParam(name: string): string | null {
@@ -76,6 +66,7 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
   const smokeMode = smokeTrackUrl !== null;
 
   const [track, setTrack] = useState<TrackDocument | null>(null);
+  const [savedTrack, setSavedTrack] = useState<TrackDocument | null>(null);
   const [projectState, setProjectState] = useState<EditorProjectState | null>(null);
   const [commonArchive, setCommonArchive] = useState<CommonResourceArchive | null>(null);
   const [commonArchiveUrl, setCommonArchiveUrl] = useState<string | null>(null);
@@ -117,6 +108,7 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
   }
 
   function acceptLoadedTrack(loaded: TrackDocument, fileName: string) {
+    setSavedTrack(loaded);
     const history = historyRef.current;
     history?.applyEditorSnapshot({ track: loaded, selectedId: null, selectedIds: [] });
     history?.resetHistory();
@@ -128,32 +120,29 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
    * come through here. Reading happens in `trackLoad.worker.ts` when the browser has workers, so
    * the page keeps painting and the overlay's bar moves with real progress.
    */
-  async function openTrackBytes(bytes: Uint8Array, fileName: string, options: OpenTrackBytesOptions = {}): Promise<boolean> {
+  async function openTrackBytes(bytes: Uint8Array, fileName: string, brresSummaryLimit?: number) {
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
     setLoadProgress({ stage: 'fetching', label: `Opening ${fileName}`, fraction: 0 });
     try {
-      const { track: loadedTrack, projectState: loadedProjectState } = await loadTrack(bytes, fileName, {
-        brresSummaryLimit: options.brresSummaryLimit,
+      const { track: opened, projectState: loadedProjectState } = await loadTrack(bytes, fileName, {
+        brresSummaryLimit,
         signal: controller.signal,
         onProgress: (progress) => {
           if (!controller.signal.aborted) setLoadProgress(progress);
         },
       });
-      if (controller.signal.aborted) return false;
-      const opened = options.sourceId ? { ...loadedTrack, sourceId: options.sourceId } : loadedTrack;
-      // Seed the Model-mode project state the worker already built, and record which entry list
+      if (controller.signal.aborted) return;
+      // Seed the project state the worker already built, and record which entry list
       // it belongs to so the effect below leaves it alone.
       projectStateEntriesRef.current = opened.archiveEntries;
       setProjectState(loadedProjectState);
       acceptLoadedTrack(opened, fileName);
       void fillInModelPreviews(opened);
-      return true;
     } catch (error) {
-      if (controller.signal.aborted) return false;
+      if (controller.signal.aborted) return;
       setStatus(error instanceof Error ? error.message : String(error));
-      return false;
     } finally {
       if (loadAbortRef.current === controller) {
         loadAbortRef.current = null;
@@ -303,7 +292,7 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
         const pathName = new URL(url!, window.location.href).pathname;
         const fileName = decodeURIComponent(pathName.split('/').pop() || 'smoke.szs');
         if (cancelled) return;
-        await openTrackBytes(new Uint8Array(await response.arrayBuffer()), fileName, { brresSummaryLimit: 4 });
+        await openTrackBytes(new Uint8Array(await response.arrayBuffer()), fileName, 4);
       } catch (error) {
         if (!cancelled) {
           setLoadProgress(null);
@@ -354,26 +343,33 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
       return;
     }
     let cancelled = false;
-    async function parseCommonSummaries() {
-      const referencedResources = new Set(archive!.objFlow.entries.flatMap((entry) => getObjFlowResourceNames(entry).map((name) => name.toLowerCase())));
-      const brresEntries = archive!.resourceEntries
+    setCommonBrresSummaries({});
+    async function parseCommonSummaries(archive: CommonResourceArchive) {
+      const referencedResources = new Set(archive.objFlow.entries.flatMap((entry) => getObjFlowResourceNames(entry).map((name) => name.toLowerCase())));
+      const brresEntries = archive.resourceEntries
         .filter((entry) => entry.type === 'file' && entry.data && entry.path.toLowerCase().endsWith('.brres'))
         .sort((a, b) => scoreCommonPreviewResource(b, referencedResources) - scoreCommonPreviewResource(a, referencedResources))
         .slice(0, smokeMode ? 12 : undefined);
       const summaries: Record<string, NoclipBrresSummary> = {};
+      let lastUpdate = 0;
       for (const entry of brresEntries) {
-        if (cancelled || !entry.data) return;
+        if (cancelled) return;
+        if (!entry.data) continue;
         try {
           const key = entry.path.split('/').pop()?.toLowerCase() ?? entry.path.toLowerCase();
+          if (summaries[key]) continue;
           summaries[key] = await parseNoclipBrresSummary(entry.data);
-          if (!cancelled) setCommonBrresSummaries({ ...summaries });
+          if (!cancelled && performance.now() - lastUpdate >= 250) {
+            lastUpdate = performance.now();
+            setCommonBrresSummaries({ ...summaries });
+          }
         } catch {
           // Some object resources are special-purpose BRRES files; keep the browser usable if one fails.
         }
       }
       if (!cancelled) setCommonBrresSummaries(summaries);
     }
-    void parseCommonSummaries();
+    void parseCommonSummaries(archive);
     return () => {
       cancelled = true;
     };
@@ -423,6 +419,8 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
     smokeCommonUrl,
     smokeMode,
     track,
+    savedTrack,
+    setSavedTrack,
     trackRef,
     setTrack,
     loadProgress,
@@ -434,7 +432,6 @@ export function useTrackDocument({ setStatus }: { setStatus: Dispatch<SetStateAc
     courseAssetDb,
     objFlow,
     openFiles,
-    openTrackBytes,
     importCommonArchive,
     bindHistory,
   };

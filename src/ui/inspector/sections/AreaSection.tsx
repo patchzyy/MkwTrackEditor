@@ -1,13 +1,20 @@
+import { ArrowUpRight } from 'lucide-react';
 import { GRAVITY_AREA_TYPE, planAreaTypeChange, type GravityAreaPatch, type GravityAreaRecord } from '../../../lib/gravityField';
 import type { KmpAreaField, KmpEntity } from '../../../lib/kmp';
 import type { ReferenceCounts } from '../../../lib/kmpEdit';
-import { getAreaInspectorConfig, type AreaInspectorResources } from '../../areas/areaInspectorConfig';
+import { areaTypePickerOptions, getAreaInspectorConfig, getAreaTypeInfo, type AreaInspectorResources } from '../../areas/areaInspectorConfig';
 import { GravityFieldSection } from '../../areas/GravityFieldSection';
-import { NumberOptionSelect } from '../fields/NumberOptionSelect';
-import { ReferenceSelect } from '../fields/ReferenceSelect';
-import { areaShapeOptions, areaTypeOptions } from '../optionTables';
+import { useRrFeatures } from '../../rrFeatures';
+import { IconButton } from '../../components/Button';
+import { Select } from '../../components/Select';
+import { ChoiceRow, NumberRow, SegmentRow } from '../fields/rows';
+import { DetailsCategory, PropertyRow } from '../PropertySheet';
+import { useRecordTools } from '../recordToolsContext';
+import { useMixed } from '../selectionContext';
 import type { InspectorScope } from './scope';
-import { PropertyRow } from '../PropertySheet';
+
+const NONE = 0xff;
+const standardAreaTypes = areaTypePickerOptions.filter(({ value }) => value !== GRAVITY_AREA_TYPE);
 
 /** What the gravity field inspector needs: every AREA (gate links and chains span AREAs). */
 export interface AreaGravityProps {
@@ -18,9 +25,9 @@ export interface AreaGravityProps {
 }
 
 /**
- * Areas. The essentials are what the area does, what shape it is and what it points at; the
- * overlap priority and the spare tuning byte are Advanced. Gravity fields (type 71) reuse those
- * bytes for their own settings and get a dedicated section instead.
+ * Areas. Up front: what the area does (picked by meaning), its shape, and the one or two things
+ * that type points at, each named for what it means for that type. Overlap priority and settings
+ * the type does not read are Advanced. Gravity fields get their own controls.
  */
 export function AreaSection({
   entity,
@@ -39,195 +46,169 @@ export function AreaSection({
   areaInspectorResources: AreaInspectorResources;
   onChangeAreaField: (field: KmpAreaField, value: number) => void;
 } & AreaGravityProps) {
+  const tools = useRecordTools();
+  const rrFeatures = useRrFeatures();
+  const mixed = useMixed(entity);
   const area = entity.area;
   if (!area) return null;
-  const labels = getAreaInspectorConfig(area.type, areaInspectorResources);
+  const config = getAreaInspectorConfig(area.type, areaInspectorResources);
   const gravityRecord = gravityRecords?.[entity.index];
   const isGravity = area.type === GRAVITY_AREA_TYPE;
   const changeType = (type: number) => {
+    if (!rrFeatures && type === GRAVITY_AREA_TYPE) return;
     // Entering / leaving a gravity field rewrites the fields it repurposes.
     if (gravityRecord && onApplyAreaPatches && (isGravity || type === GRAVITY_AREA_TYPE)) onApplyAreaPatches(planAreaTypeChange(gravityRecord, type));
     else onChangeAreaField('type', type);
   };
-
-  if (scope === 'advanced' && isGravity) {
-    return (
-      <div className="propertyGrid">
-        <PropertyRow label="Overlap priority" help="Where gravity fields overlap, the higher number wins; ties keep the field a kart is already in.">
-          <input
-            aria-label="Overlap priority"
-            type="number"
-            min="0"
-            max="255"
-            value={area.priority}
-            onChange={(event) => {
-              const next = Number(event.currentTarget.value);
-              if (Number.isFinite(next)) onChangeAreaField('priority', Math.max(0, Math.min(0xff, Math.trunc(next))));
-            }}
-          />
-        </PropertyRow>
-      </div>
-    );
-  }
+  const clamp16 = (value: number) => Math.max(0, Math.min(0xffff, Math.trunc(value)));
 
   if (scope === 'advanced') {
     return (
-      <div className="propertyGrid">
-        <PropertyRow label="Overlap priority" help="When two areas overlap, the higher number wins.">
-          <input
-            aria-label="Overlap priority"
-            type="number"
-            min="0"
-            max="255"
-            value={area.priority}
-            onChange={(event) => {
-              const next = Number(event.currentTarget.value);
-              if (Number.isFinite(next)) onChangeAreaField('priority', Math.max(0, Math.min(0xff, Math.trunc(next))));
-            }}
-          />
-        </PropertyRow>
-        <label>
-          {labels?.setting2Label ?? 'Spare setting'}
-          <input
-            aria-label={labels?.setting2Label ?? 'Spare setting'}
-            type="number"
-            min="0"
-            max="65535"
-            value={area.setting2}
-            onChange={(event) => {
-              const next = Number(event.currentTarget.value);
-              if (Number.isFinite(next)) onChangeAreaField('setting2', Math.max(0, Math.min(0xffff, Math.trunc(next))));
-            }}
-          />
-        </label>
-      </div>
+      <>
+        <NumberRow
+          label="Overlap priority"
+          help={isGravity ? 'Where gravity fields overlap, the higher number wins; ties keep the field a kart is already in.' : 'Where two areas overlap, the higher number wins.'}
+          value={area.priority}
+          min={0}
+          max={255}
+          integer
+          defaultValue={0}
+          onChange={(next) => onChangeAreaField('priority', Math.max(0, Math.min(0xff, Math.trunc(next))))}
+        />
+        {!isGravity && (
+          <>
+            {!config.setting1Label && <NumberRow label="Setting 1 (raw)" value={area.setting1} min={0} max={0xffff} integer onChange={(next) => onChangeAreaField('setting1', clamp16(next))} />}
+            {!config.setting2Label && <NumberRow label="Setting 2 (raw)" value={area.setting2} min={0} max={0xffff} integer onChange={(next) => onChangeAreaField('setting2', clamp16(next))} />}
+            <NumberRow label="Type (raw)" value={area.type} min={0} max={255} integer onChange={(next) => changeType(Math.max(0, Math.min(0xff, Math.trunc(next))))} />
+          </>
+        )}
+      </>
     );
   }
 
-  const showGravity = isGravity && !!gravityRecord && !!gravityRecords && !!onApplyAreaPatches;
-  const typeRow = (
-    <div className="propertyGrid">
-      <label>
-        What it does
-        <select aria-label="What it does" value={area.type} onChange={(event) => changeType(Number(event.currentTarget.value))}>
-          {areaTypeOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {!showGravity && <AreaGenericFields entity={entity} referenceCounts={referenceCounts} labels={labels} onChangeAreaField={onChangeAreaField} />}
-    </div>
-  );
-  if (!showGravity || !gravityRecord || !gravityRecords || !onApplyAreaPatches) return typeRow;
+  const showGravity = rrFeatures && isGravity && !!gravityRecord && !!gravityRecords && !!onApplyAreaPatches;
   return (
     <>
-      {typeRow}
-      <GravityFieldSection
-        record={gravityRecord}
-        records={gravityRecords}
-        onApplyPatches={onApplyAreaPatches}
-        onExtendChain={onExtendGravityChain}
-        onSelectArea={onSelectArea}
-      />
+      <DetailsCategory name="Area">
+        <ChoiceRow label="Type" help={getAreaTypeInfo(area.type).summary} value={area.type} options={rrFeatures || isGravity ? areaTypePickerOptions : standardAreaTypes} mixed={mixed((candidate) => candidate.area?.type)} onChange={changeType} />
+        {isGravity && !rrFeatures && <p className="detailsNote">Turn on Retro Rewind in the top bar to edit this field.</p>}
+        {!isGravity && (
+          <>
+            <SegmentRow
+              label="Shape"
+              value={area.shape === 1 ? 'cylinder' : 'box'}
+              mixed={mixed((candidate) => candidate.area?.shape)}
+              options={[
+                { value: 'box', label: 'Box' },
+                { value: 'cylinder', label: 'Cylinder' },
+              ]}
+              onChange={(next) => onChangeAreaField('shape', next === 'cylinder' ? 1 : 0)}
+            />
+            {(config.cameraLabel || area.cameraIndex !== NONE) && (
+              <ReferenceRow
+                label={config.cameraLabel ?? 'Camera'}
+                value={area.cameraIndex}
+                count={referenceCounts.cameras}
+                itemLabel="Camera"
+                firstNumber={0}
+                onChange={(next) => onChangeAreaField('cameraIndex', next)}
+                onOpen={tools ? (index) => tools.onSelectEntity(`CAME-${index}`) : undefined}
+              />
+            )}
+            {(config.routeLabel || area.routeIndex !== NONE) && (
+              <ReferenceRow
+                label={config.routeLabel ?? 'Route'}
+                value={area.routeIndex}
+                count={referenceCounts.routes}
+                itemLabel="Route"
+                onChange={(next) => onChangeAreaField('routeIndex', next)}
+                onOpen={tools ? (index) => tools.onSelectEntity(`POTI-${index}-0`) : undefined}
+              />
+            )}
+            {(config.enemyLabel || area.enemyIndex !== NONE) && (
+              <ReferenceRow
+                label={config.enemyLabel ?? 'Driver route point'}
+                value={area.enemyIndex}
+                count={referenceCounts.enemyPoints}
+                itemLabel="Driver route point"
+                onChange={(next) => onChangeAreaField('enemyIndex', next)}
+                onOpen={tools ? (index) => tools.onSelectEntity(`ENPT-${index}`) : undefined}
+              />
+            )}
+            {config.setting1Label &&
+              (config.setting1Options?.length ? (
+                <ChoiceRow
+                  label={config.setting1Label}
+                  value={area.setting1}
+                  options={config.setting1Options}
+                  mixed={mixed((candidate) => candidate.area?.setting1)}
+                  onChange={(next) => onChangeAreaField('setting1', next)}
+                />
+              ) : (
+                <NumberRow label={config.setting1Label} value={area.setting1} min={0} max={0xffff} integer mixed={mixed((candidate) => candidate.area?.setting1)} onChange={(next) => onChangeAreaField('setting1', clamp16(next))} />
+              ))}
+            {config.setting2Label && (
+              <NumberRow
+                label={config.setting2Label}
+                unit={config.setting2Unit}
+                value={area.setting2}
+                min={0}
+                max={0xffff}
+                integer
+                mixed={mixed((candidate) => candidate.area?.setting2)}
+                onChange={(next) => onChangeAreaField('setting2', clamp16(next))}
+              />
+            )}
+          </>
+        )}
+      </DetailsCategory>
+      {showGravity && gravityRecord && gravityRecords && onApplyAreaPatches && (
+        <GravityFieldSection record={gravityRecord} records={gravityRecords} onApplyPatches={onApplyAreaPatches} onExtendChain={onExtendGravityChain} onSelectArea={onSelectArea} />
+      )}
     </>
   );
 }
 
-function AreaGenericFields({
-  entity,
-  referenceCounts,
-  labels,
-  onChangeAreaField,
+/** Picks another record by index, shown 1-based like the Outliner, with a link that selects it. */
+function ReferenceRow({
+  label,
+  value,
+  count,
+  itemLabel,
+  firstNumber = 1,
+  onChange,
+  onOpen,
 }: {
-  entity: KmpEntity;
-  referenceCounts: ReferenceCounts;
-  labels: ReturnType<typeof getAreaInspectorConfig>;
-  onChangeAreaField: (field: KmpAreaField, value: number) => void;
+  label: string;
+  value: number;
+  count: number;
+  itemLabel: string;
+  /** Cameras count from 0 everywhere else in the editor; the rest from 1. */
+  firstNumber?: number;
+  onChange: (value: number) => void;
+  onOpen?: (index: number) => void;
 }) {
-  const area = entity.area!;
+  const missing = value !== NONE && value >= count;
   return (
-    <>
-      <label>
-        Shape
-        <select aria-label="Shape" value={area.shape} onChange={(event) => onChangeAreaField('shape', Number(event.currentTarget.value))}>
-          {areaShapeOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
+    <PropertyRow label={label}>
+      <span className="propLink">
+        <Select label={label} value={value} onChange={(next) => onChange(Number(next))}>
+          <option value={NONE}>None</option>
+          {missing && (
+            <option value={value}>
+              {itemLabel} {value + firstNumber} (missing)
+            </option>
+          )}
+          {Array.from({ length: count }, (_, index) => (
+            <option key={index} value={index}>
+              {itemLabel} {index + firstNumber}
             </option>
           ))}
-        </select>
-      </label>
-      {(labels?.cameraLabel || area.cameraIndex !== 0xff) && (
-        <label>
-          {labels?.cameraLabel ?? 'Camera'}
-          <ReferenceSelect
-            label={labels?.cameraLabel ?? 'Camera'}
-            value={area.cameraIndex}
-            noneValue={0xff}
-            count={referenceCounts.cameras}
-            optionLabel="Camera"
-            onChange={(next) => onChangeAreaField('cameraIndex', next)}
-          />
-        </label>
-      )}
-      {(labels?.routeLabel || area.routeIndex !== 0xff) && (
-        <label>
-          {labels?.routeLabel ?? 'Path'}
-          <ReferenceSelect
-            label={labels?.routeLabel ?? 'Path'}
-            value={area.routeIndex}
-            noneValue={0xff}
-            count={referenceCounts.routes}
-            optionLabel="Path"
-            onChange={(next) => onChangeAreaField('routeIndex', next)}
-          />
-        </label>
-      )}
-      {(labels?.enemyLabel || area.enemyIndex !== 0xff) && (
-        <label>
-          {labels?.enemyLabel ?? 'Enemy route point'}
-          <ReferenceSelect
-            label={labels?.enemyLabel ?? 'Enemy route point'}
-            value={area.enemyIndex}
-            noneValue={0xff}
-            count={referenceCounts.enemyPoints}
-            optionLabel="Enemy route point"
-            onChange={(next) => onChangeAreaField('enemyIndex', next)}
-          />
-        </label>
-      )}
-      {(labels?.setting1Label || area.setting1 !== 0) && (
-        <label>
-          {labels?.setting1Label ?? 'Setting'}
-          {labels?.setting1Options?.length ? (
-            <NumberOptionSelect
-              label={labels.setting1Label ?? 'Setting'}
-              value={area.setting1}
-              options={labels.setting1Options}
-              onChange={(next) => onChangeAreaField('setting1', next)}
-            />
-          ) : (
-            <input
-              aria-label={labels?.setting1Label ?? 'Setting'}
-              type="number"
-              min="0"
-              max="65535"
-              value={area.setting1}
-              onChange={(event) => {
-                const next = Number(event.currentTarget.value);
-                if (Number.isFinite(next)) onChangeAreaField('setting1', Math.max(0, Math.min(0xffff, Math.trunc(next))));
-              }}
-            />
-          )}
-        </label>
-      )}
-      {labels?.notes?.map((note, index) => (
-        <p className="inspectorNote" key={`area-note-${area.type}-${index}`}>
-          {note}
-        </p>
-      ))}
-    </>
+        </Select>
+        {onOpen && value !== NONE && !missing && (
+          <IconButton size="sm" variant="ghost" icon={<ArrowUpRight size={13} />} tooltip={`Select ${itemLabel.toLowerCase()} ${value + firstNumber}`} onClick={() => onOpen(value)} />
+        )}
+      </span>
+    </PropertyRow>
   );
 }

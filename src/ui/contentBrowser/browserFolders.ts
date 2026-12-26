@@ -1,172 +1,226 @@
-import type { LibraryAsset } from '../../lib/assetLibrary';
-import { mapCourseAssetToPlaceable, type CourseAssetDatabase, type PlaceableCourseAssetRecord } from '../../lib/courseAssets';
-import type { AppendableKmpSection } from '../../lib/kmp';
-import type { CommonResourceArchive } from '../../lib/objflow';
-import type { TrackDocument } from '../../lib/track';
-import { friendlyTrackAssetName } from '../labels';
-import {
-  browserObjectTitle,
-  catalogId,
-  countAvailableResources,
-  isBrowsableObjectEntry,
-  isFeaturedObject,
-  objectCatalog,
-  objectSearchText,
-  type BrowserObject,
-} from '../objects/objectCatalog';
-import { comparePlaceableCourseAssetPriority, dedupePlaceableCourseAssetsForBrowser } from './browserAssetDedupe';
+/**
+ * The Content Browser's source tree. Every folder is a view over one set of entries; Favourites,
+ * Recently used and "In this track" are filters over the object tiles, never copies, so a tile
+ * never shows up twice in one folder and is the same tile wherever it appears.
+ */
 
-export type BrowserAssetItem = BrowserObject | PlaceableCourseAssetRecord;
-export type BrowserFolderId = 'featured' | 'kmp' | 'enemies' | 'nature' | 'gameplay' | 'props' | 'common' | 'track' | 'library';
+import { OBJECT_CATEGORIES } from '../objects/objectInfo';
+import { matchesQuery, type AssetType, type BrowserEntry, type LibraryEntry, type MarkerEntry, type MaterialEntry, type ModelEntry, type ObjectEntry, type TextureEntry } from './browserEntries';
 
-/** Top level of the folder tree. Folders hang off one of these. */
-export type BrowserGroupId = 'objects' | 'trackData' | 'thisTrack' | 'library';
+export interface BrowserSources {
+  objects: readonly ObjectEntry[];
+  markers: readonly MarkerEntry[];
+  models: readonly ModelEntry[];
+  materials: readonly MaterialEntry[];
+  textures: readonly TextureEntry[];
+  library: readonly LibraryEntry[];
+  /** Object family keys. */
+  favourites: ReadonlySet<string>;
+  /** Object family keys, most recent first. */
+  recent: readonly string[];
+  /** Object ids placed in the loaded track. */
+  placedObjectIds: ReadonlySet<number>;
+  /** True once a track is open, so "This track" folders show even while still empty. */
+  hasTrack: boolean;
+}
 
-export interface BrowserGroup {
-  id: BrowserGroupId;
+export type BrowserFolderIcon =
+  | 'objects'
+  | 'favourites'
+  | 'recent'
+  | 'placed'
+  | 'category'
+  | 'markers'
+  | 'track'
+  | 'models'
+  | 'materials'
+  | 'textures'
+  | 'library';
+
+export interface BrowserFolderNode {
+  id: string;
   label: string;
+  icon: BrowserFolderIcon;
+  count: number;
+  /** Object category for category folders, so the tree can show the category's own icon. */
+  category?: string;
+  children?: BrowserFolderNode[];
 }
 
-/** Root folders, in the order the tree shows them. */
-export const browserGroups: readonly BrowserGroup[] = [
-  { id: 'objects', label: 'Game Objects' },
-  { id: 'trackData', label: 'Track Data' },
-  { id: 'thisTrack', label: 'This Track' },
-  { id: 'library', label: 'My Assets' },
-];
+export const ROOT_FOLDERS = { objects: 'objects', markers: 'markers', track: 'track', library: 'library' } as const;
+export const DEFAULT_FOLDER_ID = 'objects';
 
-interface BrowserFolderBase {
-  id: BrowserFolderId;
-  group: BrowserGroupId;
-  label: string;
-  detail: string;
+const categoryFolderId = (category: string) => `objects/${category}`;
+const CATEGORY_ORDER: readonly string[] = [...OBJECT_CATEGORIES, 'Other'];
+
+const byName = (a: ObjectEntry, b: ObjectEntry) => a.name.localeCompare(b.name);
+
+/** Grouped by category (item boxes first, unused last), then by name. */
+function byCategoryThenName(a: ObjectEntry, b: ObjectEntry): number {
+  return CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category) || byName(a, b);
 }
 
-export type BrowserFolder =
-  | (BrowserFolderBase & { kind: 'kmp'; items: typeof kmpPointCatalog })
-  | (BrowserFolderBase & { kind: 'object'; items: BrowserAssetItem[] })
-  | (BrowserFolderBase & { kind: 'brres'; items: string[] })
-  | (BrowserFolderBase & { kind: 'library'; items: LibraryAsset[] });
-
-/** Search text for a library asset: its name, file name and model names. */
-export function libraryAssetSearchText(asset: LibraryAsset): string {
-  return [asset.name, asset.fileName, ...asset.models].join(' ').toLowerCase();
+function placedFamilies(sources: BrowserSources): ObjectEntry[] {
+  return sources.objects.filter((entry) => entry.variants.some((variant) => sources.placedObjectIds.has(variant.objectId))).sort(byName);
 }
 
-export const kmpPointCatalog: Array<{ section: AppendableKmpSection; label: string; category: string }> = [
-  { section: 'KTPT', label: 'Start Point', category: 'Track Data' },
-  { section: 'ENPT', label: 'Enemy Route Node', category: 'Routes' },
-  { section: 'ITPT', label: 'Item Route Node', category: 'Routes' },
-  { section: 'CKPT', label: 'Checkpoint Pair', category: 'Routes' },
-  { section: 'POTI', label: 'Movement Route', category: 'Routes' },
-  { section: 'CAME', label: 'Camera', category: 'Camera' },
-  { section: 'AREA', label: 'Area Trigger', category: 'Gameplay' },
-  { section: 'JGPT', label: 'Respawn Point', category: 'Gameplay' },
-  { section: 'CNPT', label: 'Cannon Point', category: 'Gameplay' },
-  { section: 'MSPT', label: 'Battle Finish Point', category: 'Battle' },
-];
-
-export function classifyObjectFolder(object: BrowserAssetItem): Exclude<BrowserFolderId, 'featured' | 'kmp' | 'common' | 'track'> {
-  const text = browserItemSearchText(object);
-  if (/(kuribo|goomba|choropu|pakkun|killer|wanwan|heyho|nokonoko|koopa|sanbo|crab|fish|enemy|boss)/.test(text)) return 'enemies';
-  if (/(tree|wood|bush|grass|flower|plant|leaf|palm|forest|kinoko|mushroom|cactus)/.test(text)) return 'nature';
-  if (/(item|lift|cannon|route|switch|gear|pendulum|flipper|jump|belt|panel|launcher|goal|sound|effect)/.test(text)) return 'gameplay';
-  return 'props';
+function recentFamilies(sources: BrowserSources): ObjectEntry[] {
+  const byFamily = new Map(sources.objects.map((entry) => [entry.family, entry]));
+  return [...new Set(sources.recent)].map((family) => byFamily.get(family)).filter((entry): entry is ObjectEntry => entry !== undefined);
 }
 
-export function isCourseAssetBrowserItem(object: BrowserAssetItem): object is PlaceableCourseAssetRecord {
-  return 'trackLabel' in object;
-}
-
-export function browserItemSearchText(object: BrowserAssetItem): string {
-  if (isCourseAssetBrowserItem(object)) {
-    return [object.objectLabel ?? object.baseName.replace(/\.brres$/i, ''), object.trackLabel, object.path, object.kind]
-      .join(' ')
-      .toLowerCase();
-  }
-  return objectSearchText(object);
-}
-
-/** Resolves the friendly display name for a GOBJ object id using the loaded ObjFlow table. */
-export function objectTitleForId(objFlow: CommonResourceArchive['objFlow'] | null, objectId: number): string {
-  const entry = objFlow?.byId.get(objectId);
-  return browserObjectTitle({ objectId, name: entry?.name ?? '', resources: entry?.resources ?? '' });
-}
-
-export function filterBrowserFolder(folder: BrowserFolder | null, query: string): BrowserFolder | null {
-  if (!folder) return null;
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return folder;
-  if (folder.kind === 'kmp') {
-    const items = folder.items.filter((item) => `${item.label} ${item.section} ${item.category}`.toLowerCase().includes(trimmed));
-    return { ...folder, detail: `${items.length} matching records`, items };
-  }
-  if (folder.kind === 'object') {
-    const items = folder.items.filter((item) => browserItemSearchText(item).includes(trimmed));
-    return { ...folder, detail: `${items.length} matching objects`, items };
-  }
-  if (folder.kind === 'library') {
-    const items = folder.items.filter((item) => libraryAssetSearchText(item).includes(trimmed));
-    return { ...folder, detail: `${items.length} matching custom models`, items };
-  }
-  const items = folder.items.filter((item) => item.toLowerCase().includes(trimmed));
-  return { ...folder, detail: `${items.length} matching track asset files`, items };
-}
-
-/** Builds the content browser's folder model from the loaded track and shared game assets. */
-export function buildBrowserFolders({
-  track,
-  objFlow,
-  commonArchive,
-  courseAssetDb,
-  libraryAssets = [],
-}: {
-  track: TrackDocument | null;
-  objFlow: CommonResourceArchive['objFlow'] | null;
-  commonArchive: CommonResourceArchive | null;
-  courseAssetDb: CourseAssetDatabase | null;
-  /** The user's own `.brres` files from IndexedDB; always shown, even when empty. */
-  libraryAssets?: LibraryAsset[];
-}): BrowserFolder[] {
-  const realObjectCatalog = objFlow
-    ? objFlow.entries
-        .filter((entry) => entry.name || entry.resources)
-        .filter((entry) => isBrowsableObjectEntry(entry))
-        .sort((a, b) => countAvailableResources(b, commonArchive) - countAvailableResources(a, commonArchive))
-    : [];
-  const objects: BrowserObject[] = (realObjectCatalog.length ? realObjectCatalog : objectCatalog).filter(
-    (object, index, list) => index === list.findIndex((candidate) => catalogId(candidate) === catalogId(object)),
-  );
-  const placeableCourseAssets = dedupePlaceableCourseAssetsForBrowser(
-    courseAssetDb?.assets
-      .filter((asset) => asset.kind === 'object' || asset.kind === 'sharedObject')
-      .map((asset) => mapCourseAssetToPlaceable(asset, objFlow, (objectId) => objectTitleForId(objFlow, objectId))) ?? [],
-    new Set(objects.map((object) => catalogId(object))),
-  ).sort((a, b) => comparePlaceableCourseAssetPriority(a, b));
-  const featured = objects.filter((object) => isFeaturedObject(object)).slice(0, 18);
-  const enemies = [...objects.filter((object) => classifyObjectFolder(object) === 'enemies'), ...placeableCourseAssets.filter((asset) => classifyObjectFolder(asset) === 'enemies')];
-  const nature = [...objects.filter((object) => classifyObjectFolder(object) === 'nature'), ...placeableCourseAssets.filter((asset) => classifyObjectFolder(asset) === 'nature')];
-  const gameplay = [...objects.filter((object) => classifyObjectFolder(object) === 'gameplay'), ...placeableCourseAssets.filter((asset) => classifyObjectFolder(asset) === 'gameplay')];
-  const props = [...objects.filter((object) => classifyObjectFolder(object) === 'props'), ...placeableCourseAssets.filter((asset) => classifyObjectFolder(asset) === 'props')];
-  const common = [...objects, ...placeableCourseAssets];
-  const trackAssets = track?.brresFiles.slice(0, 48) ?? [];
-  const folders: BrowserFolder[] = [
-    { id: 'featured', group: 'objects', label: 'Favourites', detail: `${featured.length} highlighted objects`, kind: 'object', items: featured },
-    { id: 'enemies', group: 'objects', label: 'Enemies', detail: `${enemies.length} common enemies`, kind: 'object', items: enemies },
-    { id: 'nature', group: 'objects', label: 'Nature', detail: `${nature.length} trees and foliage`, kind: 'object', items: nature },
-    { id: 'gameplay', group: 'objects', label: 'Gameplay', detail: `${gameplay.length} interactive objects`, kind: 'object', items: gameplay },
-    { id: 'props', group: 'objects', label: 'Scenery', detail: `${props.length} props and structures`, kind: 'object', items: props },
-    { id: 'common', group: 'objects', label: 'All objects', detail: `${common.length} placeable game objects`, kind: 'object', items: common },
-    { id: 'kmp', group: 'trackData', label: 'Points and routes', detail: `${kmpPointCatalog.length} editable track records`, kind: 'kmp', items: kmpPointCatalog },
-    { id: 'track', group: 'thisTrack', label: 'Track meshes', detail: track ? `${trackAssets.length} track asset files` : 'Load a track to list track assets', kind: 'brres', items: trackAssets },
-    {
-      id: 'library',
-      group: 'library',
-      label: 'Custom models',
-      detail: libraryAssets.length > 0 ? `${libraryAssets.length} custom models, kept in this browser` : 'Drop .brres files here to keep them in this browser',
-      kind: 'library',
-      items: libraryAssets,
-    },
+export function buildFolderTree(sources: BrowserSources): BrowserFolderNode[] {
+  const categoryFolders = CATEGORY_ORDER
+    .map((category) => ({ category, count: sources.objects.filter((entry) => entry.category === category).length }))
+    .filter(({ count }) => count > 0)
+    .map(({ category, count }): BrowserFolderNode => ({ id: categoryFolderId(category), label: category, icon: 'category', category, count }));
+  const objectFilters: BrowserFolderNode[] = [
+    { id: 'objects/favourites', label: 'Favourites', icon: 'favourites', count: sources.objects.filter((entry) => sources.favourites.has(entry.family)).length },
+    { id: 'objects/recent', label: 'Recently used', icon: 'recent', count: recentFamilies(sources).length },
   ];
-  return folders.filter((folder) => folder.items.length > 0 || folder.id === 'track' || folder.id === 'library');
+  if (sources.hasTrack) objectFilters.push({ id: 'objects/placed', label: 'In this track', icon: 'placed', count: placedFamilies(sources).length });
+
+  const tree: BrowserFolderNode[] = [
+    { id: ROOT_FOLDERS.objects, label: 'Objects', icon: 'objects', count: sources.objects.length, children: [...objectFilters, ...categoryFolders] },
+    { id: ROOT_FOLDERS.markers, label: 'Track markers', icon: 'markers', count: sources.markers.length },
+  ];
+  if (sources.hasTrack) {
+    const trackCount = sources.models.length + sources.materials.length + sources.textures.length;
+    tree.push({
+      id: ROOT_FOLDERS.track,
+      label: 'This track',
+      icon: 'track',
+      count: trackCount,
+      children: [
+        { id: 'track/models', label: 'Models', icon: 'models', count: sources.models.length },
+        { id: 'track/materials', label: 'Materials', icon: 'materials', count: sources.materials.length },
+        { id: 'track/textures', label: 'Textures', icon: 'textures', count: sources.textures.length },
+      ],
+    });
+  }
+  tree.push({ id: ROOT_FOLDERS.library, label: 'My Assets', icon: 'library', count: sources.library.length });
+  return tree;
+}
+
+/** Every folder id in the tree, depth first. */
+export function flattenFolderIds(tree: readonly BrowserFolderNode[]): string[] {
+  return tree.flatMap((node) => [node.id, ...flattenFolderIds(node.children ?? [])]);
+}
+
+export function findFolder(tree: readonly BrowserFolderNode[], id: string): BrowserFolderNode | null {
+  for (const node of tree) {
+    if (node.id === id) return node;
+    const child = findFolder(node.children ?? [], id);
+    if (child) return child;
+  }
+  return null;
+}
+
+/** Root-to-folder chain, for the breadcrumb. */
+export function folderPath(tree: readonly BrowserFolderNode[], id: string): BrowserFolderNode[] {
+  for (const node of tree) {
+    if (node.id === id) return [node];
+    const rest = folderPath(node.children ?? [], id);
+    if (rest.length > 0) return [node, ...rest];
+  }
+  return [];
+}
+
+/** The entries a folder shows, without search or type filters. */
+export function entriesInFolder(folderId: string, sources: BrowserSources): BrowserEntry[] {
+  switch (folderId) {
+    case 'all':
+      return [...sources.objects, ...sources.markers, ...sources.models, ...sources.materials, ...sources.textures, ...sources.library];
+    case ROOT_FOLDERS.objects:
+      return [...sources.objects].sort(byCategoryThenName);
+    case 'objects/favourites':
+      return sources.objects.filter((entry) => sources.favourites.has(entry.family)).sort(byName);
+    case 'objects/recent':
+      return recentFamilies(sources);
+    case 'objects/placed':
+      return placedFamilies(sources);
+    case ROOT_FOLDERS.markers:
+      return [...sources.markers];
+    case ROOT_FOLDERS.track:
+      return [...sources.models, ...sources.materials, ...sources.textures];
+    case 'track/models':
+      return [...sources.models];
+    case 'track/materials':
+      return [...sources.materials];
+    case 'track/textures':
+      return [...sources.textures];
+    case ROOT_FOLDERS.library:
+      return [...sources.library];
+  }
+  if (folderId.startsWith('objects/')) {
+    const category = folderId.slice('objects/'.length);
+    return sources.objects.filter((entry) => entry.category === category).sort(byName);
+  }
+  return [];
+}
+
+/**
+ * What the grid shows. A search looks through everything, like Unreal's content search from the
+ * root; the type filter narrows either.
+ */
+export function visibleEntries(folderId: string, sources: BrowserSources, query: string | TextureEntry, types: ReadonlySet<AssetType>): BrowserEntry[] {
+  if (typeof query !== 'string') {
+    return sources.materials.filter((material) => query.archives.includes(material.archivePath) && material.textures.includes(query.name));
+  }
+  const searching = query.trim().length > 0;
+  const base = entriesInFolder(searching ? 'all' : folderId, sources);
+  return base.filter((entry) => (types.size === 0 || types.has(entry.kind)) && (!searching || matchesQuery(entry, query)));
+}
+
+// Favourites and recents are per-browser preferences.
+
+const FAVOURITES_KEY = 'mkw.editor.browserFavourites.v2';
+const RECENT_KEY = 'mkw.editor.browserRecent.v2';
+export const RECENT_LIMIT = 24;
+
+export function parseStoredKeys(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const value = JSON.parse(raw);
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function readStoredFavourites(): string[] {
+  try {
+    return parseStoredKeys(window.localStorage.getItem(FAVOURITES_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export function readStoredRecent(): string[] {
+  try {
+    return parseStoredKeys(window.localStorage.getItem(RECENT_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export function storeFavourites(keys: Iterable<string>): void {
+  try {
+    window.localStorage.setItem(FAVOURITES_KEY, JSON.stringify([...keys]));
+  } catch {
+    // A preference; losing it is fine.
+  }
+}
+
+export function storeRecent(keys: readonly string[]): void {
+  try {
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(keys));
+  } catch {
+    // A preference; losing it is fine.
+  }
+}
+
+/** Moves a family to the front of the recent list. */
+export function pushRecent(recent: readonly string[], family: string): string[] {
+  return [family, ...recent.filter((key) => key !== family)].slice(0, RECENT_LIMIT);
 }

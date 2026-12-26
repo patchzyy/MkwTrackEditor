@@ -1,0 +1,698 @@
+/*
+ * The level editor's window: menu bar, main toolbar, viewport with the bottom drawer under it,
+ * the Outliner + Details column on the right, and the status bar. Laid out like Unreal 5.
+ */
+
+.shellApp {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) var(--status-bar-height);
+  width: 100%;
+  height: 100%;
+  overflow: clip;
+  background: var(--gutter);
+}
+
+.shellApp.isDragTarget::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 600;
+  border: 2px dashed var(--accent-border);
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ menu bar */
+
+.shellMenuBar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 28px;
+  padding: 0 var(--space-2);
+  background: var(--menubar);
+  border-bottom: 1px solid var(--gutter);
+  user-select: none;
+}
+
+.shellBrand {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+}
+
+.shellMenuTitle {
+  height: 22px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: default;
+}
+
+.shellMenuTitle:hover,
+.shellMenuTitle.isOpen {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.shellMenuTitle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.shellMenuBarTitle {
+  position: absolute;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: min(40%, max(0px, 100% - 500px));
+  overflow: hidden;
+  transform: translateX(-50%);
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.shellRrToggle {
+  margin-left: auto;
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+.shellRrToggle:has(:checked) .uiToggleLabel {
+  color: var(--accent);
+}
+
+.shellUnsavedDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+/* ------------------------------------------------------------ main toolbar */
+
+.shellToolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 var(--space-3);
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--gutter);
+}
+
+.shellToolbarSeparator {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 var(--space-1);
+  background: var(--border);
+}
+
+.shellToolbarSpacer {
+  flex: 1;
+}
+
+.shellToolbar .shellLapPreview {
+  flex: 0 0 88px;
+  width: 88px;
+}
+
+.shellDropdown.isToolActive {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.shellSplitButton {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.shellSplitButton > .shellPlayButton {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.shellSplitArrow {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid var(--gutter);
+}
+
+.shellPlayIcon {
+  color: var(--play);
+  fill: var(--play);
+}
+
+.shellPlayButton:hover .shellPlayIcon {
+  color: var(--play-hover);
+  fill: var(--play-hover);
+}
+
+.shellPlayMenu {
+  width: 280px;
+}
+
+.shellPlayMenuBody {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+}
+
+/* ------------------------------------------------------------ body */
+
+.shellFrame {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  gap: 1px;
+  background: var(--gutter);
+}
+
+.shellMain {
+  container: editor / inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 1px;
+}
+
+.shellViewport {
+  position: relative;
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.shellViewport > .viewport {
+  min-height: 0;
+}
+
+/* Splitters: a thin hit area over the 1px gutter. */
+.shellSplitter {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  background: transparent;
+}
+
+.shellSplitter::after {
+  content: '';
+  position: absolute;
+  background: transparent;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.shellSplitter:hover::after,
+.isResizing > .shellSplitter::after {
+  background: var(--accent);
+}
+
+.shellSplitterRow {
+  height: 0;
+  cursor: ns-resize;
+}
+
+.shellSplitterRow::after {
+  inset: -3px 0;
+}
+
+.shellSplitterColumn {
+  width: 0;
+  cursor: ew-resize;
+}
+
+.shellSplitterColumn::after {
+  inset: 0 -3px;
+}
+
+.shellSplitterColumn.isActive::after {
+  background: var(--accent);
+}
+
+/* ------------------------------------------------------------ tab strips */
+
+.shellTabStrip {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  gap: 1px;
+  height: var(--panel-header-height);
+  padding: 0 var(--space-1) 0 0;
+  background: var(--tab-strip);
+}
+
+.shellTab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-top: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.shellTab:hover {
+  background: var(--tab-hover);
+  color: var(--text);
+}
+
+.shellTab.isActive {
+  border-top-color: var(--accent);
+  background: var(--tab-active);
+  color: var(--text-strong);
+}
+
+.shellTab:focus-visible {
+  outline: none;
+  box-shadow: inset var(--focus-ring);
+}
+
+.shellTabBadge {
+  min-width: 18px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 16px;
+  text-align: center;
+}
+
+.shellTabBadge[data-tone='warning'] {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+.shellTabBadge[data-tone='error'] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.shellTabStripSpacer {
+  flex: 1;
+}
+
+.shellTabStrip > .uiIconButton,
+.shellPaneHeader > .uiIconButton {
+  align-self: center;
+}
+
+/* ------------------------------------------------------------ bottom drawer */
+
+.shellDrawer {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface-1);
+}
+
+.shellDrawer.isOpen {
+  min-height: var(--panel-header-height);
+}
+
+.shellDrawerBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shellDrawerBody[hidden] {
+  display: none;
+}
+
+/* Panels mounted in the drawer fill it rather than sizing themselves. */
+.shellDrawerBody > * {
+  flex: 1;
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------ right column */
+
+.shellSide {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  min-height: 0;
+  gap: 1px;
+  background: var(--gutter);
+}
+
+.shellPane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-1);
+}
+
+.shellOutlinerPane {
+  flex: 0 0 40%;
+}
+
+.shellOutlinerPane.isFolded {
+  flex: none;
+}
+
+.shellDetailsPane {
+  flex: 1;
+}
+
+.shellPaneHeader {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--panel-header-height);
+  padding: 0 var(--space-1) 0 0;
+  background: var(--tab-strip);
+}
+
+.shellPaneHeader.shellTabStrip {
+  align-items: stretch;
+}
+
+.shellPaneTitle {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-top: 2px solid var(--accent);
+  background: var(--tab-active);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: default;
+}
+
+.isFolded .shellPaneTitle {
+  border-top-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.shellPaneBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.shellPaneBody[hidden] {
+  display: none;
+}
+
+/* The collapsed right column: a thin rail that brings it back. */
+.shellSideRail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  width: 30px;
+  padding: var(--space-2) 0;
+  background: var(--surface-1);
+}
+
+/* ------------------------------------------------------------ status bar */
+
+.shellApp > .uiStatusBar {
+  grid-row: 4;
+}
+
+/* ------------------------------------------------------------ floating panels over the viewport */
+
+.shellFloating {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 20;
+  max-height: calc(100% - var(--space-6));
+  overflow: auto;
+}
+
+/* ------------------------------------------------------------ camera timeline intro shots */
+
+.shellIntroPanel {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 300px;
+  min-height: 0;
+  border-left: 1px solid var(--gutter);
+  background: var(--surface-1);
+}
+
+.shellIntroHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  height: var(--panel-header-height);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-strong);
+  font-size: var(--font-size-sm);
+}
+
+.shellIntroShots {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.shellIntroShot {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-1);
+  cursor: default;
+}
+
+.shellIntroShot:hover {
+  background: var(--surface-hover);
+}
+
+.shellIntroShot.isActive {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--surface-2);
+}
+
+.shellIntroShotHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.shellIntroShotName {
+  color: var(--text-strong);
+  font-size: var(--font-size-sm);
+}
+
+.shellIntroShotMeta {
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.shellIntroDuration {
+  width: 86px;
+}
+
+.shellIntroShotActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.shellIntroView {
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+}
+
+.shellIntroView:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  color: var(--text-strong);
+}
+
+.shellIntroView:disabled {
+  color: var(--text-disabled);
+}
+
+/* A status bar stat that opens something (the issue count). */
+.uiStatusStat.isButton {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.uiStatusStat.isButton:hover {
+  background: var(--surface-hover);
+}
+
+/* ------------------------------------------------------------ welcome card */
+
+.shellWelcome {
+  width: min(360px, calc(100% - var(--space-8)));
+  text-align: center;
+}
+
+.shellWelcome .uiWelcomeActions {
+  justify-content: center;
+}
+
+.shellWelcomeRecent {
+  display: grid;
+  gap: var(--space-1);
+  text-align: left;
+}
+
+.shellWelcomeRecentTitle {
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+}
+
+.shellWelcomeRecent ul {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shellWelcomeRecent button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+
+.shellWelcomeRecent button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.shellWelcomeRecent button:disabled {
+  color: var(--text-dim);
+}
+
+.shellWelcomeRecent button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------------ details extras */
+
+.shellCameraActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shellDetailsStack {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+@container editor (max-width: 640px) {
+  .viewportBar .viewportBarGroup:first-child .uiButtonLabel {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .viewportBar .viewportBarGroup .uiToolButton.has-caret {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+
+  .shellTab {
+    padding-inline: var(--space-3);
+  }
+}
+
+@container editor (max-width: 420px) {
+  .viewportBar .viewportBarGroup:first-child .uiButtonCaret,
+  .viewportBar .viewportBarGroup:last-child .uiToolbarSeparator,
+  .shellTabStrip .shellTab > svg {
+    display: none;
+  }
+  .viewportBar .viewportBarGroup .uiToolButton.has-caret {
+    padding-inline: 3px;
+  }
+}
+
+.shellApp .uiStatusStat[data-stat='selection'] .uiStatusStatValue {
+  max-width: 22vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 880px) {
+  .shellApp .uiStatusStat[data-stat='entities'] {
+    display: none;
+  }
+}

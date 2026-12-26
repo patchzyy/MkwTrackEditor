@@ -29,9 +29,12 @@ void ObjectKuribo::init() {
     m_animTimer = 0.0f;
     m_frameCount = 0;
 
-    auto *anmMgr = m_drawMdl->anmMgr();
-    anmMgr->playAnim(0.0f, m_animStep, 0);
-    m_maxAnimTimer = anmMgr->activeAnim(Render::AnmType::Chr)->frameCount();
+    m_maxAnimTimer = 60.0f;
+    if (m_drawMdl) {
+        auto *anmMgr = m_drawMdl->anmMgr();
+        anmMgr->playAnim(0.0f, m_animStep, 0);
+        m_maxAnimTimer = std::max(1.0f, static_cast<f32>(anmMgr->activeAnim(Render::AnmType::Chr)->frameCount()));
+    }
     m_nextStateId = 1;
 }
 
@@ -67,6 +70,7 @@ void ObjectKuribo::calcStateStub() {}
 /// @brief Called when the Goomba is changing direction.
 void ObjectKuribo::calcStateReroute() {
     if (m_railInterpolator->curPoint().setting[0] < m_currentFrame) {
+        m_walkingRight = !m_railInterpolator->isMovementDirectionForward();
         m_nextStateId = 1;
     }
 

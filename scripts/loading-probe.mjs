@@ -224,7 +224,7 @@ const runner = evaluate(`(async () => {
   const trackIsUp = () => {
     if (window.__mkwViewport) return window.__mkwViewport.listMeshes().length > 0;
     const pill = document.querySelector('.rendererStatus');
-    return !!pill && /Sigma|refreshed/.test(pill.textContent || '');
+    return pill?.dataset.ready === 'true';
   };
   const waitForTrack = async (timeoutMs = 120000) => {
     const until = performance.now() + timeoutMs;

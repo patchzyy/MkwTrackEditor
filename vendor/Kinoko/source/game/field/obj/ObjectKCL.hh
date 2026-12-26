@@ -12,6 +12,9 @@ public:
 
     /// KINOKO-PATCH(mkw-track-editor): see ObjectDrivable::hasCollisionFile.
     [[nodiscard]] bool hasCollisionFile() const override;
+    [[nodiscard]] bool hasCollision() const {
+        return m_objColMgr != nullptr;
+    }
 
     void createCollision() override;
     void calcCollisionTransform() override;
@@ -115,7 +118,7 @@ public:
             KCLTypeMask *maskOut, u32 timeOffset);
 
 protected:
-    ObjColMgr *m_objColMgr;
+    ObjColMgr *m_objColMgr = nullptr;
     EGG::Vector3f m_kclMidpoint;
     f32 m_bboxHalfSideLength;
     s32 m_lastMtxUpdateFrame;

@@ -26,7 +26,7 @@ const scriptFile = process.argv[3];
 const port = Number(process.env.PROBE_PORT ?? 9433);
 const [width, height] = (process.env.PROBE_SIZE ?? '1720x1000').split('x').map(Number);
 const edge = process.env.EDGE_PATH ?? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-/** Where the studio should be opened from: the top bar button, or a track archive. */
+/** Where the studio should be opened from: the Window menu, or a track archive. */
 const openMode = process.env.PROBE_STUDIO_OPEN ?? 'topbar';
 
 const child = spawn(edge, [
@@ -101,8 +101,7 @@ await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFac
 await send('Page.navigate', { url });
 await sleep(3000);
 
-// A track-archive session needs the track loaded and Model mode entered first; the plain session
-// only needs the app on screen.
+// A track session needs the course meshes loaded before a surface can be selected.
 if (openMode === 'track') {
   const trackReady = await evaluate(`(async () => {
     for (let i = 0; i < 240; i++) {
@@ -119,8 +118,7 @@ if (openMode === 'track') {
 
 const appReady = await evaluate(`(async () => {
   for (let i = 0; i < 120; i++) {
-    const button = [...document.querySelectorAll('button')].find((n) => n.textContent.trim() === 'Model Studio');
-    if (button) return true;
+    if (document.querySelector('.shellMenuBar')) return true;
     await new Promise((r) => setTimeout(r, 500));
   }
   return false;
@@ -163,6 +161,15 @@ const runner = evaluate(`(async () => {
   const q = window.__q, qa = window.__qa, clickText = window.__clickText;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const mkw = window.__mkwViewport ?? null;
+  // Window > Model Studio, the way a user opens it; Window > Material Editor needs a picked surface.
+  const openStudio = async (item = 'Model Studio') => {
+    const windowMenu = [...document.querySelectorAll('.shellMenuTitle')].find((n) => n.textContent.trim() === 'Window');
+    windowMenu?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+    await sleep(300);
+    const entry = [...document.querySelectorAll('.uiMenuItem')].find((n) => n.textContent.trim().startsWith(item));
+    entry?.click();
+    return !!entry;
+  };
   const waitForStudio = async () => {
     for (let i = 0; i < 240; i++) {
       if (window.__mkwStudio && window.__mkwStudio.ready()) return window.__mkwStudio;

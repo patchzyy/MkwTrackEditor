@@ -1,0 +1,84 @@
+/* Viewport toolbar: two floating groups across the top edge, like Unreal's level viewport. */
+.viewportBar {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  right: var(--space-3);
+  z-index: 4;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  pointer-events: none;
+}
+
+.viewportBarGroup {
+  flex-wrap: wrap;
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+}
+
+.viewportBarGroup .uiToolButton {
+  height: 26px;
+}
+
+.viewportBarGroup .uiToolButton:not(.uiToolButton--labelled):not(.has-caret) {
+  width: 26px;
+}
+
+/* Popovers here read as menus: flush rows, no inner padding. */
+.viewportMenu .uiPopover {
+  min-width: 210px;
+  padding: 4px 0;
+}
+
+.viewportMenuEmpty {
+  padding: 4px var(--space-3);
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+}
+
+.viewportSpeedField {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 4px var(--space-3);
+}
+
+.viewportSpeedField input {
+  flex: 1 1 auto;
+  accent-color: var(--accent);
+}
+
+.viewportSpeedField output {
+  min-width: 2ch;
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Mode overlays sit under the toolbar on the right. */
+.viewport .viewportTopRightStack {
+  top: calc(var(--space-3) + 40px);
+}
+
+.viewportGameViewBadge {
+  position: absolute;
+  top: calc(var(--space-3) + 40px);
+  left: 50%;
+  z-index: 3;
+  padding: 3px var(--space-4);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  color: var(--accent-text);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-1);
+  backdrop-filter: blur(10px);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transform: translateX(-50%);
+  pointer-events: none;
+}

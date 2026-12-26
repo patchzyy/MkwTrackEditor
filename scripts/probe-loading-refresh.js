@@ -28,11 +28,7 @@ const watch = (async () => {
 })();
 
 resetGaps();
-const clicked = clickText('Refresh') || !!(qa('button').find((b) => /refresh/i.test(b.getAttribute('aria-label') || b.title || '')) || {}).click;
-if (!clicked) {
-  const button = qa('button').find((b) => /refresh/i.test(b.textContent || b.getAttribute('aria-label') || b.title || ''));
-  if (button) button.click();
-}
+window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', ctrlKey: true, altKey: true, bubbles: true }));
 
 await sleep(400);
 if (samples.length > 0) await shot(`${window.__probePrefix}-01-refresh-progress`);

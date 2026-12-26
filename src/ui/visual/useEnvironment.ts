@@ -9,7 +9,7 @@
 //    history step.
 //  - A look preset is the same thing at once: a draft of several files, committed immediately.
 import { useCallback, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { patchKmpStageField, patchKmpStageFlareColor, type KmpDocument } from '../../lib/kmp';
+import { patchKmpStageField, patchKmpStageFlareColor, type KmpDocument, type KmpStageField } from '../../lib/kmp';
 import {
   createDefaultBblm,
   createDefaultBdof,
@@ -122,8 +122,8 @@ export function useEnvironment({ track, trackRef, history, selection, setStatus 
   const [draftVersion, setDraftVersion] = useState(0);
 
   // --- the files as the track was opened, for "Original" and the presets -----------------------
-  const originalRef = useRef<{ key: string; files: Map<string, FileWrite> } | null>(null);
-  const trackKey = track ? `${track.sourceId ?? ''}|${track.fileName}` : null;
+  const originalRef = useRef<{ key: string | TrackDocument['archiveLayout']; files: Map<string, FileWrite> } | null>(null);
+  const trackKey = track ? track.archiveLayout ?? `${track.sourceId ?? ''}|${track.fileName}` : null;
   if (track && trackKey !== null && originalRef.current?.key !== trackKey) {
     const files = new Map<string, FileWrite>();
     for (const entry of track.archiveEntries) {
@@ -447,6 +447,31 @@ export function useEnvironment({ track, trackRef, history, selection, setStatus 
     [history, selection, setStatus, trackRef],
   );
 
+  /**
+   * Any track-wide setting (laps, grid, speed, sun flare): patches the one track-settings record
+   * and records one undo step.
+   */
+  const patchStage = useCallback(
+    (fields: Partial<Record<KmpStageField, number>>, flare: Partial<Record<number, number>>, message: string) => {
+      const current = trackRef.current;
+      const kmp: KmpDocument | undefined = current?.kmp;
+      const entity = kmp?.entities.find((candidate) => candidate.section === 'STGI');
+      if (!current || !kmp || !entity) return;
+      let doc = kmp;
+      for (const [field, value] of Object.entries(fields) as Array<[KmpStageField, number | undefined]>) {
+        if (value !== undefined && value !== entity.stage?.[field]) doc = { ...doc, original: patchKmpStageField(doc, entity, field, value) };
+      }
+      for (const [channel, value] of Object.entries(flare)) {
+        if (value !== undefined && value !== entity.stage?.flareColor[Number(channel)]) doc = { ...doc, original: patchKmpStageFlareColor(doc, entity, Number(channel), value) };
+      }
+      if (doc.original === kmp.original) return;
+      history.applyEditorChange(replaceCourseKmp(current, doc.original), selection.selectedIdRef.current, true, selection.selectedIdsRef.current);
+      setStatus(message);
+    },
+    [history, selection, setStatus, trackRef],
+  );
+  const stageEntity = useMemo(() => track?.kmp?.entities.find((candidate) => candidate.section === 'STGI') ?? null, [track?.kmp]);
+
   const hasDraft = draftVersion > 0 && draftRef.current.size > 0;
 
   return {
@@ -463,6 +488,8 @@ export function useEnvironment({ track, trackRef, history, selection, setStatus 
     activePreset,
     stageInfo,
     commitStage,
+    stageEntity,
+    patchStage,
     sameColor,
   };
 }

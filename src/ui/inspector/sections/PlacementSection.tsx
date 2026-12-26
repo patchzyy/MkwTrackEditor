@@ -1,53 +1,45 @@
 import type { KmpEntity, Vec3 } from '../../../lib/kmp';
-import { VectorInputs } from '../fields/VectorInputs';
-import type { KmpRecordSummary } from '../recordSummary';
+import { VectorRow } from '../fields/rows';
+import { DetailsCategory } from '../PropertySheet';
+import { useMixed } from '../selectionContext';
+import { useRrFeatures } from '../../rrFeatures';
+
+const ZERO: Vec3 = { x: 0, y: 0, z: 0 };
+const ONE: Vec3 = { x: 1, y: 1, z: 1 };
 
 /**
- * Where the record sits in the world. Every placed record starts with this, in the same
- * order, so the inspector reads the same whatever is selected.
- *
- * Checkpoints are the exception: their "position" is the pair of endpoints, so the plain
- * position row moves into Advanced (see `recordSummary`) and `CheckpointSection` shows the
- * endpoints instead.
+ * Location, Rotation and Scale with coloured X / Y / Z, always the first category for anything
+ * that sits in the world. With several things selected, a change moves each of them by the same
+ * amount.
  */
-export function PlacementSection({
+export function TransformCategory({
   entity,
-  summary,
-  showPosition = true,
+  showLocation = true,
+  showRotation = true,
   onChangePosition,
   onChangeRotation,
   onChangeScale,
 }: {
   entity: KmpEntity;
-  summary: KmpRecordSummary;
-  showPosition?: boolean;
+  showLocation?: boolean;
+  showRotation?: boolean;
   onChangePosition: (position: Vec3) => void;
   onChangeRotation: (rotation: Vec3) => void;
   onChangeScale: (scale: Vec3) => void;
 }) {
-  if (!summary.hasPosition && !summary.hasRotation && !summary.hasScale) return null;
-  const wantsPosition = showPosition && summary.hasPosition;
-  if (!wantsPosition && !summary.hasRotation && !summary.hasScale) return null;
+  const mixed = useMixed(entity);
+  const rrFeatures = useRrFeatures();
+  const hasLocation = showLocation && entity.section !== 'STGI';
+  const hasRotation = showRotation && entity.rotation !== undefined;
+  const hasScale = entity.scale !== undefined;
+  if (!hasLocation && !hasRotation && !hasScale) return null;
   return (
-    <div className="propertyGrid">
-      {wantsPosition && (
-        <label>
-          Position
-          <VectorInputs value={entity.position} onChange={onChangePosition} />
-        </label>
+    <DetailsCategory name="Transform">
+      {hasLocation && <VectorRow label="Location" value={entity.position} step={10} mixed={mixed((e) => e.position)} onChange={onChangePosition} />}
+      {hasRotation && entity.rotation && (
+        <VectorRow label="Rotation" unit="°" help={entity.respawn && rrFeatures ? 'X and Z tilt the respawn inside a gravity field. Y sets the driving direction.' : undefined} value={entity.rotation} step={1} defaultValue={ZERO} mixed={mixed((e) => e.rotation)} onChange={onChangeRotation} />
       )}
-      {summary.hasRotation && entity.rotation && (
-        <label>
-          Rotation
-          <VectorInputs value={entity.rotation} onChange={onChangeRotation} />
-        </label>
-      )}
-      {summary.hasScale && entity.scale && (
-        <label>
-          Size
-          <VectorInputs value={entity.scale} onChange={onChangeScale} step={0.1} />
-        </label>
-      )}
-    </div>
+      {hasScale && entity.scale && <VectorRow label="Scale" value={entity.scale} step={0.05} defaultValue={ONE} mixed={mixed((e) => e.scale)} onChange={onChangeScale} />}
+    </DetailsCategory>
   );
 }

@@ -71,11 +71,6 @@ export function expandBoundsByPoint(bounds: Bounds3, x: number, y: number, z: nu
   if (z > bounds.max[2]) bounds.max[2] = z;
 }
 
-export function expandBoundsByBounds(bounds: Bounds3, other: Bounds3): void {
-  expandBoundsByPoint(bounds, other.min[0], other.min[1], other.min[2]);
-  expandBoundsByPoint(bounds, other.max[0], other.max[1], other.max[2]);
-}
-
 export function boundsCenter(bounds: Bounds3): Vec3Tuple {
   return [
     (bounds.min[0] + bounds.max[0]) * 0.5,
@@ -108,6 +103,15 @@ function cross(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
 export function framingViewOffsetDirection(yaw: number, pitch: number): Vec3Tuple {
   const cosPitch = Math.cos(pitch);
   return normalize([Math.sin(yaw) * cosPitch, Math.sin(pitch), Math.cos(yaw) * cosPitch]);
+}
+
+/** The Mushroom Gorge tree extends far below the road. Frame the cap and upper stem. */
+export function thumbnailFocusBounds(modelName: string, bounds: Bounds3): Bounds3 {
+  if (modelName.toLowerCase() !== 'kinokot1') return bounds;
+  const { min, max } = bounds;
+  const diameter = Math.max(max[0] - min[0], max[2] - min[2]);
+  if (diameter <= 0 || max[1] - min[1] < diameter * 2) return bounds;
+  return { min: [min[0], max[1] - diameter * 0.6, min[2]], max };
 }
 
 /**
@@ -156,4 +160,33 @@ export function computeStudioFraming(bounds: Bounds3, options: StudioFramingOpti
   const far = distance + halfDepth * 1.05 + Math.max(radius, 1e-4);
 
   return { eye, target: center, up, near, far, fovY, aspect, distance, radius };
+}
+
+export interface PixelRect {
+  x: number;
+  y: number;
+  side: number;
+}
+
+/**
+ * The square of a `size`-pixel render to keep so the drawn pixels (`minX..maxX`, `minY..maxY`,
+ * inclusive) fill the picture with a little margin. Header bounding boxes are often larger than
+ * the mesh or off-centre; cropping to what was actually drawn fixes both. `maxZoom` caps how far
+ * a tiny model is blown up.
+ */
+export function cropToDrawnPixels(
+  drawn: { minX: number; minY: number; maxX: number; maxY: number },
+  size: number,
+  { margin = 0.08, maxZoom = 3 }: { margin?: number; maxZoom?: number } = {},
+): PixelRect {
+  const width = drawn.maxX - drawn.minX + 1;
+  const height = drawn.maxY - drawn.minY + 1;
+  if (width <= 0 || height <= 0) return { x: 0, y: 0, side: size };
+  const side = Math.min(size, Math.max(Math.ceil(Math.max(width, height) * (1 + margin * 2)), Math.ceil(size / maxZoom)));
+  const clamp = (start: number) => Math.min(Math.max(0, Math.round(start)), size - side);
+  return {
+    x: clamp((drawn.minX + drawn.maxX + 1) / 2 - side / 2),
+    y: clamp((drawn.minY + drawn.maxY + 1) / 2 - side / 2),
+    side,
+  };
 }

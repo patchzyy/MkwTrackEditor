@@ -1,73 +1,68 @@
 import type { KmpEntity } from '../../../lib/kmp';
 import type { ObjectOption } from '../../objects/objectCatalog';
-import { formatPresenceFlagsHex } from '../../objects/objectProfiles';
+import { formatPresenceFlagsHex, type ObjectInspectorProfile } from '../../objects/objectProfiles';
+import { NumberRow } from '../fields/rows';
 import { ObjectIdSelect } from '../fields/ObjectIdSelect';
+import { objectSettingFields } from '../objectSettings/objectSettingSchemas';
+import { ObjectSettingsFields } from '../objectSettings/ObjectSettingsFields';
 import { PropertyRow } from '../PropertySheet';
 
 /**
- * The raw object record: the type picker over every id in the game, the eight setting slots as
- * numbers, and the presence bit mask. Rendered only inside the inspector's single Advanced
- * disclosure — the friendly equivalents are in `ObjectSetupSection`.
+ * The raw object record, for the Advanced category: the type picker over every object in the
+ * game, the technical settings (ids, overrides), the eight raw setting slots and the presence
+ * bit mask. Slots that no named setting explains are labelled as such.
  */
 export function AdvancedObjectSection({
   entity,
+  objectProfile,
   objectOptions,
   onChangeObjectId,
   onChangeObjectSetting,
   onChangePresenceFlags,
 }: {
   entity: KmpEntity;
+  objectProfile?: ObjectInspectorProfile | null;
   objectOptions: ObjectOption[];
   onChangeObjectId: (objectId: number) => void;
   onChangeObjectSetting: (settingIndex: number, value: number) => void;
   onChangePresenceFlags: (value: number) => void;
 }) {
   if (entity.objectId === undefined && !entity.objectSettings && entity.presenceFlags === undefined) return null;
+  const named = objectSettingFields(objectProfile?.title, entity.objectId);
   return (
-    <div className="propertyGrid">
+    <>
       {entity.objectId !== undefined && (
-        <PropertyRow label="Object type" help={`Object id ${entity.objectId} (0x${entity.objectId.toString(16).toUpperCase()})`}>
+        <PropertyRow label="Object type" help={`Object id ${entity.objectId} (0x${entity.objectId.toString(16).toUpperCase()}). Changing it turns this into a different object.`} wide>
           <ObjectIdSelect value={entity.objectId} options={objectOptions} onChange={onChangeObjectId} />
         </PropertyRow>
       )}
-      {entity.objectSettings && (
-        <label>
-          Raw setting slots
-          <div className="settingInputs">
-            {entity.objectSettings.map((setting, index) => (
-              <input
-                key={index}
-                aria-label={`Setting ${index + 1}`}
-                title={`Setting ${index + 1}`}
-                type="number"
-                min="0"
-                max="65535"
-                value={setting}
-                onChange={(event) => {
-                  const value = Number(event.currentTarget.value);
-                  if (Number.isFinite(value)) onChangeObjectSetting(index, Math.max(0, Math.min(0xffff, Math.trunc(value))));
-                }}
-              />
-            ))}
-          </div>
-        </label>
-      )}
-      {entity.presenceFlags !== undefined && (
-        <PropertyRow label="Presence flags" help={`${formatPresenceFlagsHex(entity.presenceFlags)}. Only the bottom three bits matter in vanilla Mario Kart Wii.`}>
-          <input
-            className="routeInput"
-            aria-label="Presence flags"
-            type="number"
-            min="0"
-            max="65535"
-            value={entity.presenceFlags}
-            onChange={(event) => {
-              const value = Number(event.currentTarget.value);
-              if (Number.isFinite(value)) onChangePresenceFlags(Math.max(0, Math.min(0xffff, Math.trunc(value))));
-            }}
+      {objectProfile && <ObjectSettingsFields scope="advanced" entity={entity} objectProfile={objectProfile} onChangeObjectSetting={onChangeObjectSetting} />}
+      {entity.objectSettings?.map((setting, index) => {
+        const meaning = named.find((field) => field.index === index);
+        return (
+          <NumberRow
+            key={index}
+            label={`Raw slot ${index + 1}`}
+            help={meaning ? `Stored value behind "${meaning.label}".` : 'Not used by this object as far as the editor knows.'}
+            value={setting}
+            min={0}
+            max={0xffff}
+            integer
+            onChange={(value) => onChangeObjectSetting(index, Math.max(0, Math.min(0xffff, Math.trunc(value))))}
           />
-        </PropertyRow>
+        );
+      })}
+      {entity.presenceFlags !== undefined && (
+        <NumberRow
+          label="Presence flags"
+          help={`${formatPresenceFlagsHex(entity.presenceFlags)}. Only the bottom three bits matter in the original game.`}
+          value={entity.presenceFlags}
+          min={0}
+          max={0xffff}
+          integer
+          onChange={(value) => onChangePresenceFlags(Math.max(0, Math.min(0xffff, Math.trunc(value))))}
+        />
       )}
-    </div>
+    </>
   );
 }

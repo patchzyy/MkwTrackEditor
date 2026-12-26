@@ -1,14 +1,15 @@
-import { RotateCcw, X } from 'lucide-react';
+import { RotateCcw, Square, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { buildPlaytestHudView, playtestHudViewsEqual, type PlaytestHudView } from './playtestHudModel';
+import { PLAYTEST_HUD_HINTS } from './playtestInput';
 import type { PlaytestHudSample } from './usePlaytestSession';
 
 /**
  * The race HUD, drawn over the viewport canvas.
  *
- * Deliberately small: lap and timer top-left, speed bottom-left, restart/exit top-right, the
- * countdown in the middle. Nothing here is a panel and nothing here is interactive except the
- * two buttons, so the layer is `pointer-events: none` and the buttons opt back in.
+ * Deliberately small: lap, timer and item top-left, speed and mini-turbo charge bottom-left,
+ * two icon buttons top-right, the countdown in the middle and one key line that fades out.
+ * Only the buttons take the pointer; the rest of the layer is `pointer-events: none`.
  *
  * It reads the live sample from a ref in its own animation loop and only calls `setState` when
  * a string the user can see changes, so the editor shell never re-renders at 60 Hz.
@@ -73,19 +74,14 @@ export function PlaytestHud({
             <PlaytestItemSlot mushrooms={view?.mushrooms ?? 0} />
           </div>
           <div className="playtestHudCorner playtestHudTopRight">
-            <button type="button" className="playtestHudButton" onClick={onRestart}>
-              <RotateCcw size={13} aria-hidden="true" />
-              Restart <kbd>R</kbd>
+            <button type="button" className="playtestHudButton" onClick={onRestart} title="Restart (R)" aria-label="Restart">
+              <RotateCcw size={14} aria-hidden="true" />
             </button>
-            <button type="button" className="playtestHudButton" onClick={onExit}>
-              <X size={13} aria-hidden="true" />
-              Exit <kbd>Esc</kbd>
+            <button type="button" className="playtestHudButton" onClick={onExit} title="Stop (Esc)" aria-label="Stop">
+              <Square size={12} aria-hidden="true" />
             </button>
           </div>
           <div className="playtestHudCorner playtestHudBottomLeft">
-            <span className="playtestHudSpeed" data-testid="playtest-speed">
-              {view?.speed ?? '0 km/h'}
-            </span>
             {view?.charge ? (
               <div className="playtestHudCharge" data-level={view.charge.level} data-kind={view.charge.kind}>
                 <span className="playtestHudChargeLabel">{view.charge.label}</span>
@@ -94,6 +90,16 @@ export function PlaytestHud({
                 </span>
               </div>
             ) : null}
+            <span className="playtestHudSpeed" data-testid="playtest-speed">
+              {view?.speed ?? '0 km/h'}
+            </span>
+          </div>
+          <div className="playtestHudHints" aria-hidden="true">
+            {PLAYTEST_HUD_HINTS.map((hint) => (
+              <span key={hint.action}>
+                <kbd>{hint.keys}</kbd> {hint.action}
+              </span>
+            ))}
           </div>
           {view?.centerText ? (
             <div className="playtestHudCenter" data-stage={view.stage}>
@@ -115,7 +121,7 @@ export function PlaytestHud({
   );
 }
 
-/** The item box: a mushroom with how many are left, dimmed once the slot is empty. */
+/** The item slot: mushrooms left, dimmed once it is empty. */
 function PlaytestItemSlot({ mushrooms }: { mushrooms: number | '∞' }) {
   const empty = mushrooms === 0;
   return (
@@ -125,23 +131,9 @@ function PlaytestItemSlot({ mushrooms }: { mushrooms: number | '∞' }) {
       title={empty ? 'No mushrooms left' : 'Use a mushroom (C)'}
       data-testid="playtest-item"
     >
-      <MushroomIcon />
+      <Zap size={13} aria-hidden="true" />
       <span className="playtestHudItemCount">{empty ? '0' : `×${mushrooms}`}</span>
       <kbd>C</kbd>
     </div>
-  );
-}
-
-function MushroomIcon() {
-  return (
-    <svg className="playtestHudItemIcon" viewBox="0 0 32 32" aria-hidden="true">
-      <path d="M11 17h10v7.5a4.5 4.5 0 0 1-4.5 4.5h-1A4.5 4.5 0 0 1 11 24.5z" fill="#f6e3bf" stroke="#3a2412" strokeWidth="1.5" />
-      <ellipse cx="14" cy="22" rx="1.1" ry="2" fill="#1d1208" />
-      <ellipse cx="18" cy="22" rx="1.1" ry="2" fill="#1d1208" />
-      <path d="M3 17.5C3 9.5 9 3 16 3s13 6.5 13 14.5c0 1.4-1.1 2.5-2.5 2.5h-21A2.5 2.5 0 0 1 3 17.5z" fill="#e5262c" stroke="#3a2412" strokeWidth="1.5" />
-      <circle cx="16" cy="9" r="3.6" fill="#fff" />
-      <path d="M4.2 14.5a4 4 0 0 1 3.3 5.5H5.5A2.5 2.5 0 0 1 3 17.5c0-1 .4-2 1.2-3z" fill="#fff" />
-      <path d="M27.8 14.5a4 4 0 0 0-3.3 5.5h2A2.5 2.5 0 0 0 29 17.5c0-1-.4-2-1.2-3z" fill="#fff" />
-    </svg>
   );
 }

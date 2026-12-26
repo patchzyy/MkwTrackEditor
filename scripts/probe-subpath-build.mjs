@@ -133,12 +133,11 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, de
 console.log(`Opening ${url}`);
 await send('Page.navigate', { url });
 
-// Wait for the track to finish loading. In a production build there is no dev hook, so the
-// signal is the app's own status line reporting the record count.
+// The status bar may already show a later message by the time the scene is ready.
 const loaded = await evaluate(`(async () => {
   for (let i = 0; i < 240; i++) {
-    const text = document.body.innerText || '';
-    if (/editable track records/i.test(text)) return text.match(/Loaded[^\\n]*/)?.[0] ?? 'loaded';
+    const text = document.querySelector('.rendererStatus')?.textContent?.trim() ?? '';
+    if (document.querySelector('.rendererStatus[data-ready="true"]') && document.querySelector('.shellMenuBarTitle')) return text;
     await new Promise((r) => setTimeout(r, 500));
   }
   return null;
@@ -148,14 +147,11 @@ if (!loaded) failures.push('the track never finished loading from the sub-path')
 else console.log(`Status line: ${loaded}`);
 
 const dom = await evaluate(`(() => {
-  const canvas = document.querySelector('canvas');
+  const canvas = document.querySelector('canvas.noclipCanvas');
   return {
     hasCanvas: !!canvas,
     canvasWidth: canvas?.width ?? 0,
     canvasHeight: canvas?.height ?? 0,
-    // The bundled game data is fetched relative to BASE_URL; if that were wrong the object
-    // catalog would be empty and the browser would have nothing to place.
-    bodyLength: (document.body.innerText || '').length,
     baseHref: document.querySelector('script[type=module]')?.src ?? '',
   };
 })()`);

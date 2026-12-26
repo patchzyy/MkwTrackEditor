@@ -13,7 +13,7 @@ import { GfxBuffer, GfxBufferFrequencyHint, GfxBufferUsage, GfxDevice } from '..
 import { createBufferFromData } from '../gfx/helpers/BufferHelpers.js';
 import {
     buildComponentIndexLists,
-    collectTriangleEdges,
+    buildOutlineMesh,
     createEmptyBounds,
     expandBounds,
     isBoundsEmpty,
@@ -22,6 +22,7 @@ import {
     splitTrianglesIntoComponents,
     unionBounds,
     type MeshBounds,
+    type OutlineMesh,
     type TriangleComponentSplit,
 } from '../../../../src/lib/meshPick.js';
 
@@ -39,6 +40,7 @@ export interface EditorMeshTargetRef {
 }
 
 export interface EditorMeshPickResult extends EditorMeshTargetRef {
+    placedInstanceId?: string;
     shapeName: string;
     materialName: string;
     nodeName: string;
@@ -63,7 +65,9 @@ export type EditorMeshTransformInput =
     | { kind: 'matrix'; matrix: ArrayLike<number> };
 
 interface EditorMeshDrawCache {
+    placedInstanceId?: string;
     key: string;
+    isVisible?: () => boolean;
     archivePath: string;
     modelName: string;
     modelInstance: MDL0ModelInstance;
@@ -83,11 +87,21 @@ interface EditorMeshDrawCache {
     split: TriangleComponentSplit | null;
     componentBuffers: GfxBuffer[] | null;
     componentDraws: ShapeInstanceEditorComponentDraw[] | null;
+    /** Outline meshes for the selection highlight, by component index (-1: the whole shape). */
+    outlines: Map<number, OutlineMesh>;
+}
+
+/** One piece of a highlighted target: its outline mesh and the live edit that moves it, if any. */
+export interface EditorMeshHighlightOutline {
+    mesh: OutlineMesh;
+    matrix: mat4 | null;
 }
 
 export interface EditorMeshSource {
+    placedInstanceId?: string;
     archivePath: string;
     modelInstance: MDL0ModelInstance;
+    isVisible?: () => boolean;
 }
 
 /**
@@ -239,6 +253,8 @@ export class EditorMeshPicker {
                 const node = mdl0.nodes[op.nodeId];
                 caches.push({
                     key: drawKey(source.archivePath, mdl0.name, drawOpIndex),
+                    placedInstanceId: source.placedInstanceId,
+                    isVisible: source.isVisible,
                     archivePath: source.archivePath,
                     modelName: mdl0.name,
                     modelInstance,
@@ -256,6 +272,7 @@ export class EditorMeshPicker {
                     split: null,
                     componentBuffers: null,
                     componentDraws: null,
+                    outlines: new Map(),
                 });
             }
         }
@@ -326,6 +343,7 @@ export class EditorMeshPicker {
             const positions = cache.positions;
             const indices = cache.indices;
             for (let t = 0; t + 2 < indices.length; t += 3) {
+                if (this.componentHidden.size && cache.split && this.componentHidden.has(this.componentKey(cache, cache.split.triangleComponent[t / 3]))) continue;
                 const a = indices[t] * 3;
                 const b = indices[t + 1] * 3;
                 const c = indices[t + 2] * 3;
@@ -363,6 +381,7 @@ export class EditorMeshPicker {
         }
         const inv = 1 / this.sceneScale;
         return {
+            placedInstanceId: cache.placedInstanceId,
             archivePath: cache.archivePath,
             modelName: cache.modelName,
             shapeIndex: cache.shapeIndex,
@@ -400,6 +419,7 @@ export class EditorMeshPicker {
                 const split = this.ensureSplit(cache);
                 if (split !== null) {
                     for (let component = 0; component < split.componentCount; component++) {
+                        if (this.componentHidden.has(this.componentKey(cache, component))) continue;
                         if (!this.boundsInRect(split.bounds[component], minX, minY, maxX, maxY, project)) continue;
                         const result = this.makeTargetResult(cache, component, granularity);
                         if (seen.has(editorMeshTargetKey(result))) continue;
@@ -434,6 +454,7 @@ export class EditorMeshPicker {
         const bounds = componentIndex !== null && cache.split !== null ? cache.split.bounds[componentIndex] : cache.bounds;
         const inv = 1 / this.sceneScale;
         return {
+            placedInstanceId: cache.placedInstanceId,
             archivePath: cache.archivePath,
             modelName: cache.modelName,
             shapeIndex: cache.shapeIndex,
@@ -463,6 +484,17 @@ export class EditorMeshPicker {
         return cache === undefined ? [] : [cache];
     }
 
+    public getInstanceBounds(id: string): EditorMeshBounds | null {
+        const bounds = createEmptyBounds();
+        let triangleCount = 0;
+        for (const cache of this.ensureCaches()) {
+            if (cache.placedInstanceId !== id) continue;
+            unionBounds(bounds, cache.bounds);
+            triangleCount += cache.indices.length / 3;
+        }
+        return isBoundsEmpty(bounds) ? null : this.toEditorBounds(bounds, triangleCount);
+    }
+
     /** Bounds of a target, in KMP/game units, including any live edit. */
     public getBounds(target: EditorMeshTargetRef, applyEdits = true): EditorMeshBounds | null {
         const caches = this.collectTargetCaches(target);
@@ -480,6 +512,10 @@ export class EditorMeshPicker {
             }
             triangleCount += cache.indices.length / 3;
         }
+        return this.toEditorBounds(bounds, triangleCount);
+    }
+
+    private toEditorBounds(bounds: MeshBounds, triangleCount: number): EditorMeshBounds {
         const inv = 1 / this.sceneScale;
         const min = { x: bounds.min.x * inv, y: bounds.min.y * inv, z: bounds.min.z * inv };
         const max = { x: bounds.max.x * inv, y: bounds.max.y * inv, z: bounds.max.z * inv };
@@ -548,19 +584,21 @@ export class EditorMeshPicker {
     }
 
     /**
-     * Edges of the target's triangles, in scene space, for the hover/selection wireframe.
-     * Capped so a huge shape cannot stall the debug draw.
+     * The target's shapes as outline meshes (scene space, before any live edit) with the matrix
+     * of that edit, for the hover/selection outline. The scene picks the silhouette every frame.
      */
-    public getHighlightEdges(target: EditorMeshTargetRef, maxEdges = 6000): Array<[number, number, number, number, number, number]> {
+    public getHighlightOutlines(target: EditorMeshTargetRef): EditorMeshHighlightOutline[] {
         const caches = this.collectTargetCaches(target);
-        const edges: Array<[number, number, number, number, number, number]> = [];
+        const out: EditorMeshHighlightOutline[] = [];
         for (const cache of caches) {
-            if (edges.length >= maxEdges) break;
-            let indices: ArrayLike<number> = cache.indices;
-            const componentIndex = target.granularity === 'component' && caches.length === 1 ? target.componentIndex : null;
-            if (componentIndex !== null) {
-                const split = this.ensureSplit(cache);
-                if (split !== null && componentIndex < split.componentCount) {
+            const requested = target.granularity === 'component' && caches.length === 1 ? target.componentIndex : null;
+            const split = requested !== null ? this.ensureSplit(cache) : null;
+            const componentIndex = requested !== null && split !== null && requested < split.componentCount ? requested : null;
+            const key = componentIndex ?? -1;
+            let mesh = cache.outlines.get(key);
+            if (mesh === undefined) {
+                let indices: ArrayLike<number> = cache.indices;
+                if (componentIndex !== null && split !== null) {
                     const filtered: number[] = [];
                     for (let t = 0; t < split.triangleComponent.length; t++) {
                         if (split.triangleComponent[t] !== componentIndex) continue;
@@ -568,27 +606,19 @@ export class EditorMeshPicker {
                     }
                     indices = filtered;
                 }
+                mesh = buildOutlineMesh(cache.positions, indices);
+                cache.outlines.set(key, mesh);
             }
-            const matrix = this.getActiveMatrix(cache, componentIndex);
-            const localEdges = collectTriangleEdges(indices, maxEdges - edges.length);
-            const p = cache.positions;
-            for (const [a, b] of localEdges) {
-                if (matrix === null) {
-                    edges.push([p[a * 3], p[a * 3 + 1], p[a * 3 + 2], p[b * 3], p[b * 3 + 1], p[b * 3 + 2]]);
-                    continue;
-                }
-                vec3.transformMat4(scratchVec, vec3.set(scratchVec, p[a * 3], p[a * 3 + 1], p[a * 3 + 2]), matrix);
-                const ax = scratchVec[0], ay = scratchVec[1], az = scratchVec[2];
-                vec3.transformMat4(scratchVec, vec3.set(scratchVec, p[b * 3], p[b * 3 + 1], p[b * 3 + 2]), matrix);
-                edges.push([ax, ay, az, scratchVec[0], scratchVec[1], scratchVec[2]]);
-            }
+            const matrix = this.getActiveMatrix(cache, requested);
+            out.push({ mesh, matrix: matrix === null ? null : mat4.clone(matrix) });
         }
-        return edges;
+        return out;
     }
 
     // ------------------------------------------------------------------ editing
 
     private isDrawHidden(cache: EditorMeshDrawCache): boolean {
+        if (cache.isVisible?.() === false) return true;
         const override = this.overridesByDraw.get(cache.key);
         return override !== undefined && override.hidden;
     }

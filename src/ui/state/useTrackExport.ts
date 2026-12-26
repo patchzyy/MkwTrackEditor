@@ -1,7 +1,19 @@
 import type { Dispatch, SetStateAction } from 'react';
 import type { CommonResourceArchive } from '../../lib/objflow';
-import { exportTrack, validateExportBytes, validateTrack, type TrackDocument } from '../../lib/track';
+import { bakeMeshEdits, exportTrack, validateExportBytes, validateTrack, type TrackDocument, type TrackIssue } from '../../lib/track';
 import { presentValidationIssue } from '../labels';
+import { downloadBytes } from '../downloadFile';
+
+/** Preview images may arrive after an export without changing anything that goes into the file. */
+export function hasTrackChanges(track: TrackDocument | null, saved: TrackDocument | null): boolean {
+  return !!track && (
+    track.archiveEntries !== saved?.archiveEntries ||
+    track.kmp?.original !== saved?.kmp?.original ||
+    track.meshEdits !== saved?.meshEdits ||
+    track.importedMeshes !== saved?.importedMeshes ||
+    track.meshImportSources !== saved?.meshImportSources
+  );
+}
 
 /**
  * Runs validation, then packs and downloads the edited `.szs`.
@@ -18,58 +30,60 @@ export function useTrackExport({
   commonArchive: CommonResourceArchive | null;
   setStatus: Dispatch<SetStateAction<string>>;
 }) {
-  /** `trackOverride` exports a document newer than the last render (Create mode's fresh compile). */
+  /** Include edits made since the last render. */
   function downloadExport(trackOverride?: TrackDocument | null): boolean {
     const track = trackOverride ?? currentTrack;
-    if (!track) return false;
-    const issues = validateTrack(track, { common: commonArchive });
-    if (issues.length > 0) {
-      const errors = issues.filter((issue) => issue.level === 'error').length;
-      const warnings = issues.length - errors;
-      const summary = issues
-        .slice(0, 8)
-        .map((issue) => {
-          const presented = presentValidationIssue(issue.message);
-          return `${issue.level.toUpperCase()}: ${presented.summary}${presented.detail ? ` (${presented.detail})` : ''}`;
-        })
-        .join('\n');
-      const suffix = issues.length > 8 ? `\n...and ${issues.length - 8} more.` : '';
-      const proceed = window.confirm(`Export with ${errors} errors and ${warnings} warnings?\n\n${summary}${suffix}`);
-      if (!proceed) {
-        setStatus('Export cancelled after validation review.');
-        return false;
-      }
-      setStatus(`Exporting with ${errors} validation errors and ${warnings} warnings.`);
+    if (!track) {
+      setStatus('Open a track before exporting.');
+      return false;
     }
-    const bytes = exportTrack(track, { common: commonArchive });
-    const exportIssues = validateExportBytes(track, bytes, { common: commonArchive });
-    if (exportIssues.length > 0) {
-      const errors = exportIssues.filter((issue) => issue.level === 'error').length;
-      const warnings = exportIssues.length - errors;
-      const summary = exportIssues
-        .slice(0, 8)
-        .map((issue) => {
-          const presented = presentValidationIssue(issue.message);
-          return `${issue.level.toUpperCase()}: ${presented.summary}${presented.detail ? ` (${presented.detail})` : ''}`;
-        })
-        .join('\n');
-      const suffix = exportIssues.length > 8 ? `\n...and ${exportIssues.length - 8} more.` : '';
-      const proceed = errors === 0 && window.confirm(`Export self-check found ${warnings} warnings.\n\n${summary}${suffix}`);
-      if (!proceed) {
-        setStatus(errors ? `Export blocked: ${errors} exported archive errors.` : 'Export cancelled after archive self-check.');
-        return false;
-      }
+    try {
+      return writeTrack(track);
+    } catch (error) {
+      setStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
-    const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: 'application/octet-stream' }));
-    const link = document.createElement('a');
-    link.href = url;
-    // A track built in Create mode is the finished file, not an edit of somebody else's.
-    link.download = track.fileName.replace(/\.szs$/i, '') + (track.sourceId?.startsWith('create:') ? '.szs' : '.edited.szs');
-    link.click();
-    URL.revokeObjectURL(url);
-    setStatus(`Exported ${link.download} (${bytes.length.toLocaleString()} bytes).`);
+  }
+
+  function writeTrack(track: TrackDocument): boolean {
+    const options = { common: commonArchive };
+    const issues = validateTrack(track, options);
+    const baked = bakeMeshEdits(track.archiveEntries, track);
+    const omitted = new Set(['model.no-course-model', 'model.no-models', 'model.edit-other-archive', 'model.edit-unmatched', 'model.edit-empty', 'model.import-missing', 'model.duplicate-missing']);
+    for (const warning of baked.warnings) {
+      issues.push({ code: warning.code, message: warning.message, level: omitted.has(warning.code) ? 'error' : 'warning' });
+    }
+    // Pack the geometry that was checked above, without applying the edits a second time.
+    const bytes = exportTrack({ ...track, archiveEntries: baked.entries, meshEdits: undefined, importedMeshes: undefined }, options);
+    const unique = new Map<string, TrackIssue>();
+    for (const issue of [...issues, ...validateExportBytes(track, bytes, options)]) {
+      unique.set(JSON.stringify([issue.level, issue.code, issue.entityId, issue.message]), issue);
+    }
+    const all = [...unique.values()];
+    const errors = all.filter((issue) => issue.level === 'error');
+    if (errors.length > 0) {
+      window.alert(`Export blocked. Fix the following before exporting.\n\n${issueSummary(errors)}`);
+      setStatus(`Export blocked: ${presentValidationIssue(errors[0].message).summary}`);
+      return false;
+    }
+    if (all.length && !window.confirm(`Export with ${all.length} warning${all.length === 1 ? '' : 's'}?\n\n${issueSummary(all)}`)) {
+      setStatus('Export cancelled after validation review.');
+      return false;
+    }
+    const fileName = track.fileName.replace(/\.szs$/i, '') + '.edited.szs';
+    downloadBytes(fileName, bytes);
+    setStatus(`Exported ${fileName} (${bytes.length.toLocaleString()} bytes).`);
     return true;
   }
 
   return { downloadExport };
+}
+
+function issueSummary(issues: TrackIssue[]): string {
+  const lines = issues.slice(0, 8).map((issue) => {
+    const { summary, detail } = presentValidationIssue(issue.message);
+    return detail ? `${summary} (${detail})` : summary;
+  });
+  if (issues.length > lines.length) lines.push(`…and ${issues.length - lines.length} more.`);
+  return lines.join('\n');
 }

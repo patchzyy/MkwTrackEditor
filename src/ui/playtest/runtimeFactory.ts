@@ -1,4 +1,4 @@
-import { createKinokoRuntime } from '../../lib/playtest/kinokoRuntime';
+import { createKinokoRuntime, warmKinokoRuntime } from '../../lib/playtest/kinokoRuntime';
 import type { PlaytestRuntimeFactory } from '../../lib/playtest/types';
 
 /**
@@ -13,3 +13,6 @@ import type { PlaytestRuntimeFactory } from '../../lib/playtest/types';
  * lets the UI be exercised without the WASM module.
  */
 export const playtestRuntimeFactory: PlaytestRuntimeFactory = createKinokoRuntime;
+
+/** Starts loading the runtime's code ahead of the first session. */
+export const warmPlaytestRuntime: () => void = warmKinokoRuntime;

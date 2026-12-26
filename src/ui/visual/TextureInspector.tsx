@@ -1,10 +1,12 @@
-import { Download, Image as ImageIcon, Upload, X } from 'lucide-react';
+import { Download, Info, TriangleAlert, Upload, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { canEncodeTex0Format, maxMipCount } from '../../lib/tex0Codec';
 import { Button } from '../components/Button';
+import { Select } from '../components/Select';
+import { NumberRow, ValueRow } from '../inspector/fields/rows';
 import { InspectorHeader } from '../inspector/InspectorHeader';
-import { DetailsCategory, PropertyRow } from '../inspector/PropertySheet';
-import { LazyTexture } from './MaterialsDock';
+import { AdvancedCategory, DetailsCategory, DetailsSheet, PropertyRow } from '../inspector/PropertySheet';
+import { LazyTexture } from './TexturePreview';
 import { listReplacementSizes, type BuildReplacementOptions } from './textureReplace';
 import { formatByteSize, type VisualTextureInfo } from './visualArchive';
 
@@ -72,101 +74,94 @@ export function TextureInspector({ archivePath, archiveBytes, texture, textureRe
     return { key: user, modelName, materialName: materialName ?? user };
   });
 
-  return (
+  const notesAndErrors = (
     <>
-      <InspectorHeader
-        title={texture.name}
-        typeName={`Texture, ${texture.width} x ${texture.height}`}
-        media={<ImageIcon size={16} aria-hidden="true" />}
-        actions={[{ id: 'close', label: 'Close', icon: <X size={14} />, onClick: onClose }]}
-        sections={[]}
+      {error && (
+        <p className="detailsWarning" data-level="error">
+          <TriangleAlert size={13} aria-hidden="true" />
+          {error}
+        </p>
+      )}
+      {notes.map((note) => (
+        <p key={note} className="detailsWarning">
+          <Info size={13} aria-hidden="true" />
+          {note}
+        </p>
+      ))}
+    </>
+  );
+
+  return (
+    <DetailsSheet
+      className="textureInspector"
+      header={
+        <InspectorHeader
+          media={<LazyTexture archivePath={archivePath} archiveBytes={archiveBytes} texture={texture} revision={textureRevision} />}
+          title={texture.name}
+          typeName={`Texture · ${texture.width}×${texture.height}`}
+          description={users.length === 0 ? 'An image no material in this file uses.' : `An image used by ${users.length === 1 ? 'one material' : `${users.length} materials`}.`}
+          actions={[
+            ...(writable ? [{ id: 'replace', label: 'Replace with an image file', icon: <Upload size={14} />, onClick: () => fileInputRef.current?.click(), disabled: busy }] : []),
+            { id: 'export', label: 'Export as PNG', icon: <Download size={14} />, onClick: () => void onExport(texture), disabled: busy },
+            { id: 'close', label: 'Close', icon: <X size={14} />, onClick: onClose },
+          ]}
+          sections={[]}
+        />
+      }
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        hidden
+        aria-label={`Replace ${texture.name}`}
+        disabled={busy}
+        onChange={(event) => void handleFile(event.currentTarget.files?.[0])}
       />
-
-      <DetailsCategory name="Preview" defaultOpen>
-        <LazyTexture archivePath={archivePath} archiveBytes={archiveBytes} texture={texture} revision={textureRevision} size="large" />
-        <div className="visualButtonRow visualActionRow">
-          <Button size="sm" icon={<Download size={13} />} disabled={busy} onClick={() => void onExport(texture)}>
-            Export as PNG
-          </Button>
+      <DetailsCategory name="Texture">
+        <div className="visualTexturePreview">
+          <LazyTexture archivePath={archivePath} archiveBytes={archiveBytes} texture={texture} revision={textureRevision} size="large" />
         </div>
-      </DetailsCategory>
-
-      <DetailsCategory name="Replace image" defaultOpen>
+        {notesAndErrors}
         {writable ? (
           <>
-            <PropertyRow label="Size" help="Larger sizes need more room than this texture reserved and are greyed out.">
-              <select value={sizeIndex} onChange={(event) => setSizeIndex(Number(event.currentTarget.value))} disabled={busy}>
-                {sizes.map((option, index) => (
-                  <option key={option.label} value={index} disabled={!option.fits}>
-                    {option.label}
-                    {option.fits ? '' : ' (does not fit)'}
-                  </option>
-                ))}
-              </select>
+            <PropertyRow label="Replace at" help="Larger sizes need more room than this texture reserved and cannot be picked.">
+              <Select label="Replacement size" value={sizeIndex} disabled={busy} onChange={(value) => setSizeIndex(Number(value))} options={sizes.map((option, index) => ({ value: index, label: option.fits ? option.label : `${option.label} (does not fit)`, disabled: !option.fits }))} />
             </PropertyRow>
-            <PropertyRow label="Detail levels" help="Smaller copies of the image the game switches to at a distance. More levels look smoother far away.">
-              <input
-                type="number"
-                min={1}
-                max={mipLimit}
-                step={1}
-                value={Math.min(mipCount, mipLimit)}
-                disabled={busy}
-                onChange={(event) => setMipCount(Math.max(1, Math.min(mipLimit, Number(event.currentTarget.value) || 1)))}
-              />
+            <NumberRow label="Detail levels" help="Smaller copies the game switches to at a distance. More look smoother far away." value={Math.min(mipCount, mipLimit)} min={1} max={mipLimit} integer onChange={(value) => setMipCount(Math.max(1, Math.min(mipLimit, Math.round(value) || 1)))} />
+            <PropertyRow label="" wide>
+              <div className="propActions">
+                <Button size="sm" variant="primary" icon={<Upload size={13} />} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+                  {busy ? 'Working…' : 'Replace image'}
+                </Button>
+              </div>
             </PropertyRow>
-            <div className="visualButtonRow visualActionRow">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                hidden
-                aria-label={`Replace ${texture.name}`}
-                disabled={busy}
-                onChange={(event) => void handleFile(event.currentTarget.files?.[0])}
-              />
-              <Button size="sm" variant="primary" icon={<Upload size={13} />} disabled={busy} onClick={() => fileInputRef.current?.click()}>
-                {busy ? 'Working...' : 'Choose an image'}
-              </Button>
-            </div>
-            <p className="visualRowNote">
-              Saved in {texture.formatLabel}, in the {formatByteSize(texture.dataCapacity)} this texture already uses. It shows in the viewport straight away.
-            </p>
           </>
         ) : (
-          <p className="visualRowNote">{texture.formatLabel} textures can be viewed and exported but not replaced yet.</p>
+          <ValueRow label="Replace" help="This format can be viewed and exported but not replaced yet.">
+            Not for {texture.formatLabel}
+          </ValueRow>
         )}
-        {error && <p className="visualNote error visualRowNote">{error}</p>}
-        {notes.map((note) => (
-          <p key={note} className="visualRowNote">
-            {note}
-          </p>
-        ))}
       </DetailsCategory>
 
-      <DetailsCategory name="Used by" badge={users.length} defaultOpen={users.length <= 6}>
+      <DetailsCategory name="Used by" badge={users.length || undefined}>
         {users.length === 0 ? (
-          <p className="visualRowNote">No material in this file uses this texture.</p>
+          <ValueRow label="Materials">None</ValueRow>
         ) : (
           users.map((user) => (
-            <PropertyRow key={user.key} label={user.materialName} help={`In ${user.modelName}`}>
-              <span className="visualMuted">{user.modelName}</span>
-            </PropertyRow>
+            <ValueRow key={user.key} label={user.materialName}>
+              {user.modelName}
+            </ValueRow>
           ))
         )}
       </DetailsCategory>
 
-      <DetailsCategory name="Advanced" defaultOpen={false}>
-        <PropertyRow label="Format">
-          <span className="visualMuted">{texture.formatLabel}</span>
-        </PropertyRow>
-        <PropertyRow label="Size in file">
-          <span className="visualMuted">{formatByteSize(texture.byteLength)}</span>
-        </PropertyRow>
-        <PropertyRow label="Detail levels">
-          <span className="visualMuted">{texture.mipCount}</span>
-        </PropertyRow>
-      </DetailsCategory>
-    </>
+      <AdvancedCategory>
+        <ValueRow label="Format">{texture.formatLabel}</ValueRow>
+        <ValueRow label="Size in file">{formatByteSize(texture.byteLength)}</ValueRow>
+        <ValueRow label="Room for a replacement">{formatByteSize(texture.dataCapacity)}</ValueRow>
+        <ValueRow label="Detail levels">{String(texture.mipCount)}</ValueRow>
+      </AdvancedCategory>
+    </DetailsSheet>
   );
 }

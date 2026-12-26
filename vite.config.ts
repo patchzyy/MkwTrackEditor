@@ -8,7 +8,7 @@ const base = process.env.GITHUB_PAGES ? '/MkwTrackEditor/' : '/';
 export default defineConfig({
   base,
   test: {
-    exclude: ['**/node_modules/**', '**/dist/**', '.claude/**', 'vendor/**'],
+    exclude: ['**/node_modules/**', '**/dist/**', '.claude/**', '.scratch/**', 'vendor/**'],
   },
   plugins: [react()],
   resolve: {
@@ -48,6 +48,7 @@ export default defineConfig({
         '**/node_modules/**',
         '**/.git/**',
         '**/.claude/**',
+        '**/.scratch/**',
         '**/.probe-profile/**',
         '**/dist/**',
         '**/docs/screenshots/**',

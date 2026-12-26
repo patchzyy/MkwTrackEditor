@@ -301,6 +301,149 @@ export function buildComponentIndexLists(indices: ArrayLike<number>, split: Tria
   return lists;
 }
 
+/**
+ * A triangle mesh prepared for drawing its outline: vertices welded by position (MDL0 shapes
+ * split vertices wherever a UV or normal changes, which would make every seam look like an open
+ * edge), duplicate and degenerate triangles dropped, and every edge listed with the triangles
+ * that share it.
+ */
+export interface OutlineMesh {
+  /** Welded positions, 3 floats per vertex. */
+  positions: Float32Array;
+  /** Welded vertex indices, 3 per triangle. */
+  triangles: Uint32Array;
+  /** Two welded vertex indices per edge. */
+  edges: Uint32Array;
+  /** Edge `e`'s triangles are `edgeTriangles[edgeTriangleStart[e] .. edgeTriangleStart[e + 1])`. */
+  edgeTriangleStart: Uint32Array;
+  edgeTriangles: Uint32Array;
+  /** Per-triangle scratch for `collectOutlineEdges`. */
+  facing: Uint8Array;
+}
+
+/** Builds an `OutlineMesh` from a triangle soup (3 floats per vertex, 3 indices per triangle). */
+export function buildOutlineMesh(positions: ArrayLike<number>, indices: ArrayLike<number>): OutlineMesh {
+  // Weld on a grid a hundred-thousandth of the shape's size: tight enough to keep distinct
+  // vertices apart, loose enough to merge the float noise of split vertices.
+  let extent = 0;
+  for (let axis = 0; axis < 3; axis++) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = axis; i < positions.length; i += 3) {
+      if (positions[i] < min) min = positions[i];
+      if (positions[i] > max) max = positions[i];
+    }
+    if (max > min) extent = Math.max(extent, max - min);
+  }
+  const scale = 1 / Math.max(extent * 1e-5, 1e-6);
+  const weldOf = new Int32Array(positions.length / 3).fill(-1);
+  const byKey = new Map<string, number>();
+  const welded: number[] = [];
+  const weld = (vertex: number): number => {
+    const cached = weldOf[vertex];
+    if (cached >= 0) return cached;
+    const x = positions[vertex * 3];
+    const y = positions[vertex * 3 + 1];
+    const z = positions[vertex * 3 + 2];
+    const key = `${Math.round(x * scale)},${Math.round(y * scale)},${Math.round(z * scale)}`;
+    let id = byKey.get(key);
+    if (id === undefined) {
+      id = welded.length / 3;
+      byKey.set(key, id);
+      welded.push(x, y, z);
+    }
+    weldOf[vertex] = id;
+    return id;
+  };
+
+  const triangles: number[] = [];
+  const seenTriangles = new Set<string>();
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const a = weld(indices[t]);
+    const b = weld(indices[t + 1]);
+    const c = weld(indices[t + 2]);
+    if (a === b || b === c || c === a) continue;
+    // A double-sided copy (same corners, either winding) would make every edge a silhouette.
+    const sorted = [a, b, c].sort((p, q) => p - q);
+    const key = `${sorted[0]},${sorted[1]},${sorted[2]}`;
+    if (seenTriangles.has(key)) continue;
+    seenTriangles.add(key);
+    triangles.push(a, b, c);
+  }
+
+  const vertexCount = welded.length / 3;
+  const edgeOf = new Map<number, number>();
+  const edges: number[] = [];
+  const edgeTriangleLists: number[][] = [];
+  for (let t = 0; t < triangles.length / 3; t++) {
+    for (let corner = 0; corner < 3; corner++) {
+      const p = triangles[t * 3 + corner];
+      const q = triangles[t * 3 + ((corner + 1) % 3)];
+      const lo = Math.min(p, q);
+      const hi = Math.max(p, q);
+      const key = lo * vertexCount + hi;
+      let edge = edgeOf.get(key);
+      if (edge === undefined) {
+        edge = edges.length / 2;
+        edgeOf.set(key, edge);
+        edges.push(lo, hi);
+        edgeTriangleLists.push([]);
+      }
+      edgeTriangleLists[edge].push(t);
+    }
+  }
+  const edgeTriangleStart = new Uint32Array(edgeTriangleLists.length + 1);
+  for (let e = 0; e < edgeTriangleLists.length; e++) edgeTriangleStart[e + 1] = edgeTriangleStart[e] + edgeTriangleLists[e].length;
+  const edgeTriangles = new Uint32Array(edgeTriangleStart[edgeTriangleLists.length]);
+  edgeTriangleLists.forEach((list, e) => edgeTriangles.set(list, edgeTriangleStart[e]));
+
+  return {
+    positions: new Float32Array(welded),
+    triangles: new Uint32Array(triangles),
+    edges: new Uint32Array(edges),
+    edgeTriangleStart,
+    edgeTriangles,
+    facing: new Uint8Array(triangles.length / 3),
+  };
+}
+
+/**
+ * The edges that outline `mesh` as seen from a viewpoint, in the mesh's own space: open edges,
+ * plus the silhouette — edges between a triangle that faces the viewer and one that does not.
+ * `eye` is the camera position, or for an orthographic camera the direction towards the viewer
+ * (`orthographic` true). Calls `emit` with each edge's two welded vertex indices.
+ */
+export function collectOutlineEdges(
+  mesh: OutlineMesh,
+  eye: MeshPickVec3,
+  orthographic: boolean,
+  emit: (a: number, b: number) => void,
+): void {
+  const { positions: p, triangles, facing } = mesh;
+  for (let t = 0; t < facing.length; t++) {
+    const a = triangles[t * 3] * 3;
+    const b = triangles[t * 3 + 1] * 3;
+    const c = triangles[t * 3 + 2] * 3;
+    const e1x = p[b] - p[a], e1y = p[b + 1] - p[a + 1], e1z = p[b + 2] - p[a + 2];
+    const e2x = p[c] - p[a], e2y = p[c + 1] - p[a + 1], e2z = p[c + 2] - p[a + 2];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const dx = orthographic ? eye.x : eye.x - p[a];
+    const dy = orthographic ? eye.y : eye.y - p[a + 1];
+    const dz = orthographic ? eye.z : eye.z - p[a + 2];
+    facing[t] = nx * dx + ny * dy + nz * dz > 0 ? 1 : 0;
+  }
+  const { edges, edgeTriangleStart: start, edgeTriangles } = mesh;
+  for (let e = 0; e < edges.length / 2; e++) {
+    const first = start[e];
+    const end = start[e + 1];
+    let outline = end - first === 1;
+    for (let i = first + 1; !outline && i < end; i++) outline = facing[edgeTriangles[i]] !== facing[edgeTriangles[first]];
+    if (outline) emit(edges[e * 2], edges[e * 2 + 1]);
+  }
+}
+
 /** Collects the unique undirected edges of a triangle soup, capped at `maxEdges`. */
 export function collectTriangleEdges(indices: ArrayLike<number>, maxEdges = 20000): Array<[number, number]> {
   const seen = new Set<number>();

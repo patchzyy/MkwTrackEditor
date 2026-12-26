@@ -2,9 +2,7 @@ import { ChevronsLeft, ChevronsRight, Pause, Play, Repeat, SkipBack } from 'luci
 import { IconButton, Select } from '../components';
 import {
   clampFrame,
-  describeActiveAnimations,
   formatTransportPosition,
-  formatTransportSeconds,
   formatTransportSpeed,
   scrubTransport,
   seekTransport,
@@ -13,63 +11,89 @@ import {
   STUDIO_TRANSPORT_SPEEDS,
   type StudioTransport,
 } from './animationTransport';
+import type { StudioAnimationEntry } from './studioOutlinerModel';
 
 export interface StudioTransportBarProps {
   transport: StudioTransport;
   onChange: (next: StudioTransport) => void;
   duration: number;
-  active: ReadonlyArray<{ kind: string; name: string }>;
+  /** Skeletal clips; the dropdown picks which one plays. */
+  clips: readonly StudioAnimationEntry[];
+  onPlayClip: (archivePath: string, name: string) => void;
 }
 
 /**
- * The animation transport, under the viewport, exactly where a DAW or Unreal's Persona puts it.
- *
- * There is one timeline for the whole studio because there is one clock: the game plays a
- * driver's CHR0 and its kart's SRT0 together, so the studio does too, and the timeline spans the
- * longest animation that is currently on.
+ * The animation transport under the viewport: which clip, play, scrub, speed, loop. One clock
+ * runs everything that is on, because the game plays a driver's skeleton and its kart's texture
+ * motion together. The host hides the bar when nothing in the file animates.
  */
-export function StudioTransportBar({ transport, onChange, duration, active }: StudioTransportBarProps) {
+export function StudioTransportBar({ transport, onChange, duration, clips, onPlayClip }: StudioTransportBarProps) {
   const disabled = duration <= 0;
   const frame = clampFrame(transport.frame, duration);
+  const files = new Set(clips.map((clip) => clip.archivePath));
+  const active = clips.find((clip) => clip.enabled) ?? null;
+  const clipKey = (clip: StudioAnimationEntry) => `${clip.archivePath}|${clip.name}`;
+  const clipValue = active ? clipKey(active) : '';
 
   return (
-    <div className="studioTransport" role="group" aria-label="Animation transport">
-      <div className="studioTransportButtons">
-        <IconButton
-          tooltip="Back to the start"
-          tooltipSide="top"
+    <div className="studioTransport" role="group" aria-label="Animation">
+      {clips.length > 0 && (
+        <Select
+          label="Clip"
           size="sm"
-          icon={<SkipBack size={13} />}
-          disabled={disabled}
-          onClick={() => onChange(seekTransport({ ...transport, playing: false }, 0, duration))}
-        />
-        <IconButton
-          tooltip="Back one frame"
-          tooltipSide="top"
-          size="sm"
-          icon={<ChevronsLeft size={13} />}
-          disabled={disabled}
-          onClick={() => onChange(stepTransport(transport, -1, duration))}
-        />
-        <IconButton
-          tooltip={transport.playing ? 'Pause' : 'Play'}
-          tooltipSide="top"
-          size="sm"
-          variant="primary"
-          icon={transport.playing ? <Pause size={14} /> : <Play size={14} />}
-          disabled={disabled}
-          onClick={() => onChange(toggleTransportPlaying(transport, duration))}
-        />
-        <IconButton
-          tooltip="Forward one frame"
-          tooltipSide="top"
-          size="sm"
-          icon={<ChevronsRight size={13} />}
-          disabled={disabled}
-          onClick={() => onChange(stepTransport(transport, 1, duration))}
-        />
-      </div>
-
+          className="studioTransportClip"
+          value={clipValue}
+          onChange={(value) => {
+            const clip = clips.find((entry) => clipKey(entry) === value);
+            if (clip) onPlayClip(clip.archivePath, clip.name);
+          }}
+        >
+          {!active && <option value="">No clip</option>}
+          {clips.map((clip) => (
+            <option key={clip.id} value={clipKey(clip)}>
+              {files.size > 1 ? `${clip.archiveLabel}: ${clip.label}` : clip.label}
+            </option>
+          ))}
+        </Select>
+      )}
+      <IconButton
+        tooltip="Back to the start"
+        tooltipSide="top"
+        size="sm"
+        variant="ghost"
+        icon={<SkipBack size={13} />}
+        disabled={disabled}
+        onClick={() => onChange(seekTransport({ ...transport, playing: false }, 0, duration))}
+      />
+      <IconButton
+        tooltip="Back one frame"
+        tooltipSide="top"
+        size="sm"
+        variant="ghost"
+        icon={<ChevronsLeft size={13} />}
+        disabled={disabled}
+        onClick={() => onChange(stepTransport(transport, -1, duration))}
+      />
+      <IconButton
+        tooltip={transport.playing ? 'Pause' : 'Play'}
+        tooltipSide="top"
+        shortcut="Space"
+        size="sm"
+        variant="ghost"
+        active={transport.playing}
+        icon={transport.playing ? <Pause size={14} /> : <Play size={14} />}
+        disabled={disabled}
+        onClick={() => onChange(toggleTransportPlaying(transport, duration))}
+      />
+      <IconButton
+        tooltip="Forward one frame"
+        tooltipSide="top"
+        size="sm"
+        variant="ghost"
+        icon={<ChevronsRight size={13} />}
+        disabled={disabled}
+        onClick={() => onChange(stepTransport(transport, 1, duration))}
+      />
       <input
         className="studioTransportScrubber"
         type="range"
@@ -81,12 +105,9 @@ export function StudioTransportBar({ transport, onChange, duration, active }: St
         aria-label="Animation frame"
         onChange={(event) => onChange(scrubTransport(transport, Number(event.currentTarget.value), duration))}
       />
-
       <span className="studioTransportReadout" aria-live="off">
-        <strong>{formatTransportPosition(transport, duration)}</strong>
-        <span>{formatTransportSeconds(transport, duration)}</span>
+        {formatTransportPosition(transport, duration)}
       </span>
-
       <Select
         label="Playback speed"
         size="sm"
@@ -95,9 +116,8 @@ export function StudioTransportBar({ transport, onChange, duration, active }: St
         options={STUDIO_TRANSPORT_SPEEDS.map((speed) => ({ value: String(speed), label: formatTransportSpeed(speed) }))}
         onChange={(value) => onChange({ ...transport, speed: Number(value) })}
       />
-
       <IconButton
-        tooltip={transport.loop ? 'Looping: the timeline starts again at the end' : 'Play once and stop on the last frame'}
+        tooltip={transport.loop ? 'Loop: on' : 'Loop: off (stops on the last frame)'}
         tooltipSide="top"
         size="sm"
         variant="ghost"
@@ -105,8 +125,6 @@ export function StudioTransportBar({ transport, onChange, duration, active }: St
         active={transport.loop}
         onClick={() => onChange({ ...transport, loop: !transport.loop })}
       />
-
-      <span className="studioTransportStatus">{describeActiveAnimations(active)}</span>
     </div>
   );
 }

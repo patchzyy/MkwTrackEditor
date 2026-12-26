@@ -1,34 +1,26 @@
-import {
-  ArrowLeft,
-  Boxes,
-  ChevronDown,
-  Clock,
-  Download,
-  FolderOpen,
-  Focus,
-  Grid3x3,
-  Library,
-  Lightbulb,
-  Redo2,
-  RotateCw,
-  Sparkles,
-  Undo2,
-} from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
-import type { GxMaterialSummary } from '../../lib/gxMaterial';
-import { Button, EmptyState, IconButton, LoadingOverlay, MenuSurface, Tooltip, useToast, type MenuSection } from '../components';
+import { ArrowLeft, Boxes, Clock, Download, FolderOpen, Library, PanelLeftOpen, PanelRightClose, PanelRightOpen, Redo2, Sparkles, Undo2, Workflow } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import type { GxMaterialRef, GxMaterialSummary } from '../../lib/gxMaterial';
+import { Button, ConfirmDialog, IconButton, LoadingOverlay, Tabs, useToast, type MenuSection } from '../components';
 import { downloadBytes } from '../downloadFile';
 import { MaterialInspector } from '../material/MaterialInspector';
-import type { MaterialDockTab } from '../material/MaterialMode';
+import type { MaterialDockTab } from '../material/ShaderGraphDock';
 import { ShaderGraphDock } from '../material/ShaderGraphDock';
-import { emptyGraph, type EditorGraphNode } from '../material/graphModel';
 import { materialRefKey } from '../material/materialOutlinerModel';
-import { StudioOutliner } from './StudioOutliner';
-import { StudioTips } from './StudioTips';
+import { useNodeChange } from '../material/useNodeChange';
+import { toggleTransportPlaying } from './animationTransport';
+import { StudioLeftPanel, type StudioLeftTab } from './StudioLeftPanel';
+import { StudioMenuButton } from './StudioMenuButton';
+import { StudioTextureDetails } from './StudioTextureDetails';
+import type { StudioTextureSources } from './StudioTextureThumb';
 import { StudioTransportBar } from './StudioTransportBar';
 import { StudioViewport, type StudioViewportApi } from './StudioViewport';
-import { exportStudioBrres, exportStudioDocument, describeStudioDocument } from './studioDocument';
-import { useStudioSession, type StudioTrackBridge } from './useStudioSession';
+import { StudioViewportChrome } from './StudioViewportChrome';
+import { exportStudioBrres, exportStudioDocument } from './studioDocument';
+import { buildStudioAnimationGroups, buildStudioTextureList, studioMaterialLabels } from './studioOutlinerModel';
+import { describeStudioTextures, isImageFile, isModelFile } from './studioTextures';
+import { readStudioLayout, storeStudioLayout, clampStudioSize, STUDIO_LAYOUT_LIMITS } from './studioLayout';
+import { DEMO_ARCHIVE_NAME, useStudioSession, type StudioOpenFocus, type StudioTrackBridge } from './useStudioSession';
 import './studio.css';
 
 export interface ModelStudioProps {
@@ -36,130 +28,124 @@ export interface ModelStudioProps {
   onClose: () => void;
   /** Set when the studio was opened on an archive that belongs to the loaded track. */
   trackBridge: StudioTrackBridge | null;
-  /** "Save to My Assets" — the content browser's custom model library. */
+  /** "Save to My Assets": the content browser's custom model library. */
   onSaveToAssets?: (fileName: string, bytes: Uint8Array) => Promise<unknown>;
   /** Opened as soon as the studio mounts, when the caller already has bytes for it. */
   initialOpen?: { fileName: string; bytes: Uint8Array } | null;
+  /**
+   * The material to select when it opens. Set by "Edit material" in the level editor: the
+   * workspace is then titled Material Editor.
+   */
+  initialMaterial?: StudioOpenFocus | null;
 }
 
-/** The graph never gets smaller than this, and the preview above it never gets smaller than that. */
-const DOCK_MIN_HEIGHT = 180;
-const VIEWPORT_MIN_HEIGHT = 180;
 const DOCK_COLLAPSED_HEIGHT = 34;
-/** The share of the centre column the graph starts with: Unreal's graph is the main canvas. */
-const DOCK_DEFAULT_SHARE = 0.5;
-const DETAILS_MIN_WIDTH = 280;
-const DETAILS_MAX_WIDTH = 560;
-const DETAILS_DEFAULT_WIDTH = 340;
-const DOCK_HEIGHT_KEY = 'mkw.studio.graphHeight';
-const DETAILS_WIDTH_KEY = 'mkw.studio.detailsWidth';
-const TIPS_SEEN_KEY = 'mkw.studio.tipsSeen';
-
-/** Half the centre column, before it has been measured: the window minus header, status and transport. */
-function defaultDockHeight(): number {
-  const height = typeof window === 'undefined' ? 900 : window.innerHeight;
-  return Math.max(DOCK_MIN_HEIGHT, Math.round((height - 110) * DOCK_DEFAULT_SHARE));
-}
-
-function readStoredNumber(key: string): number | null {
-  try {
-    const value = Number(window.localStorage.getItem(key));
-    return Number.isFinite(value) && value > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function storeValue(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Without storage the layout just starts at its defaults next time.
-  }
-}
 
 /**
- * The Model Studio: a full-window workspace over the track editor for looking at a model, playing
- * its animations and authoring its materials.
- *
- * The shape is Unreal's Material editor with a mesh instead of a material ball: its own window,
- * an asset outliner on the left, the preview (with its animation transport) on top of the centre
- * column and the shader graph — the main canvas — under it, split by a draggable bar, and a
- * contextual **Details** panel on the right that shows whatever is selected in the graph. It works
- * with no track loaded, and when it was opened *from* a track its edits go straight back into that
- * track's archive.
+ * The Model Studio: a full-window asset editor shaped like Unreal's Static Mesh editor. Materials,
+ * Textures and Animations on the left, the viewport filling the centre (the shader graph splits it
+ * only when asked for), Details on the right, one undo stack for everything.
  */
-export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen = null }: ModelStudioProps) {
+export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen = null, initialMaterial = null }: ModelStudioProps) {
   const toast = useToast();
   const session = useStudioSession({ toast, trackBridge });
-  const [dockOpen, setDockOpen] = useState(true);
-  const centerRef = useRef<HTMLDivElement | null>(null);
-  const [dockHeight, setDockHeight] = useState(() => readStoredNumber(DOCK_HEIGHT_KEY) ?? defaultDockHeight());
-  const [dockResizing, setDockResizing] = useState(false);
+  const [layout, setLayout] = useState(readStudioLayout);
+  const [resizing, setResizing] = useState<'left' | 'details' | 'graph' | null>(null);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [dockTab, setDockTab] = useState<MaterialDockTab>('graph');
-  const [detailsWidth, setDetailsWidth] = useState(() => readStoredNumber(DETAILS_WIDTH_KEY) ?? DETAILS_DEFAULT_WIDTH);
-  const [detailsResizing, setDetailsResizing] = useState(false);
-  const [tipsOpen, setTipsOpen] = useState(false);
-  const [tipsSeen, setTipsSeen] = useState(() => readStoredNumber(TIPS_SEEN_KEY) !== null);
-  const [dragTarget, setDragTarget] = useState(false);
+  const [dragKind, setDragKind] = useState<'model' | null>(null);
+  const [imageOverViewport, setImageOverViewport] = useState(false);
+  /** "Copy look to other materials": the materials ticked in the dialog, or null when it is closed. */
+  const [copyTargets, setCopyTargets] = useState<ReadonlySet<string> | null>(null);
+  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const viewportApiRef = useRef<StudioViewportApi | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const recentTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const [recentOpen, setRecentOpen] = useState(false);
+  const centerRef = useRef<HTMLDivElement | null>(null);
   const openedInitialRef = useRef(false);
+  const linkedTrack = session.doc?.origin ? trackBridge : null;
+  const materialEditor = initialMaterial !== null && linkedTrack !== null;
 
-  const { openBytes, openDemo } = session;
+  const updateLayout = useCallback((patch: Partial<typeof layout>) => {
+    setLayout((current) => {
+      const next = { ...current, ...patch };
+      storeStudioLayout(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (openedInitialRef.current) return;
     openedInitialRef.current = true;
-    if (initialOpen) void openBytes(initialOpen.fileName, initialOpen.bytes, trackBridge?.origin ?? null, false);
-    else void openDemo();
+    if (initialOpen) void session.openBytes(initialOpen.fileName, initialOpen.bytes, trackBridge?.origin ?? null, false, initialMaterial);
+    else void session.openDemo();
     // Runs once: the studio always opens with something on screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ------------------------------------------------------------------ keyboard
+  useEffect(() => {
+    setGraphOpen(false);
+    setDockTab('graph');
+    setCopyTargets(null);
+  }, [session.doc?.sourceBytes]);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const typing = target !== null && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
-      // The graph has keys of its own: Escape clears its selection (and leaves its fullscreen, its
-      // palette, its help) and Ctrl+Z / Ctrl+Y step its own history. This listener runs first, in
-      // the capture phase, so it has to stand aside for them rather than close the studio or undo
-      // twice.
-      const inGraph = target instanceof Element && target.closest('.materialDock') !== null;
-      if (event.key === 'Escape' && !typing) {
-        if (tipsOpen) {
-          event.preventDefault();
-          setTipsOpen(false);
-          return;
-        }
-        if (inGraph || document.querySelector('.materialDock--fullscreen, .graphPalette, .graphHelp, .uiMenu, .uiPopover')) return;
-        event.preventDefault();
-        onClose();
-        return;
-      }
-      if (!(event.ctrlKey || event.metaKey) || typing || inGraph) return;
-      if (event.key === 'z' || event.key === 'Z') {
-        event.preventDefault();
-        if (event.shiftKey) session.redo();
-        else session.undo();
-      } else if (event.key === 'y' || event.key === 'Y') {
-        event.preventDefault();
-        session.redo();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, session, tipsOpen]);
+    if (session.selectedTexture) setGraphOpen(false);
+  }, [session.selectedTexture]);
+
+  useEffect(() => {
+    if (!graphOpen) session.setPreviewNodeId(null);
+  }, [graphOpen, session.setPreviewNodeId]);
+
+  // ------------------------------------------------------------------ derived
+
+  const sources = useMemo<StudioTextureSources>(() => {
+    const out: StudioTextureSources = new Map();
+    for (const file of session.doc?.brresFiles ?? []) out.set(file.path, { bytes: file.bytes, textures: describeStudioTextures(file.bytes, session.materials[file.path] ?? null) });
+    return out;
+  }, [session.doc, session.materials]);
+
+  const clips = useMemo(() => buildStudioAnimationGroups(session.archives).clips, [session.archives]);
+  // The transport shows while something plays or a clip can be picked; a file whose animations
+  // are all off has them in the Animations tab instead.
+  const animates = clips.length > 0 || session.timelineDuration > 0;
+
+  const materialSummary = useMemo<GxMaterialSummary | null>(() => {
+    const ref = session.selectedRef;
+    if (!ref || !session.materialSummary) return null;
+    return session.materialSummary.models.find((model) => model.modelName === ref.modelName)?.materials.find((material) => material.materialName === ref.materialName) ?? null;
+  }, [session.materialSummary, session.selectedRef]);
+
+  const archiveBytes = useMemo(() => session.doc?.brresFiles.find((file) => file.path === session.selectedRef?.archivePath)?.bytes ?? null, [session.doc, session.selectedRef]);
+
+  const issues = useMemo(
+    () => (session.library && session.materialDoc ? session.library.collectMaterialIssues(session.materialDoc) : []),
+    [session.library, session.materialDoc],
+  );
+
+  /** Every other material in the open file, for "Copy look to other materials". */
+  const copyCandidates = useMemo(() => {
+    const selected = session.selectedRef;
+    if (!selected) return [];
+    return session.archives.flatMap((archive) =>
+      (archive.materials?.models ?? []).flatMap((model) =>
+        model.materials
+          .map((material) => ({ archivePath: archive.archivePath, modelName: model.modelName, materialName: material.materialName }))
+          .filter((ref) => materialRefKey(ref) !== materialRefKey(selected)),
+      ),
+    );
+  }, [session.archives, session.selectedRef]);
+
+  const materialLabels = useMemo(() => studioMaterialLabels(session.archives), [session.archives]);
+  const labelForMaterial = (ref: GxMaterialRef) => materialLabels.get(materialRefKey(ref)) ?? ref.materialName;
+  const textureEntry = useMemo(() => {
+    const picked = session.selectedTexture;
+    if (!picked) return null;
+    return buildStudioTextureList(session.archives).find((entry) => entry.archivePath === picked.archivePath && entry.texture.name === picked.name);
+  }, [session.archives, session.selectedTexture]);
 
   // ------------------------------------------------------------------ graph selection
 
-  // What is selected in the shader graph decides what the Details panel shows. The graph owns the
-  // selection and reports it; a request goes the other way when Details wants a node selected (a
-  // texture row clicked in the overview). The key only ever grows, so every request is a new one.
+  // What is selected in the shader graph decides what Details shows while the graph is open.
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectionRequest, setSelectionRequest] = useState<{ nodeIds: string[]; key: number } | null>(null);
   const selectionKeyRef = useRef(0);
@@ -168,32 +154,160 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     setSelectedNodeIds([]);
     setSelectionRequest(null);
   }, [materialKey]);
+  useEffect(() => {
+    if (!graphOpen) {
+      setSelectedNodeIds([]);
+      setSelectionRequest(null);
+    }
+  }, [graphOpen]);
 
   const requestNodeSelection = useCallback((nodeIds: string[]) => {
     setSelectedNodeIds(nodeIds);
     selectionKeyRef.current += 1;
     setSelectionRequest({ nodeIds, key: selectionKeyRef.current });
     if (nodeIds.length > 0) {
-      setDockOpen(true);
+      setGraphOpen(true);
       setDockTab('graph');
     }
   }, []);
 
-  const { graph: sessionGraph, setGraph: setSessionGraph } = session;
-  /** A node edited in Details: one graph edit, recorded for undo and previewed like any other. */
-  const changeNode = useCallback(
-    (next: EditorGraphNode) => {
-      if (!sessionGraph) return;
-      setSessionGraph({ ...sessionGraph, nodes: sessionGraph.nodes.map((node) => (node.id === next.id ? next : node)) });
+  /** A node edited in Details: one graph edit (a whole drag is one), previewed like any other. */
+  const changeNode = useNodeChange(session.graph, session.setGraph);
+
+  // ------------------------------------------------------------------ actions
+
+  const frameSelection = useCallback(() => {
+    const mesh = session.selectedMeshes[0];
+    if (mesh && session.selectedTexture === null) viewportApiRef.current?.frameMesh(mesh);
+    else viewportApiRef.current?.frameAll();
+  }, [session.selectedMeshes, session.selectedTexture]);
+
+  // Double-clicking a material selects it and frames it once its meshes are known.
+  const pendingFrameRef = useRef<string | null>(null);
+  const frameMaterial = useCallback(
+    (ref: GxMaterialRef) => {
+      pendingFrameRef.current = materialRefKey(ref);
+      session.selectMaterial(ref);
     },
-    [sessionGraph, setSessionGraph],
+    [session],
   );
+  useEffect(() => {
+    if (pendingFrameRef.current === null || pendingFrameRef.current !== materialKey) return;
+    const mesh = session.selectedMeshes[0];
+    if (!mesh) return;
+    pendingFrameRef.current = null;
+    viewportApiRef.current?.frameMesh(mesh);
+  }, [materialKey, session.selectedMeshes]);
+
+  const beforeLeaving = useCallback((action: () => void) => {
+    if (session.hasUnsavedChanges) setPendingAction(() => action);
+    else action();
+  }, [session.hasUnsavedChanges]);
+
+  useEffect(() => {
+    if (!session.hasUnsavedChanges) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [session.hasUnsavedChanges]);
+
+  const openFiles = useCallback(
+    (files: FileList | File[] | null) => {
+      const list = Array.from(files ?? []);
+      const model = list.find(isModelFile) ?? list[0];
+      if (!model) return;
+      beforeLeaving(() => void session.openFile(model));
+    },
+    [beforeLeaving, session],
+  );
+
+  const exportDocument = useCallback(() => {
+    if (!session.doc) return;
+    const result = exportStudioDocument(session.doc);
+    downloadBytes(result.fileName, result.bytes);
+    session.markExported(session.doc);
+    session.setStatus(session.doc.dirty ? `Exported ${result.fileName} with your edits.` : `Exported ${result.fileName}, unchanged.`);
+  }, [session]);
+
+  const selectedArchivePath = session.selectedTexture?.archivePath ?? session.selectedRef?.archivePath ?? session.doc?.brresFiles[0]?.path ?? null;
+
+  const exportSelectedBrres = useCallback(() => {
+    const doc = session.doc;
+    if (!doc || !selectedArchivePath) return;
+    const result = exportStudioBrres(doc, selectedArchivePath);
+    if (!result) return;
+    downloadBytes(result.fileName, result.bytes);
+    session.setStatus(`Exported ${result.fileName}.`);
+  }, [selectedArchivePath, session]);
+
+  const saveToAssets = useCallback(async () => {
+    const doc = session.doc;
+    if (!doc || !selectedArchivePath || !onSaveToAssets) return;
+    const result = exportStudioBrres(doc, selectedArchivePath);
+    if (!result) return;
+    try {
+      await onSaveToAssets(result.fileName, result.bytes);
+      session.setStatus(`Saved ${result.fileName} to My Assets, ready to place in a track.`);
+    } catch (error) {
+      session.setStatus(error instanceof Error ? error.message : String(error));
+    }
+  }, [onSaveToAssets, selectedArchivePath, session]);
+
+  const toggleGraph = useCallback(() => {
+    session.selectTexture(null);
+    setGraphOpen((open) => !open);
+  }, [session.selectTexture]);
+
+  // ------------------------------------------------------------------ keyboard
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = target instanceof HTMLElement && (target.isContentEditable || target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLInputElement && ['text', 'search', 'number', 'url', 'email', 'password'].includes(target.type)));
+      if (copyTargets || pendingAction) return;
+      const ctrl = event.ctrlKey || event.metaKey;
+      if (ctrl && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (!event.repeat) exportDocument();
+        return;
+      }
+      if (typing) return;
+      if (ctrl && (event.key === 'o' || event.key === 'O')) {
+        event.preventDefault();
+        fileInputRef.current?.click();
+        return;
+      }
+      // One history: the graph's own Ctrl+Z never sees the key, the studio's stack takes it.
+      if (ctrl && (event.key === 'z' || event.key === 'Z' || event.key === 'y' || event.key === 'Y')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'y' || event.key === 'Y' || event.shiftKey) session.redo();
+        else session.undo();
+        return;
+      }
+      if (ctrl || event.altKey || target instanceof HTMLInputElement || target instanceof HTMLSelectElement) return;
+      const inGraph = target instanceof Element && target.closest('.materialDock') !== null;
+      if (inGraph || document.querySelector('.uiMenu, .uiPopover')) return;
+      if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        frameSelection();
+      } else if (event.key === ' ' && animates && !(target instanceof HTMLButtonElement)) {
+        event.preventDefault();
+        session.setTransport(toggleTransportPlaying(session.transport, session.timelineDuration));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [animates, copyTargets, exportDocument, frameSelection, pendingAction, session]);
 
   // ------------------------------------------------------------------ dev hook
 
-  // `window.__mkwStudio` is what `scripts/studio-probe.mjs` drives. It is the studio's equivalent
-  // of the viewport's `__mkwViewport`: enough to open a file, read what is loaded, drive the
-  // transport and sample the rendered pixels, and nothing the product depends on.
+  // `window.__mkwStudio` is what `scripts/studio-probe.mjs` drives: enough to open a file, read
+  // what is loaded, drive selection, textures and the transport, and sample the rendered pixels.
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const selectedNodeIdsRef = useRef(selectedNodeIds);
@@ -208,13 +322,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         const doc = sessionRef.current.doc;
         return doc === null
           ? null
-          : {
-              fileName: doc.fileName,
-              kind: doc.kind,
-              dirty: doc.dirty,
-              origin: doc.origin,
-              brresFiles: doc.brresFiles.map((file) => ({ path: file.path, label: file.label, size: file.bytes.byteLength })),
-            };
+          : { fileName: doc.fileName, kind: doc.kind, dirty: doc.dirty, origin: doc.origin, brresFiles: doc.brresFiles.map((file) => ({ path: file.path, label: file.label, size: file.bytes.byteLength })) };
       },
       archives: () =>
         sessionRef.current.archives.map((archive) => ({
@@ -223,37 +331,30 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
           visible: archive.visible,
           models: archive.models.map((model) => ({ modelName: model.modelName, visible: model.visible, materialCount: model.materialCount })),
           materialCount: archive.materials?.models.reduce((sum, model) => sum + model.materials.length, 0) ?? 0,
-          textureCount: archive.materials?.textures.length ?? 0,
+          textures: (archive.materials?.textures ?? []).map((texture) => ({ name: texture.name, width: texture.width, height: texture.height, format: texture.format })),
           animations: archive.animations.map((animation) => ({ kind: animation.kind, name: animation.name, duration: animation.duration, enabled: animation.enabled })),
         })),
       openDemo: () => sessionRef.current.openDemo(),
-      openUrl: async (url: string, fileName?: string) => {
+      openUrl: async (url: string, fileName?: string, focus?: StudioOpenFocus) => {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`${url} could not be fetched (${response.status})`);
         const bytes = new Uint8Array(await response.arrayBuffer());
-        await sessionRef.current.openBytes(fileName ?? (url.split('/').pop() ?? 'model.szs'), bytes, null, false);
+        await sessionRef.current.openBytes(fileName ?? url.split('/').pop() ?? 'model.szs', bytes, null, false, focus ?? null);
         return bytes.byteLength;
       },
-      selectMaterial: (archivePath: string, modelName: string, materialName: string) =>
-        sessionRef.current.selectMaterial({ archivePath, modelName, materialName }),
+      selectMaterial: (archivePath: string, modelName: string, materialName: string) => sessionRef.current.selectMaterial({ archivePath, modelName, materialName }),
+      selectTexture: (archivePath: string, name: string) => sessionRef.current.selectTexture({ archivePath, name }),
       selection: () => sessionRef.current.selectedRef,
+      selectedTexture: () => sessionRef.current.selectedTexture,
       materialDoc: () => sessionRef.current.materialDoc,
       updateMaterial: (next: unknown, status?: string) => sessionRef.current.updateMaterial(next as never, { status }),
       meshes: () => sessionRef.current.selectedMeshes,
-      /** Every material in what is open, so a probe can walk them all rather than click a tree. */
       materials: () =>
         sessionRef.current.archives.flatMap((archive) =>
           (archive.materials?.models ?? []).flatMap((model) =>
-            model.materials.map((material) => ({
-              archivePath: archive.archivePath,
-              modelName: model.modelName,
-              materialName: material.materialName,
-              stageCount: material.stageCount,
-            })),
+            model.materials.map((material) => ({ archivePath: archive.archivePath, modelName: model.modelName, materialName: material.materialName, stageCount: material.stageCount })),
           ),
         ),
-      // Enough of the shader graph for a probe to say whether the editor could draw this material
-      // as nodes, and to press the "Special step" card's way out.
       graph: () => {
         const graph = sessionRef.current.graph;
         return graph === null
@@ -262,26 +363,24 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
               nodes: graph.nodes.map((node) => ({ id: node.id, type: node.type })),
               edges: graph.edges.length,
               rawStages: graph.nodes.filter((node) => node.type === 'rawStage').length,
-              rawReasons: graph.nodes.flatMap((node) => (node.type === 'rawStage' ? [node.reason ?? ''] : [])),
             };
       },
-      rawStagesConvertible: () => sessionRef.current.rawStagesConvertible,
-      /** The graph nodes the Details panel is showing, and a way to select some the way Details does. */
+      presets: () => sessionRef.current.library?.SHADER_GRAPH_PRESETS.map((preset) => ({ id: preset.id, title: preset.title })) ?? [],
+      applyPreset: (id: string) => sessionRef.current.applyPreset(id),
       selectedNodes: () => selectedNodeIdsRef.current,
       selectNodes: (nodeIds: string[]) => requestNodeSelectionRef.current(nodeIds),
-      convertRawStages: () => sessionRef.current.convertRawStages(),
       setGraphNode: (nodeId: string, patch: Record<string, unknown>) => {
         const graph = sessionRef.current.graph;
-        if (!graph) return false;
-        if (!graph.nodes.some((node) => node.id === nodeId)) return false;
-        sessionRef.current.setGraph({
-          ...graph,
-          nodes: graph.nodes.map((node) => (node.id === nodeId ? ({ ...node, ...patch } as typeof node) : node)),
-        });
+        if (!graph || !graph.nodes.some((node) => node.id === nodeId)) return false;
+        sessionRef.current.setGraph({ ...graph, nodes: graph.nodes.map((node) => (node.id === nodeId ? ({ ...node, ...patch } as typeof node) : node)) });
         return true;
       },
-      toggleAnimation: (archivePath: string, kind: string, name: string, enabled: boolean) =>
-        sessionRef.current.toggleAnimation(archivePath, kind, name, enabled),
+      replaceTextureFromUrl: async (archivePath: string, name: string, url: string, size?: { width: number; height: number }) => {
+        const blob = await (await fetch(url)).blob();
+        return sessionRef.current.replaceTexture(archivePath, name, new File([blob], url.split('/').pop() ?? 'image.png', { type: blob.type }), size);
+      },
+      toggleAnimation: (archivePath: string, kind: string, name: string, enabled: boolean) => sessionRef.current.toggleAnimation(archivePath, kind, name, enabled),
+      playClip: (archivePath: string, name: string) => sessionRef.current.playClip(archivePath, name),
       transport: () => sessionRef.current.transport,
       setTransport: (next: unknown) => sessionRef.current.setTransport({ ...sessionRef.current.transport, ...(next as object) }),
       duration: () => sessionRef.current.timelineDuration,
@@ -294,9 +393,8 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         const doc = sessionRef.current.doc;
         if (!doc) return null;
         const result = exportStudioDocument(doc);
-        return { fileName: result.fileName, bytes: Array.from(result.bytes.slice(0, 0)), length: result.bytes.byteLength, hash: fnv1a(result.bytes) };
+        return { fileName: result.fileName, length: result.bytes.byteLength, hash: fnv1a(result.bytes) };
       },
-      /** Export what is open and open the result again, to check an edit survived the round trip. */
       reopenExport: async () => {
         const doc = sessionRef.current.doc;
         if (!doc) return false;
@@ -318,335 +416,205 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     };
   }, [onClose]);
 
-  // ------------------------------------------------------------------ dock resize
+  // ------------------------------------------------------------------ resizing
 
-  /** The tallest the graph may be: whatever still leaves the preview and its transport usable. */
-  const maxDockHeight = useCallback(() => {
-    const center = centerRef.current;
-    if (!center) return Number.POSITIVE_INFINITY;
-    const transport = center.querySelector('.studioTransport')?.getBoundingClientRect().height ?? 40;
-    return Math.max(DOCK_MIN_HEIGHT, Math.floor(center.clientHeight - transport - VIEWPORT_MIN_HEIGHT));
-  }, []);
-
-  const beginDockResize = useCallback(
-    (event: React.PointerEvent<HTMLElement>) => {
+  const beginResize = useCallback(
+    (which: 'left' | 'details' | 'graph', event: ReactPointerEvent<HTMLElement>) => {
       event.preventDefault();
-      const startY = event.clientY;
-      const startHeight = dockHeight;
-      const limit = maxDockHeight();
-      let latest = startHeight;
-      setDockResizing(true);
+      const start = which === 'graph' ? event.clientY : event.clientX;
+      const startSize = which === 'left' ? layout.leftWidth : which === 'details' ? layout.detailsWidth : layout.graphHeight;
+      const maxGraph = Math.max(STUDIO_LAYOUT_LIMITS.graph.min, (centerRef.current?.clientHeight ?? 800) - 160);
+      let latest = startSize;
+      setResizing(which);
       const move = (moveEvent: PointerEvent) => {
-        latest = Math.round(Math.min(limit, Math.max(DOCK_MIN_HEIGHT, startHeight - (moveEvent.clientY - startY))));
-        setDockHeight(latest);
+        const delta = (which === 'graph' ? moveEvent.clientY : moveEvent.clientX) - start;
+        const raw = which === 'left' ? startSize + delta : startSize - delta;
+        latest = which === 'graph' ? Math.min(maxGraph, clampStudioSize('graph', raw)) : clampStudioSize(which, raw);
+        setLayout((current) => ({ ...current, [which === 'left' ? 'leftWidth' : which === 'details' ? 'detailsWidth' : 'graphHeight']: latest }));
       };
       const up = () => {
-        setDockResizing(false);
-        storeValue(DOCK_HEIGHT_KEY, String(latest));
+        setResizing(null);
+        updateLayout({ [which === 'left' ? 'leftWidth' : which === 'details' ? 'detailsWidth' : 'graphHeight']: latest });
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        window.removeEventListener('blur', up);
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+      window.addEventListener('blur', up);
     },
-    [dockHeight, maxDockHeight],
+    [layout, updateLayout],
   );
 
-  const resetDockHeight = useCallback(() => {
-    const center = centerRef.current;
-    const next = center ? Math.round(center.clientHeight * DOCK_DEFAULT_SHARE) : defaultDockHeight();
-    const clamped = Math.min(Math.max(DOCK_MIN_HEIGHT, next), maxDockHeight());
-    setDockHeight(clamped);
-    storeValue(DOCK_HEIGHT_KEY, String(clamped));
-  }, [maxDockHeight]);
+  // ------------------------------------------------------------------ drag and drop
 
-  // With nothing remembered, the graph starts at half the measured column (the first render could
-  // only estimate it from the window). A height remembered from a taller window must not push the
-  // preview off the screen in this one.
-  useEffect(() => {
-    const center = centerRef.current;
-    if (!center) return;
-    if (readStoredNumber(DOCK_HEIGHT_KEY) === null) {
-      setDockHeight(Math.max(DOCK_MIN_HEIGHT, Math.round(center.clientHeight * DOCK_DEFAULT_SHARE)));
+  const dragHasFiles = (event: ReactDragEvent<HTMLElement>) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  const dragIsImage = (event: ReactDragEvent<HTMLElement>) => Array.from(event.dataTransfer?.items ?? []).some((item) => item.kind === 'file' && item.type.startsWith('image/'));
+
+  function handleRootDrop(event: ReactDragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragKind(null);
+    setImageOverViewport(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    const model = files.find(isModelFile);
+    if (model) {
+      void openFiles([model]);
+      return;
     }
-    const clamp = () => setDockHeight((current) => Math.min(current, maxDockHeight()));
-    clamp();
-    const observer = new ResizeObserver(clamp);
-    observer.observe(center);
-    return () => observer.disconnect();
-  }, [maxDockHeight]);
+    const image = files.find(isImageFile);
+    if (image) session.setStatus('Drop an image on a part of the model to put it on that part, or on a texture in the Textures tab.');
+  }
 
-  const beginDetailsResize = useCallback(
-    (event: React.PointerEvent<HTMLElement>) => {
-      event.preventDefault();
-      const startX = event.clientX;
-      const startWidth = detailsWidth;
-      let latest = startWidth;
-      setDetailsResizing(true);
-      const move = (moveEvent: PointerEvent) => {
-        latest = Math.round(Math.min(DETAILS_MAX_WIDTH, Math.max(DETAILS_MIN_WIDTH, startWidth - (moveEvent.clientX - startX))));
-        setDetailsWidth(latest);
-      };
-      const up = () => {
-        setDetailsResizing(false);
-        storeValue(DETAILS_WIDTH_KEY, String(latest));
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-      };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
-    },
-    [detailsWidth],
-  );
+  function handleViewportDragOver(event: ReactDragEvent<HTMLDivElement>) {
+    if (!dragIsImage(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setImageOverViewport(true);
+    const pick = viewportApiRef.current?.pickAt(event.clientX, event.clientY) ?? null;
+    session.setHoveredMesh(pick);
+  }
 
-  const toggleTips = useCallback(() => {
-    setTipsOpen((open) => !open);
-    if (!tipsSeen) {
-      setTipsSeen(true);
-      storeValue(TIPS_SEEN_KEY, '1');
+  function handleViewportDrop(event: ReactDragEvent<HTMLDivElement>) {
+    const image = Array.from(event.dataTransfer?.files ?? []).find(isImageFile);
+    if (!image) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setImageOverViewport(false);
+    setDragKind(null);
+    const pick = viewportApiRef.current?.pickAt(event.clientX, event.clientY) ?? null;
+    if (!pick) {
+      session.setStatus('Drop the image on a part of the model.');
+      return;
     }
-  }, [tipsSeen]);
+    const ref = { archivePath: pick.archivePath, modelName: pick.modelName, materialName: pick.materialName };
+    session.selectMaterial(ref);
+    void session.replaceMaterialTexture(ref, image);
+  }
 
-  // ------------------------------------------------------------------ file actions
+  // ------------------------------------------------------------------ header
 
-  const openFiles = useCallback(
-    async (files: FileList | File[] | null) => {
-      const list = Array.from(files ?? []);
-      if (list.length === 0) return;
-      await session.openFile(list[0]);
-      if (list.length > 1) {
-        toast.showToast({ tone: 'info', title: 'One model at a time', detail: `The studio opened ${list[0].name} and ignored the rest.` });
-      }
-    },
-    [session, toast],
-  );
-
-  const exportDocument = useCallback(() => {
-    if (!session.doc) return;
-    const result = exportStudioDocument(session.doc);
-    downloadBytes(result.fileName, result.bytes);
-    session.setStatus(
-      session.doc.dirty
-        ? `Exported ${result.fileName} with your edits.`
-        : `Exported ${result.fileName} unchanged — byte for byte what was opened.`,
-    );
-  }, [session]);
-
-  const exportSelectedBrres = useCallback(() => {
-    const doc = session.doc;
-    const archivePath = session.selectedRef?.archivePath ?? doc?.brresFiles[0]?.path;
-    if (!doc || !archivePath) return;
-    const result = exportStudioBrres(doc, archivePath);
-    if (!result) return;
-    downloadBytes(result.fileName, result.bytes);
-    session.setStatus(`Exported ${result.fileName}.`);
-  }, [session]);
-
-  const saveToAssets = useCallback(async () => {
-    const doc = session.doc;
-    const archivePath = session.selectedRef?.archivePath ?? doc?.brresFiles[0]?.path;
-    if (!doc || !archivePath || !onSaveToAssets) return;
-    const result = exportStudioBrres(doc, archivePath);
-    if (!result) return;
-    await onSaveToAssets(result.fileName, result.bytes);
-    session.setStatus(`Saved ${result.fileName} to My Assets, ready to place in a track.`);
-  }, [onSaveToAssets, session]);
-
-  // ------------------------------------------------------------------ derived
-
-  const materialSummary = useMemo<GxMaterialSummary | null>(() => {
-    const ref = session.selectedRef;
-    if (!ref || !session.materialSummary) return null;
-    return (
-      session.materialSummary.models
-        .find((model) => model.modelName === ref.modelName)
-        ?.materials.find((material) => material.materialName === ref.materialName) ?? null
-    );
-  }, [session.materialSummary, session.selectedRef]);
-
-  const archiveBytes = useMemo(
-    () => session.doc?.brresFiles.find((file) => file.path === session.selectedRef?.archivePath)?.bytes ?? null,
-    [session.doc, session.selectedRef],
-  );
-
-  const issues = useMemo(
-    () => (session.library && session.materialDoc ? session.library.collectMaterialIssues(session.materialDoc) : []),
-    [session.library, session.materialDoc],
-  );
-
-  const recentRect = recentOpen ? recentTriggerRef.current?.getBoundingClientRect() : undefined;
-  const recentAnchor = recentRect ? { top: recentRect.top, left: recentRect.left, bottom: recentRect.bottom + 4, right: recentRect.right } : null;
-  const recentSections: MenuSection[] = [
+  const openSections: MenuSection[] = [
     {
-      id: 'recent',
-      items: session.recents.map((entry) => ({
-        id: entry.id,
-        label: entry.fileName,
-        icon: <Clock size={15} />,
-        onSelect: () => {
-          setRecentOpen(false);
-          void session.openBytes(entry.fileName, entry.bytes, null, false);
+      id: 'open',
+      items: [
+        { id: 'file', label: 'Open file…', icon: <FolderOpen size={14} />, shortcut: 'Ctrl+O', onSelect: () => fileInputRef.current?.click() },
+        { id: 'demo', label: 'Demo character', icon: <Sparkles size={14} />, onSelect: () => beforeLeaving(() => void session.openDemo()) },
+      ],
+    },
+    ...(session.recents.length > 0
+      ? [
+          {
+            id: 'recent',
+            title: 'Recent',
+            items: session.recents.map((entry) => ({
+              id: entry.id,
+              label: entry.fileName,
+              icon: <Clock size={14} />,
+              onSelect: () => beforeLeaving(() => void session.openBytes(entry.fileName, entry.bytes, null, false)),
+            })),
+          },
+        ]
+      : []),
+  ];
+
+  const exportSections: MenuSection[] = [
+    {
+      id: 'export',
+      items: [
+        {
+          id: 'brres',
+          label: 'Export selected model as .brres',
+          icon: <Download size={14} />,
+          disabled: !selectedArchivePath || session.doc?.kind === 'brres',
+          disabledReason: session.doc?.kind === 'brres' ? 'The open file already is a .brres.' : undefined,
+          onSelect: exportSelectedBrres,
         },
-      })),
+        ...(onSaveToAssets
+          ? [{ id: 'assets', label: 'Save to My Assets', icon: <Library size={14} />, disabled: !selectedArchivePath, onSelect: () => void saveToAssets() }]
+          : []),
+      ],
     },
   ];
 
-  const title = session.doc?.fileName ?? 'Model Studio';
-  const subtitle = trackBridge
-    ? `From ${trackBridge.origin.trackName} · ${trackBridge.origin.archivePath}`
-    : session.doc
-      ? describeStudioDocument(session.doc)
-      : 'Open a model to get started.';
+  const docName = session.doc?.fileName ?? 'Model Studio';
+  const displayName = docName === DEMO_ARCHIVE_NAME && session.doc?.brresFiles.some(file => file.path === 'Preview/fk_lb_driver_model.brres')
+    ? 'Funky Kong · Wario Bike'
+    : docName;
+  const selectedLabel = session.selectedRef ? labelForMaterial(session.selectedRef) : undefined;
+  const undoTip = session.historyState.undoLabel ? `Undo: ${session.historyState.undoLabel}` : 'Undo';
+  const redoTip = session.historyState.redoLabel ? `Redo: ${session.historyState.redoLabel}` : 'Redo';
 
-  // ------------------------------------------------------------------ render
-
-  function handleDrop(event: ReactDragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setDragTarget(false);
-    void openFiles(event.dataTransfer?.files ?? null);
-  }
-
-  const renderToggle = (key: 'textures' | 'lighting' | 'vertexColors' | 'wireframe', label: string, tooltip: string) => {
-    const on = session.renderSettings[key];
-    return (
-      <Tooltip label={tooltip} side="bottom">
-        <button
-          type="button"
-          className={on ? 'studioViewChip is-on' : 'studioViewChip'}
-          aria-pressed={on}
-          onClick={() => session.setRenderSettings({ ...session.renderSettings, [key]: !on })}
-        >
-          {label}
-        </button>
-      </Tooltip>
-    );
-  };
+  const leftColumn = layout.leftCollapsed ? 28 : layout.leftWidth;
+  const rightColumn = layout.detailsCollapsed ? 28 : layout.detailsWidth;
 
   return (
     <div
-      className={`studioRoot${dragTarget ? ' is-dragTarget' : ''}`}
+      className={`studioRoot${dragKind ? ' is-dragTarget' : ''}${resizing ? ` is-resizing-${resizing}` : ''}`}
       role="dialog"
-      aria-label="Model Studio"
+      aria-label={materialEditor ? 'Material Editor' : 'Model Studio'}
       aria-modal="true"
+      onDropCapture={(event) => {
+        setDragKind(null);
+        setImageOverViewport(false);
+        session.setHoveredMesh(null);
+        if (Array.from(event.dataTransfer.files).some(isModelFile)) handleRootDrop(event);
+      }}
       onDragOver={(event) => {
+        if (!dragHasFiles(event)) return;
         event.preventDefault();
-        setDragTarget(true);
+        event.stopPropagation();
+        if (!dragIsImage(event)) setDragKind('model');
       }}
       onDragLeave={(event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-        setDragTarget(false);
+        setDragKind(null);
+        setImageOverViewport(false);
       }}
-      onDrop={handleDrop}
+      onDrop={handleRootDrop}
     >
       <header className="studioHeader">
-        <Button icon={<ArrowLeft size={15} />} onClick={onClose} tooltip="Return to the track editor (Esc)">
-          Back to track editor
+        <Button size="sm" variant="ghost" icon={<ArrowLeft size={14} />} onClick={() => beforeLeaving(onClose)} tooltip={trackBridge ? `Back to ${trackBridge.origin.trackName}` : 'Back to the level editor'}>
+          Back
         </Button>
+        <span className="studioHeaderDivider" aria-hidden="true" />
         <span className="studioHeaderTitle">
-          <Boxes size={15} aria-hidden="true" />
-          <strong>{title}</strong>
-          {session.doc?.dirty && (
-            <span className="studioHeaderDirty" title="Edited since it was opened">
-              Edited
-            </span>
-          )}
-          <span className="studioHeaderSubtitle">{subtitle}</span>
+          <Boxes size={14} aria-hidden="true" />
+          {materialEditor && <span className="studioHeaderKind">Material Editor</span>}
+          <strong title={docName}>{materialEditor && selectedLabel ? selectedLabel : displayName}</strong>
+          {session.hasUnsavedChanges && <span className="studioDirtyDot" title="Unsaved changes" aria-label="Unsaved changes" />}
+          {linkedTrack && <span className="studioHeaderSubtitle">{materialEditor ? docName : linkedTrack.origin.trackName}</span>}
         </span>
         <span className="studioHeaderSpacer" />
-        <span className="studioHeaderGroup">
-          <IconButton
-            tooltip="Undo"
-            shortcut="Ctrl+Z"
-            size="sm"
-            icon={<Undo2 size={14} />}
-            disabled={session.historyState.undo === 0}
-            onClick={session.undo}
-          />
-          <IconButton
-            tooltip="Redo"
-            shortcut="Ctrl+Y"
-            size="sm"
-            icon={<Redo2 size={14} />}
-            disabled={session.historyState.redo === 0}
-            onClick={session.redo}
-          />
-        </span>
+        <IconButton tooltip={undoTip} shortcut="Ctrl+Z" size="sm" variant="ghost" icon={<Undo2 size={14} />} disabled={session.historyState.undo === 0} onClick={session.undo} />
+        <IconButton tooltip={redoTip} shortcut="Ctrl+Y" size="sm" variant="ghost" icon={<Redo2 size={14} />} disabled={session.historyState.redo === 0} onClick={session.redo} />
         <span className="studioHeaderDivider" aria-hidden="true" />
-        <span className="studioHeaderGroup">
-          <Button icon={<FolderOpen size={14} />} size="sm" onClick={() => fileInputRef.current?.click()} tooltip="Open a .brres, .szs or .u8 model archive — or drop one anywhere">
-            Open model
-          </Button>
+        <StudioMenuButton icon={<FolderOpen size={14} />} label="Open" menuLabel="Open" sections={openSections} minWidth={240} />
+        <Button size="sm" icon={<Workflow size={14} />} active={graphOpen} aria-pressed={graphOpen} disabled={!session.selectedRef} onClick={toggleGraph} tooltip="Show the selected material's node graph under the viewport">
+          Shader graph
+        </Button>
+        <span className="studioSplit">
           <Button
-            ref={recentTriggerRef}
-            icon={<Clock size={14} />}
-            size="sm"
-            active={recentOpen}
-            disabled={session.recents.length === 0}
-            disabledReason="Nothing opened in the studio yet"
-            aria-haspopup="menu"
-            aria-expanded={recentOpen}
-            tooltip="Files opened in the studio before, kept in this browser"
-            onClick={() => setRecentOpen((value) => !value)}
-          >
-            Recent
-            <ChevronDown size={12} className="uiButtonChevron" />
-          </Button>
-          {recentOpen && recentAnchor && (
-            <MenuSurface
-              label="Recent studio files"
-              anchor={recentAnchor}
-              sections={recentSections}
-              onClose={() => setRecentOpen(false)}
-              minWidth={240}
-            />
-          )}
-          <Button icon={<Sparkles size={14} />} size="sm" onClick={() => void session.openDemo()} tooltip="Load the bundled Funky Kong and Flame Runner">
-            Demo character
-          </Button>
-        </span>
-        <span className="studioHeaderDivider" aria-hidden="true" />
-        <span className="studioHeaderGroup">
-          <Button
-            icon={<Lightbulb size={14} />}
-            size="sm"
-            variant="ghost"
-            active={tipsOpen}
-            className={tipsSeen ? undefined : 'studioTipsTrigger is-new'}
-            aria-haspopup="dialog"
-            aria-expanded={tipsOpen}
-            tooltip="How the studio works, in a minute"
-            onClick={toggleTips}
-          >
-            Tips
-          </Button>
-          {onSaveToAssets && (
-            <Button
-              icon={<Library size={14} />}
-              size="sm"
-              disabled={session.doc === null}
-              onClick={() => void saveToAssets()}
-              tooltip="Keep this model in My Assets so it can be placed in a track"
-            >
-              Save to My Assets
-            </Button>
-          )}
-          <Button
-            icon={<Download size={14} />}
             size="sm"
             variant="primary"
+            icon={<Download size={14} />}
             disabled={session.doc === null}
             onClick={exportDocument}
-            tooltip={session.doc?.kind === 'brres' ? 'Download this .brres' : 'Download the whole archive'}
+            shortcut="Ctrl+S"
+            tooltip={session.doc ? `Download ${session.doc.fileName}${session.doc.dirty ? ' with your edits' : ''}` : undefined}
           >
             Export
           </Button>
+          <StudioMenuButton variant="primary" menuLabel="Export options" tooltip="More ways to export" sections={exportSections} align="end" minWidth={260} disabled={session.doc === null} className="studioSplitArrow" />
         </span>
         <input
           ref={fileInputRef}
           type="file"
           accept=".brres,.szs,.u8"
           className="studioFileInput"
-          aria-label="Open a model archive"
+          aria-label="Open a model file"
           onChange={(event) => {
             void openFiles(event.currentTarget.files);
             event.currentTarget.value = '';
@@ -654,189 +622,260 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         />
       </header>
 
-      {tipsOpen && <StudioTips onClose={() => setTipsOpen(false)} />}
-
-      <div className="studioBody" style={{ gridTemplateColumns: `var(--studio-outliner-width) minmax(0, 1fr) ${detailsWidth}px` }}>
-        <StudioOutliner
-          tree={session.tree}
-          query={session.query}
-          onChangeQuery={session.setQuery}
-          expanded={session.expanded}
-          onChangeExpanded={session.setExpanded}
-          selected={session.selectedRef}
-          onSelectMaterial={session.selectMaterial}
-          onToggleArchive={session.setArchiveVisible}
-          onToggleModel={session.setModelVisible}
-          onToggleAnimation={session.toggleAnimation}
-          hasDocument={session.doc !== null}
-        />
+      <div className="studioBody" style={{ gridTemplateColumns: `${leftColumn}px minmax(0, 1fr) ${rightColumn}px` }}>
+        {layout.leftCollapsed ? (
+          <div className="studioRail">
+            <IconButton size="sm" variant="ghost" tooltip="Show materials, textures and animations" tooltipSide="right" icon={<PanelLeftOpen size={14} />} onClick={() => updateLayout({ leftCollapsed: false })} />
+          </div>
+        ) : (
+          <div className="studioColumn">
+            <StudioLeftPanel
+              tab={layout.leftTab}
+              onChangeTab={(tab: StudioLeftTab) => {
+                if (tab === 'materials') session.selectTexture(null);
+                updateLayout({ leftTab: tab });
+              }}
+              onCollapse={() => updateLayout({ leftCollapsed: true })}
+              archives={session.archives}
+              materialLabels={materialLabels}
+              sources={sources}
+              lookBadges={session.lookBadges}
+              selectedMaterial={session.selectedRef}
+              selectedTexture={session.selectedTexture}
+              onSelectMaterial={session.selectMaterial}
+              onFrameMaterial={frameMaterial}
+              onSelectTexture={session.selectTexture}
+              onToggleModel={session.setModelVisible}
+              onReplaceTexture={(archivePath, name, file) => void session.replaceTexture(archivePath, name, file)}
+              onSaveTexture={(archivePath, name) => void session.exportTexturePng(archivePath, name)}
+              onPlayClip={session.playClip}
+              onToggleAnimation={session.toggleAnimation}
+            />
+            <div className="studioResizeHandle is-right" role="separator" aria-orientation="vertical" aria-label="Resize the left panel" onPointerDown={(event) => beginResize('left', event)} />
+          </div>
+        )}
 
         <div className="studioCenter" ref={centerRef}>
-          <StudioViewport
-            frameRequest={session.frameRequest}
-            turntable={session.renderSettings.turntable}
-            gridVisible={session.renderSettings.grid}
-            onSceneChange={session.attachScene}
-            onReady={(api) => {
-              viewportApiRef.current = api;
-            }}
-            onPickMesh={(pick) => {
-              if (!pick) {
-                session.setStatus('Nothing under the cursor.');
-                return;
+          <div className={`studioViewportWrap${imageOverViewport ? ' is-imageDrop' : ''}`} onDragOver={handleViewportDragOver} onDrop={handleViewportDrop} onDragLeave={() => setImageOverViewport(false)}>
+            <StudioViewport
+              frameRequest={session.frameRequest}
+              turntable={session.renderSettings.turntable}
+              gridVisible={session.renderSettings.grid}
+              onSceneChange={session.attachScene}
+              onReady={(api) => {
+                viewportApiRef.current = api;
+              }}
+              onPickMesh={(pick) => {
+                if (!pick) return;
+                session.selectMaterial({ archivePath: pick.archivePath, modelName: pick.modelName, materialName: pick.materialName });
+              }}
+              onHoverMesh={session.setHoveredMesh}
+              overlay={
+                <>
+                  <StudioViewportChrome
+                    settings={session.renderSettings}
+                    onChange={session.setRenderSettings}
+                    wireframeSupported={session.wireframeSupported}
+                    onFrame={frameSelection}
+                    frameTooltip={session.selectedMeshes.length > 0 ? 'Frame the selected part' : 'Frame the model'}
+                  />
+                  {session.selectedRef && session.selectedTexture === null && (
+                    <p className="studioViewSelection">
+                      <strong title={session.selectedRef.materialName}>{selectedLabel}</strong>
+                      <span>
+                        {session.selectedMeshes.length} mesh{session.selectedMeshes.length === 1 ? '' : 'es'}
+                      </span>
+                    </p>
+                  )}
+                  {imageOverViewport && <p className="studioViewDropHint">{session.hoveredMesh ? `Put the image on ${labelForMaterial(session.hoveredMesh)}` : 'Drop on a part of the model'}</p>}
+                </>
               }
-              session.selectMaterial({ archivePath: pick.archivePath, modelName: pick.modelName, materialName: pick.materialName });
-              session.setStatus(`Selected ${pick.materialName} on ${pick.shapeName}.`);
-            }}
-            onHoverMesh={session.setHoveredMesh}
-            onStatus={session.setStatus}
-            overlay={
-              <>
-                <div className="studioViewToolbar" role="toolbar" aria-label="Preview">
-                  <IconButton
-                    tooltip={session.selectedMeshes.length > 0 ? 'Frame the selected material' : 'Frame the model'}
-                    tooltipSide="bottom"
-                    shortcut="F"
-                    size="sm"
-                    variant="ghost"
-                    icon={<Focus size={13} />}
-                    onClick={() => {
-                      const mesh = session.selectedMeshes[0];
-                      if (mesh) viewportApiRef.current?.frameMesh(mesh);
-                      else viewportApiRef.current?.frameAll();
-                    }}
-                  />
-                  <IconButton
-                    tooltip="Turntable: spin the model slowly"
-                    tooltipSide="bottom"
-                    size="sm"
-                    variant="ghost"
-                    icon={<RotateCw size={13} />}
-                    active={session.renderSettings.turntable}
-                    onClick={() => session.setRenderSettings({ ...session.renderSettings, turntable: !session.renderSettings.turntable })}
-                  />
-                  <IconButton
-                    tooltip="Ground grid"
-                    tooltipSide="bottom"
-                    size="sm"
-                    variant="ghost"
-                    icon={<Grid3x3 size={13} />}
-                    active={session.renderSettings.grid}
-                    onClick={() => session.setRenderSettings({ ...session.renderSettings, grid: !session.renderSettings.grid })}
-                  />
-                  <span className="studioViewToolbarDivider" aria-hidden="true" />
-                  {renderToggle('textures', 'Textures', 'Draw the textures, or flat surfaces without them')}
-                  {renderToggle('lighting', 'Lighting', "Light the model with the studio's three-point rig")}
-                  {renderToggle('vertexColors', 'Vertex colours', "Use the mesh's painted vertex colours")}
-                  {renderToggle('wireframe', 'Wireframe', 'Draw the triangle edges over the model')}
-                </div>
-                {session.selectedRef && (
-                  <p className="studioViewSelection">
-                    <strong>{session.selectedRef.materialName}</strong>
-                    {session.selectedMeshes.length} mesh{session.selectedMeshes.length === 1 ? '' : 'es'}
-                  </p>
-                )}
-                <p className="studioViewNavHint" aria-hidden="true">
-                  Drag to orbit · right-drag to pan · scroll to zoom · F to frame · click to pick
-                </p>
-              </>
-            }
-          />
+            />
+          </div>
 
-          <StudioTransportBar
-            transport={session.transport}
-            onChange={session.setTransport}
-            duration={session.timelineDuration}
-            active={session.activeAnimations}
-          />
+          {animates && (
+            <StudioTransportBar transport={session.transport} onChange={session.setTransport} duration={session.timelineDuration} clips={clips} onPlayClip={session.playClip} />
+          )}
 
-          <ShaderGraphDock
-            open={dockOpen}
-            height={dockHeight}
-            collapsedHeight={DOCK_COLLAPSED_HEIGHT}
-            resizing={dockResizing}
-            onBeginResize={beginDockResize}
-            onResetSize={resetDockHeight}
-            onToggleOpen={() => setDockOpen((value) => !value)}
-            tab={dockTab}
-            onChangeTab={setDockTab}
-            materialRef={session.selectedRef}
-            doc={session.materialDoc}
-            graph={session.graph ?? (session.selectedRef ? emptyGraph() : null)}
-            compiled={session.compiled}
-            graphDrivesMaterial={session.graphDrivesMaterial}
-            presets={session.library?.SHADER_GRAPH_PRESETS ?? []}
-            historyState={session.graphHistoryState}
-            textures={session.materialSummary?.textures ?? []}
-            archivePath={session.selectedRef?.archivePath ?? ''}
-            archiveBytes={archiveBytes}
-            onChangeGraph={session.setGraph}
-            onUndo={() => session.stepGraphHistory('undo')}
-            onRedo={() => session.stepGraphHistory('redo')}
-            onResetFromStages={session.resetGraphFromStages}
-            onConvertRawStages={session.convertRawStages}
-            rawStagesConvertible={session.rawStagesConvertible}
-            onApplyPreset={session.applyPreset}
-            onAutoLayout={session.runAutoLayout}
-            onChangeDoc={session.updateMaterial}
-            onSelectionChange={setSelectedNodeIds}
-            selectionRequest={selectionRequest}
-          />
+          {graphOpen && session.selectedRef && (
+            <ShaderGraphDock
+              open
+              height={layout.graphHeight}
+              collapsedHeight={DOCK_COLLAPSED_HEIGHT}
+              resizing={resizing === 'graph'}
+              onBeginResize={(event) => beginResize('graph', event)}
+              onResetSize={() => updateLayout({ graphHeight: STUDIO_LAYOUT_LIMITS.graph.initial })}
+              onToggleOpen={() => setGraphOpen(false)}
+              tab={dockTab}
+              onChangeTab={setDockTab}
+              materialRef={session.selectedRef}
+              doc={session.materialDoc}
+              graph={session.graph}
+              compiled={session.compiled}
+              graphDrivesMaterial={session.graphDrivesMaterial}
+              presets={session.library?.SHADER_GRAPH_PRESETS ?? []}
+              hideHistory
+              hidePlayback
+              onUndo={session.undo}
+              onRedo={session.redo}
+              textures={session.materialSummary?.textures ?? []}
+              archivePath={session.selectedRef.archivePath}
+              archiveBytes={archiveBytes}
+              onChangeGraph={session.setGraph}
+              onResetFromStages={session.resetGraphFromStages}
+              onConvertRawStages={session.convertRawStages}
+              rawStagesConvertible={session.rawStagesConvertible}
+              onApplyPreset={(id) => {
+                requestNodeSelection([]);
+                session.setPreviewNodeId(null);
+                session.applyPreset(id);
+              }}
+              onAutoLayout={session.runAutoLayout}
+              onChangeDoc={session.updateMaterial}
+              onSelectionChange={setSelectedNodeIds}
+              selectionRequest={selectionRequest}
+              onPreviewNode={session.setPreviewNodeId}
+              previewNodeId={session.previewNodeId}
+              onStatus={session.setStatus}
+            />
+          )}
         </div>
 
-        <aside className="studioDetails" aria-label="Details">
-          <div
-            className={detailsResizing ? 'studioDetailsHandle isActive' : 'studioDetailsHandle'}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize the details panel"
-            title="Drag to resize · double-click to reset"
-            onPointerDown={beginDetailsResize}
-            onDoubleClick={() => {
-              setDetailsWidth(DETAILS_DEFAULT_WIDTH);
-              storeValue(DETAILS_WIDTH_KEY, String(DETAILS_DEFAULT_WIDTH));
-            }}
-          />
-          <header className="placeAssetsHeader studioPanelHeader">
-            <h2>Details</h2>
-          </header>
-          <div className="studioDetailsBody">
-            {session.doc === null ? (
-              <EmptyState
-                icon={<Boxes size={22} />}
-                title="Nothing open"
-                description="Open a model archive or load the demo character to start editing its materials."
-              />
-            ) : (
-              <MaterialInspector
-                materialRef={session.selectedRef}
-                doc={session.materialDoc}
-                issues={issues}
-                summary={materialSummary}
-                textures={session.materialSummary?.textures ?? []}
-                archivePath={session.selectedRef?.archivePath ?? ''}
-                archiveBytes={archiveBytes}
-                meshCount={session.selectedMeshes.length}
-                onChange={session.updateMaterial}
-                onImportTexture={session.importTexture}
-                hasTrack
-                graph={session.graph}
-                selectedNodeIds={selectedNodeIds}
-                onSelectNodes={requestNodeSelection}
-                onChangeNode={changeNode}
-              />
-            )}
+        {layout.detailsCollapsed ? (
+          <div className="studioRail">
+            <IconButton size="sm" variant="ghost" tooltip="Show Details" tooltipSide="left" icon={<PanelRightOpen size={14} />} onClick={() => updateLayout({ detailsCollapsed: false })} />
           </div>
-        </aside>
+        ) : (
+          <aside className="studioDetails studioColumn" aria-label="Details">
+            <div className="studioResizeHandle is-left" role="separator" aria-orientation="vertical" aria-label="Resize Details" onPointerDown={(event) => beginResize('details', event)} />
+            <Tabs
+              label="Details"
+              variant="dock"
+              value="details"
+              onChange={() => undefined}
+              options={[{ value: 'details', label: 'Details' }]}
+              actions={<IconButton size="sm" variant="ghost" tooltip="Hide Details" icon={<PanelRightClose size={14} />} onClick={() => updateLayout({ detailsCollapsed: true })} />}
+            />
+            <div className="studioDetailsBody">
+              {session.doc === null ? null : session.selectedTexture ? (
+                <StudioTextureDetails
+                  key={JSON.stringify(session.selectedTexture)}
+                  texture={session.selectedTexture}
+                  sources={sources}
+                  label={textureEntry?.label ?? session.selectedTexture.name}
+                  usedBy={textureEntry?.usedBy ?? []}
+                  labelForMaterial={labelForMaterial}
+                  onSelectMaterial={(ref) => {
+                    session.selectMaterial(ref);
+                    updateLayout({ leftTab: 'materials' });
+                  }}
+                  onReplace={(file, size) => {
+                    const picked = session.selectedTexture;
+                    if (picked) void session.replaceTexture(picked.archivePath, picked.name, file, size);
+                  }}
+                  onSave={() => {
+                    const picked = session.selectedTexture;
+                    if (picked) void session.exportTexturePng(picked.archivePath, picked.name);
+                  }}
+                />
+              ) : (
+                <MaterialInspector
+                  key={materialKey}
+                  materialRef={session.selectedRef}
+                  displayName={selectedLabel}
+                  doc={session.materialDoc}
+                  issues={issues}
+                  summary={materialSummary}
+                  textures={session.materialSummary?.textures ?? []}
+                  archivePath={session.selectedRef?.archivePath ?? ''}
+                  archiveBytes={archiveBytes}
+                  meshCount={session.selectedMeshes.length}
+                  onChange={session.updateMaterial}
+                  hasTrack
+                  graph={session.graph}
+                  selectedNodeIds={graphOpen ? selectedNodeIds : []}
+                  onSelectNodes={requestNodeSelection}
+                  onChangeNode={changeNode}
+                  onChangeGraph={session.setGraph}
+                  compiled={session.compiled}
+                  animations={session.materialAnims}
+                  onEdit={session.applyEdit}
+                  onEditShaderGraph={() => {
+                    setGraphOpen(true);
+                    setDockTab('graph');
+                  }}
+                  onReplaceTexture={(name, file) => (session.selectedRef ? session.replaceTexture(session.selectedRef.archivePath, name, file) : false)}
+                  onSaveTexture={(name) => {
+                    if (session.selectedRef) void session.exportTexturePng(session.selectedRef.archivePath, name);
+                  }}
+                  textureRevision={session.textureRevision}
+                  onResetMaterial={session.resetMaterial}
+                  onCopyLook={copyCandidates.length > 0 ? () => setCopyTargets(new Set()) : undefined}
+                />
+              )}
+            </div>
+          </aside>
+        )}
       </div>
 
       <div className="studioStatusBar" role="status">
         <span className="studioStatusText">{session.status}</span>
         <span className="studioStatusSpacer" />
-        {trackBridge && <span className="studioStatusHint">Edits go straight into {trackBridge.origin.trackName}</span>}
+        {linkedTrack && <span className="studioStatusHint">Edits go into {linkedTrack.origin.trackName}</span>}
       </div>
 
-      {session.loading && <LoadingOverlay title="Opening the model" detail="Reading the archive and uploading its textures." />}
+      {pendingAction && (
+        <ConfirmDialog
+          title="Export your changes?"
+          confirmLabel="Export and continue"
+          cancelLabel="Keep editing"
+          extraLabel="Discard"
+          onCancel={() => setPendingAction(null)}
+          onExtra={() => { setPendingAction(null); pendingAction(); }}
+          onConfirm={() => { exportDocument(); setPendingAction(null); pendingAction(); }}
+        >
+          You have edits to {displayName} that you haven’t exported.
+        </ConfirmDialog>
+      )}
+      {copyTargets && session.selectedRef && (
+        <ConfirmDialog
+          title={`Copy the look of ${selectedLabel}`}
+          confirmLabel={copyTargets.size > 0 ? `Copy to ${copyTargets.size}` : 'Copy'}
+          onCancel={() => setCopyTargets(null)}
+          onConfirm={() => {
+            const targets = copyCandidates.filter((ref) => copyTargets.has(materialRefKey(ref)));
+            setCopyTargets(null);
+            session.copyLookTo(targets);
+          }}
+        >
+          <span className="studioCopyList">
+            {copyCandidates.map((ref) => {
+              const key = materialRefKey(ref);
+              return (
+                <label key={key} className="studioCopyItem" title={ref.archivePath}>
+                  <input
+                    type="checkbox"
+                    checked={copyTargets.has(key)}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      setCopyTargets((current) => {
+                        const next = new Set(current ?? []);
+                        if (checked) next.add(key);
+                        else next.delete(key);
+                        return next;
+                      });
+                    }}
+                  />
+                  <span className="studioRowLabel" title={ref.materialName}>{labelForMaterial(ref)}</span>
+                  <span className="studioRowDetail">{ref.modelName}</span>
+                </label>
+              );
+            })}
+          </span>
+        </ConfirmDialog>
+      )}
+
+      {session.loading && <LoadingOverlay title="Opening" detail="Reading the file and uploading its textures." />}
     </div>
   );
 }

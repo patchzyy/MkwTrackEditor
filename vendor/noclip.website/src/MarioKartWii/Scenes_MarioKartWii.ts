@@ -11,7 +11,7 @@ import * as Yaz0 from '../Common/Compression/Yaz0.js';
 import { assert, readString, hexzero, assertExists } from '../util.js';
 import ArrayBufferSlice from '../ArrayBufferSlice.js';
 import { mat4, quat, vec3, vec4, type ReadonlyVec3 } from 'gl-matrix';
-import { RRESTextureHolder, MDL0Model, MDL0ModelInstance, RRESFogSettings, editorFrameClock } from '../rres/render.js';
+import { RRESTextureHolder, MDL0Model, MDL0ModelInstance, RRESFogSettings, editorFrameClock, type EditorMaterialAnimationBinding } from '../rres/render.js';
 import {
     EditorSurfacePicker,
     normalizeEditorArchivePath,
@@ -20,10 +20,25 @@ import {
     type EditorSurfaceInstance,
     type EditorSurfacePickResult,
 } from './EditorSurfacePicker.js';
+import { EditorOverlayRenderer, type ProjectedPoint } from './EditorOverlayRenderer.js';
+import {
+    brightenOverlayColor,
+    editorInvalidColor,
+    editorLineStyles,
+    editorMarkerStyles,
+    editorSelectionColor,
+    editorWarningColor,
+    lineKindForSection,
+    markerDistanceScale,
+    markerKindForSection,
+    type EditorLineKind,
+    type EditorMarkerKind,
+    type OverlayRgba,
+} from './EditorOverlayStyle.js';
 import AnimationController from '../AnimationController.js';
 import { fillSceneParamsDataOnTemplate, GXRenderHelperGfx } from '../gx/gx_render.js';
 import { GfxDevice, GfxFrontFaceMode } from '../gfx/platform/GfxPlatform.js';
-import { computeModelMatrixSRT, computeModelMatrixS, MathConstants, scaleMatrix } from '../MathHelpers.js';
+import { computeModelMatrixSRT, computeModelMatrixS, MathConstants } from '../MathHelpers.js';
 import { SceneContext, GraphObjBase, SceneLoadProgress } from '../SceneBase.js';
 import { EggLightManager, parseBLIGHT } from '../rres/Egg.js';
 import { GfxRendererLayer, GfxRenderInstList, GfxRenderInstManager } from '../gfx/render/GfxRenderInstManager.js';
@@ -35,16 +50,42 @@ import { BTI, BTIData } from '../Common/JSYSTEM/JUTTexture.js';
 import { GXMaterialHacks } from '../gx/gx_material.js';
 import { Cyan, Green, Magenta, Red, White, Yellow, colorNewFromRGBA, type Color } from '../Color.js';
 import { DebugDrawFlags } from '../gfx/helpers/DebugDraw.js';
-import { CreateOverlayRenderer, type CreateOverlayData, type CreateOverlayStats } from './CreateOverlay.js';
+import { PlaytestKartRenderer } from './PlaytestKart.js';
+import { ObjectEffects } from './ObjectEffects.js';
+import { parseKcl } from '../../../../src/lib/kcl.js';
+import { yieldToHost } from '../../../../src/lib/trackLoadProgress.js';
+import {
+    CarAController, CarTgeController, CrabController, DossunNormalController, DossunSyuukaiController, DossunTsuibiController,
+    DossunYokoMoveController, ITEMBOX_HEIGHT, ITEMBOX_SCALE, ItemboxController, ItemboxFController, ItemboxLineController, ItemboxSinController,
+    ItemboxWController, KuriboController, PenguinController, SanboController, WoodboxController, FloatingController, HeyhoShipController,
+    Ship64Controller, type FloatingKind, type HeyhoBallController, type AnimState, type Basis as RouteBasis, type FloorProbe, type RoutedPose,
+    type MotionController, type MotionKart,
+} from '../../../../src/lib/routeMotion/objects.js';
+import choropuClips from '../../../../src/lib/routeMotion/choropu.brres?url&inline';
+import type { PlaytestKartState, PlaytestObjectPose, PlaytestRuntime } from '../../../../src/lib/playtest/types.js';
+import { createKclFloorProbe, MotionTimeline, poseMatrix, railFromRoute } from '../../../../src/lib/routeMotion/preview.js';
+import { motionKart } from '../../../../src/lib/routeMotion/kart.js';
+import { MushroomController } from '../../../../src/lib/routeMotion/mushroom.js';
+import { CataquackController, ChompController } from '../../../../src/lib/routeMotion/pursuit.js';
+import { placePreviewBikePart } from '../../../../src/lib/playtest/previewBike.js';
+import { MineCartController, WigglerController, wigglerModels, type MovingGroup } from '../../../../src/lib/routeMotion/groups.js';
+import { BatController, FlockController, HerdController, LiftController, MotionRandom } from '../../../../src/lib/routeMotion/flocks.js';
+import { HoppingChompController, RollingChompController, RollingController, VolcanoController } from '../../../../src/lib/routeMotion/hazards.js';
+import { CruiserController, MoleController, RingController, SkierController, SunController, SwimController } from '../../../../src/lib/routeMotion/scenery.js';
+import { s16, type Rail, type V3 as RouteV3 } from '../../../../src/lib/routeMotion/rail.js';
+import type { PlaytestKartPose } from '../../../../src/lib/playtest/kartAnimation.js';
 import { AABB } from '../Geometry.js';
 import {
     EditorMeshPicker,
     type EditorMeshBounds,
     type EditorMeshGranularity,
+    type EditorMeshHighlightOutline,
     type EditorMeshPickResult,
+    type EditorMeshSource,
     type EditorMeshTargetRef,
     type EditorMeshTransformInput,
 } from './EditorMeshPicker.js';
+import { collectOutlineEdges, type OutlineMesh } from '../../../../src/lib/meshPick.js';
 
 /** One BRRES the scene renders as course geometry. Reported to the editor's Visual mode. */
 export interface EditorSceneModelInfo {
@@ -71,6 +112,8 @@ export interface EditorAnimationInfo {
 interface ObjFlowObj {
     name: string;
     resources: string;
+    collisionRadius: number;
+    collisionHeight: number;
 }
 
 interface EditorOverlayPoint {
@@ -81,8 +124,12 @@ interface EditorOverlayPoint {
     specialColor?: 'bulletBillCantStop';
     /** Per-item RGB override (0..1). Used to colour path points by their group. */
     color?: [number, number, number];
-    /** Marker radius override in scene units, for handles that must read bigger than a point. */
-    radius?: number;
+    /** Marker kind; decides shape, size and colour. Defaults from `section`. */
+    kind?: EditorMarkerKind;
+    /** Facing (game space, any length) for directional markers: start, respawn, camera. */
+    facing?: { x: number; y: number; z: number; };
+    /** KMP GOBJ index. An object whose model is on screen shows the model, not a marker. */
+    objectIndex?: number;
     selected: boolean;
     hovered: boolean;
     invalid: boolean;
@@ -93,8 +140,14 @@ interface EditorOverlayLine {
     section: string;
     /** Per-line RGB override (0..1). Used to colour path segments by their group. */
     color?: [number, number, number];
-    /** Alpha for the colour override; defaults to fully opaque. */
+    /** Alpha for the colour override; defaults to the line kind's. */
     alpha?: number;
+    /** Line style; defaults from `section`. */
+    kind?: EditorLineKind;
+    /** Overrides the line kind's mid-segment direction arrow. */
+    arrow?: boolean;
+    /** Part of the selection's route: drawn a little stronger. */
+    selected?: boolean;
     a: { x: number; y: number; z: number; };
     b: { x: number; y: number; z: number; };
 }
@@ -144,6 +197,11 @@ interface EditorOverlayCheckpointWall {
     left: { x: number; y: number; z: number; };
     right: { x: number; y: number; z: number; };
     topY: number;
+    /** 3D checkpoint gate (left-bottom, right-bottom, right-top, left-top); replaces the wall. */
+    corners?: { x: number; y: number; z: number; }[];
+    /** Lap line (type 0) or key checkpoint (type > 0) draw stronger than plain ones. */
+    variant?: 'normal' | 'key' | 'lap';
+    hovered?: boolean;
     selected: boolean;
     invalid: boolean;
 }
@@ -182,8 +240,12 @@ interface EditorOverlayStartSlot {
  * own 0.1 scale); rotation is the unit quaternion the physics runtime reports.
  */
 export interface EditorPlaytestKart {
+    readObjectPose?: PlaytestRuntime['readObjectPose'];
+    raceFrame: number;
     position: { x: number; y: number; z: number; };
     rotation: { x: number; y: number; z: number; w: number; };
+    /** The animated pose, when {@link MarioKartWiiRenderer.setPlaytestKartModel} loaded a kart. */
+    pose?: PlaytestKartPose | null;
 }
 
 interface EditorOverlayFillBetweenPreview {
@@ -201,17 +263,6 @@ interface EditorOverlayRouteDeviationSegment {
     aRight: { x: number; y: number; z: number; };
     bLeft: { x: number; y: number; z: number; };
     bRight: { x: number; y: number; z: number; };
-    selected: boolean;
-    hovered: boolean;
-}
-
-interface EditorOverlayRouteDeviationCap {
-    id: string;
-    section: string;
-    /** Per-cap RGB override (0..1). */
-    color?: [number, number, number];
-    position: { x: number; y: number; z: number; };
-    radius: number;
     selected: boolean;
     hovered: boolean;
 }
@@ -244,9 +295,8 @@ interface EditorOverlayCameraChainLink {
 }
 
 interface EditorOverlayMeshHighlight {
-    /** Scene-space line segments (x0,y0,z0,x1,y1,z1). */
-    edges: Array<[number, number, number, number, number, number]>;
-    bounds: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } | null;
+    /** The target's shapes; their silhouette is picked against the camera every frame. */
+    outlines: EditorMeshHighlightOutline[];
     selected: boolean;
 }
 
@@ -299,15 +349,15 @@ interface EditorOverlayData {
     startSlots: EditorOverlayStartSlot[];
     fillBetweenPreview: EditorOverlayFillBetweenPreview[];
     routeDeviationSegments: EditorOverlayRouteDeviationSegment[];
-    routeDeviationCaps: EditorOverlayRouteDeviationCap[];
     cameraGizmos?: EditorOverlayCameraGizmo[];
     cameraChainLinks?: EditorOverlayCameraChainLink[];
     gravity?: EditorOverlayGravity;
 }
 
-type EditorViewMode = 'normal' | 'dev' | 'topdown' | 'ortho';
+type EditorViewMode = 'normal' | 'dev' | 'topdown' | 'ortho' | 'front' | 'side';
+type EditorLitOverride = 'lit' | 'unlit' | 'wireframe';
 type EditorDOFMode = 'full' | 'reduced' | 'off';
-type EditorMode = 'kmp' | 'camera' | 'model' | 'visual' | 'create';
+type EditorMode = 'kmp' | 'camera' | 'model' | 'visual';
 
 type EditorOverlayPick =
     | { kind: 'point'; id: string; }
@@ -321,18 +371,15 @@ const fallbackMaterialHacks: GXMaterialHacks = {
     lightingFudge: (p) => `(0.5 * (${p.ambSource} + 0.2) * ${p.matSource})`,
 };
 
-const emptyEditorOverlayData: EditorOverlayData = { tool: 'translate', points: [], lines: [], centerHandle: null, axes: [], planes: [], checkpointEndpoints: [], collisionTriangles: [], checkpointWalls: [], areaVolumes: [], objectBounds: [], startSlots: [], fillBetweenPreview: [], routeDeviationSegments: [], routeDeviationCaps: [], cameraGizmos: [], cameraChainLinks: [] };
+const emptyEditorOverlayData: EditorOverlayData = { tool: 'translate', points: [], lines: [], centerHandle: null, axes: [], planes: [], checkpointEndpoints: [], collisionTriangles: [], checkpointWalls: [], areaVolumes: [], objectBounds: [], startSlots: [], fillBetweenPreview: [], routeDeviationSegments: [], cameraGizmos: [], cameraChainLinks: [] };
 const editorOverlayLineOptions = { flags: DebugDrawFlags.DepthTint };
 const editorOverlayPointOptions = { flags: DebugDrawFlags.DepthTint };
-const editorOverlayFillBetweenPreviewColor = colorNewFromRGBA(1.0, 0.9, 0.3, 0.88);
-const editorOverlayFillBetweenPreviewLineColor = colorNewFromRGBA(1.0, 0.9, 0.3, 0.5);
 const editorOverlayAxisOptions = { flags: DebugDrawFlags.DepthTint };
 const editorOverlayCollisionOptions = { flags: DebugDrawFlags.DepthTint };
 const editorOverlayAreaUnitBox = new AABB(-1, -1, -1, 1, 1, 1);
 // airblock is an invisible 200-unit cube whose pivot is centered on its bottom face. The same
 // compact volume is a useful last-resort handle for any other object whose model failed to load.
 const editorOverlayFallbackObjectBox = new AABB(-100, 0, -100, 100, 200, 100);
-const editorOverlayObjectBoxColor = colorNewFromRGBA(1.0, 0.72, 0.2, 0.98);
 const editorOverlayPlaneColors = {
     xy: colorNewFromRGBA(1.0, 0.85, 0.2, 0.18),
     xz: colorNewFromRGBA(0.95, 0.35, 0.9, 0.18),
@@ -343,77 +390,28 @@ const rotateAxisRight = {
     y: vec3.fromValues(1, 0, 0),
     z: vec3.fromValues(1, 0, 0),
 };
-const editorOverlayFlatDiscRight = vec3.fromValues(1, 0, 0);
-const editorOverlayFlatDiscUp = vec3.fromValues(0, 0, 1);
 const rotateAxisUp = {
     x: vec3.fromValues(0, 0, 1),
     y: vec3.fromValues(0, 0, 1),
     z: vec3.fromValues(0, 1, 0),
 };
-const editorOverlayPointColors = new Map<string, Color>([
-    ['GOBJ', colorNewFromRGBA(0.98, 0.46, 0.32, 0.95)],
-    ['ENPT', Cyan],
-    ['ITPT', colorNewFromRGBA(0.42, 0.88, 1.0, 0.95)],
-    ['CKPT', Yellow],
-    ['KTPT', Green],
-    ['POTI', Magenta],
-    ['AREA', colorNewFromRGBA(0.72, 0.66, 1.0, 0.95)],
-    ['CAME', colorNewFromRGBA(1.0, 0.58, 0.88, 0.95)],
-    ['JGPT', colorNewFromRGBA(0.45, 0.75, 1.0, 0.95)],
-    ['CNPT', colorNewFromRGBA(1.0, 0.82, 0.34, 0.95)],
-    ['MSPT', colorNewFromRGBA(1.0, 0.4, 0.58, 0.95)],
-]);
-const editorOverlayHoveredPointColor = colorNewFromRGBA(0.78, 0.92, 1.0, 0.98);
-const editorOverlayInvalidPointColor = colorNewFromRGBA(1.0, 0.24, 0.24, 0.98);
-const editorOverlayBulletBillCantStopColor = colorNewFromRGBA(1.0, 0.32, 0.32, 0.98);
-const editorOverlayLineColors = new Map<string, Color>([
-    ['ENPT', Cyan],
-    ['ITPT', colorNewFromRGBA(0.42, 0.88, 1.0, 0.95)],
-    ['CKPT', Yellow],
-    ['POTI', Magenta],
-]);
 const editorOverlayAxisColors = new Map<'x' | 'y' | 'z', Color>([
     ['x', Red],
     ['y', Green],
     ['z', Cyan],
 ]);
 
-// CAME type colours, matching src/lib/cameraPreview.ts CAMERA_TYPES.
-const editorCameraTypeColors: Color[] = [
-    colorNewFromRGBA(1.00, 0.84, 0.25, 0.95), // 0 Goal
-    colorNewFromRGBA(0.35, 0.85, 1.00, 0.95), // 1 FixSearch
-    colorNewFromRGBA(0.25, 0.72, 0.95, 0.95), // 2 PathSearch
-    colorNewFromRGBA(0.45, 0.95, 0.60, 0.95), // 3 KartFollow
-    colorNewFromRGBA(1.00, 0.62, 0.35, 0.95), // 4 KartPathFollow
-    colorNewFromRGBA(1.00, 0.45, 0.72, 0.95), // 5 OP_FixMoveAt
-    colorNewFromRGBA(0.86, 0.40, 1.00, 0.95), // 6 OP_PathMoveAt
-    colorNewFromRGBA(0.70, 0.70, 0.75, 0.95), // 7 MiniGame
-    colorNewFromRGBA(0.70, 0.70, 0.75, 0.95), // 8 MissionSuccess
-    colorNewFromRGBA(0.60, 0.60, 0.66, 0.95), // 9 Unknown
-];
-const editorCameraFallbackColor = colorNewFromRGBA(0.6, 0.6, 0.66, 0.95);
-const editorCameraSelectedColor = White;
-const editorCameraHoveredColor = colorNewFromRGBA(0.78, 0.92, 1.0, 0.98);
-const editorCameraViewLineColor = colorNewFromRGBA(0.55, 0.95, 0.75, 0.75);
-const editorCameraViewEndLineColor = colorNewFromRGBA(0.95, 0.75, 0.45, 0.6);
-const editorCameraRouteLineColor = colorNewFromRGBA(0.95, 0.45, 0.95, 0.7);
-const editorCameraChainColor = colorNewFromRGBA(1.0, 0.9, 0.35, 0.9);
-const editorMeshHoverColor = colorNewFromRGBA(0.45, 0.95, 1.0, 0.75);
-const editorMeshSelectedColor = colorNewFromRGBA(1.0, 0.72, 0.2, 0.95);
-const editorMeshBoxColor = colorNewFromRGBA(1.0, 0.85, 0.35, 0.9);
+/** Hovered mesh or object: a quiet light outline. Selection uses `editorSelectionColor`. */
+const editorHoverOutlineColor: OverlayRgba = [1.0, 1.0, 1.0, 0.5];
+const editorCheckpointLapColor: OverlayRgba = [0.98, 0.98, 1.0, 1];
+const editorCheckpointKeyColor: OverlayRgba = [0.5, 0.74, 1.0, 1];
+/** Most outline lines drawn per frame across every hover/selection highlight. */
+const editorOutlineMaxLines = 40000;
 /** Maximum length of the drawn camera frustum, in scene units (the scene renders at 0.1x game units). */
 const editorCameraFrustumLength = 700;
 const editorCameraFrustumMinLength = 120;
 /** NDC depths probed when unprojecting a pick ray; covers normal and reversed-Z projections. */
 const editorPickRayDepthSamples = [0.5, 0.25, 0.75, 0.1, 0.9, 0.0, 1.0];
-
-function getEditorCameraColor(gizmo: EditorOverlayCameraGizmo): Color {
-    if (gizmo.selected)
-        return editorCameraSelectedColor;
-    if (gizmo.hovered)
-        return editorCameraHoveredColor;
-    return editorCameraTypeColors[gizmo.type] ?? editorCameraFallbackColor;
-}
 
 function getCollisionOverlayColor(typeIndex: number, solid: boolean): Color {
     const alphaScale = solid ? 5.0 : 1.0;
@@ -444,7 +442,7 @@ class ObjFlow {
             const objectId = view.getUint16(idx + 0x00);
             const name = readString(buffer, idx + 0x02, 0x20);
             const resources = readString(buffer, idx + 0x22, 0x40);
-            this.objects[objectId] = { name, resources };
+            this.objects[objectId] = { name, resources, collisionRadius: view.getInt16(idx + 0x6C), collisionHeight: view.getInt16(idx + 0x6E) };
         }
     }
 }
@@ -536,28 +534,13 @@ class SceneBuildReporter {
             this.lastYield = this.now();
             return;
         }
-        await yieldToBrowser();
+        await yieldToHost();
         this.lastYield = this.now();
     }
 
     private now(): number {
         return typeof performance !== 'undefined' ? performance.now() : Date.now();
     }
-}
-
-/**
- * Awaiting a promise resolved *inside* a `requestAnimationFrame` callback resumes as a microtask
- * still inside that callback, so the work after the await runs before the frame is painted -- the
- * page stays frozen and the yield buys nothing. Wait for a frame, then for a task after it.
- */
-async function yieldToBrowser(): Promise<void> {
-    await new Promise<void>((resolve) => {
-        if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(() => { setTimeout(resolve, 0); });
-            return;
-        }
-        setTimeout(resolve, 0);
-    });
 }
 
 class ModelCache {
@@ -637,6 +620,8 @@ function getModelInstances(baseObj: BaseObject): MDL0ModelInstance[] {
         return [baseObj.modelInstance];
     else if (baseObj instanceof EditorStartPreviewRenderer)
         return [...baseObj.kartInstances, baseObj.driverInstance];
+    else if (baseObj instanceof PlaytestKartRenderer)
+        return baseObj.getModelInstances();
     else if (baseObj instanceof MDL0ModelInstance)
         return [baseObj];
     else
@@ -667,15 +652,23 @@ class MarioKartWiiRenderer {
      */
     private eggFogSettings: RRESFogSettings | null = null;
     public baseObjects: BaseObject[] = [];
+    public readonly objectEffects = new ObjectEffects();
     public modelCache = new ModelCache();
     public materialHacks?: GXMaterialHacks;
     private editorOverlayData: EditorOverlayData = emptyEditorOverlayData;
+    private editorHelpersVisible = true;
     private editorGravityOverlay: PreparedGravityOverlay | null = null;
     private editorOverlayTimeMs = 0;
     private editorStartPreviewObjects: EditorStartPreviewRenderer[] = [];
     /** The player kart while a playtest session is running; hidden the rest of the time. */
     private editorPlaytestKartObject: EditorStartPreviewRenderer | null = null;
-    private editorPlaytestActive = false;
+    /** The animated retail driver + vehicle for the playtest; the static dummy is the fallback. */
+    private editorPlaytestKartRenderer: PlaytestKartRenderer | null = null;
+    private editorPlaytestCameraWorld = mat4.create();
+    private raceFrame: number | null = null;
+    private motionClock: MotionTimeline<MotionController> | null = null;
+    public setupRandom = new MotionRandom();
+    private get editorPlaytestActive(): boolean { return this.raceFrame !== null; }
     private editorViewMode: EditorViewMode = 'normal';
     private editorOverlayScratchA = vec3.create();
     private editorOverlayScratchB = vec3.create();
@@ -696,23 +689,24 @@ class MarioKartWiiRenderer {
     private editorMeshHighlights: EditorOverlayMeshHighlight[] = [];
     private editorSurfacePicker = new EditorSurfacePicker();
     private editorSurfaceHighlightRequests: EditorSurfaceHighlightRequest[] = [];
-    private editorSurfaceHighlightBox = new AABB();
     private editorImportedInstances = new Map<string, EditorImportedModelRenderer>();
     private editorImportedInstanceSerial = 0;
-    /** Create mode: generated chunks standing in for the course model. Not in `baseObjects`, see EditorPreviewChunk. */
-    private editorPreviewChunks = new Map<string, EditorPreviewChunk>();
-    private editorPreviewSerial = 0;
-    private editorCreateOverlay = new CreateOverlayRenderer();
-    private editorCreatePixelRatio = 1;
-    private editorCreateOverlayFailed = false;
     private editorWorldFromClipMatrix = mat4.create();
     private editorCameraWorldPosition = vec3.create();
+    /** Unit vector from the scene towards the viewer (the camera's +Z), for orthographic outlines. */
+    private editorCameraBack = vec3.create();
+    private editorCameraOrthographic = false;
+    /** Highlight outline lines still allowed this frame, so a whole-course selection cannot stall the debug draw. */
+    private editorOutlineLineBudget = 0;
+    private editorOverlayRenderer = new EditorOverlayRenderer();
+    /** Device pixels per CSS pixel, so overlay sizes and pick radii are in CSS pixels. */
+    private editorPixelRatio = 1;
+    private editorOverlayProjected: ProjectedPoint = { x: 0, y: 0, z: 0, distance: 0 };
+    private editorOutlineInverse = mat4.create();
+    private editorOutlineScratch = vec3.create();
     private editorMeshPickScratchOrigin = vec3.create();
     private editorMeshPickScratchDirection = vec3.create();
     private editorMeshPickScratchPoint = vec4.create();
-    private editorMeshHighlightBox = new AABB();
-    private editorObjectBoundsBox = new AABB();
-    private editorObjectBoundsPart = new AABB();
     private editorMeshIncludeSkybox = false;
 
     constructor(context: SceneContext, public commonCache: CommonCache, public courseArc: U8.U8Archive, useFallbackLighting: boolean) {
@@ -741,10 +735,26 @@ class MarioKartWiiRenderer {
         for (const object of this.baseObjects) {
             if (object instanceof GobjPreviewRenderer && object.gobj.editorIndex === index) {
                 object.setEditorTransform(translation, rotation, scale);
+                if (object instanceof HeyhoBallRenderer)
+                    object.ball?.setTarget(gobjPosition(object.gobj));
+                this.objectEffects.reset(index);
                 updated = true;
             }
         }
         return updated;
+    }
+
+    public getEditorGobjPosition(index: number): EditorOverlayVec | null {
+        for (const object of this.baseObjects) {
+            if (!(object instanceof GobjPreviewRenderer) || object.gobj.editorIndex !== index || !object.visible)
+                continue;
+            const matrix = object instanceof GameMotionRenderer || object instanceof HeyhoBallRenderer ? object.firstDrawn?.modelMatrix :
+                object.getModelInstances()[0]?.modelMatrix ?? object.modelMatrix;
+            if (!matrix)
+                return null;
+            return { x: matrix[12] / scaleFactor, y: matrix[13] / scaleFactor, z: matrix[14] / scaleFactor };
+        }
+        return null;
     }
 
     public hasEditorGobjIndex(index: number): boolean {
@@ -760,10 +770,13 @@ class MarioKartWiiRenderer {
      *
      * `resolveFile` is consulted *before* the archive the scene was built from, with the same
      * `./name.brres` paths: the editor keeps changing the track's archive entries after the scene
-     * is built (Create mode adds `itembox.brres` and scenery resources), and a rebuilt object
+     * is built, and a rebuilt object
      * must find those without a full scene rebuild. It returns null for files it does not have.
      */
     public rebuildEditorGobjs(device: GfxDevice, kmpBuffer: ArrayBufferSlice, resolveFile?: (path: string) => ArrayBufferSlice | null): void {
+        this.objectEffects.clear(device);
+        this.motionClock = null;
+        this.setupRandom = new MotionRandom();
         for (let i = this.baseObjects.length - 1; i >= 2; i--) {
             // Start-grid and playtest karts and imported meshes are not KMP objects; they are
             // managed by their own APIs and must survive an object rebuild.
@@ -780,11 +793,22 @@ class MarioKartWiiRenderer {
         });
         for (let i = 0; i < kmp.gobj.length; i++) {
             try {
-                MarioKartWiiSceneDesc.spawnObjectFromKMP(device, this, arc, kmp.gobj[i], kmp.poti);
+                MarioKartWiiSceneDesc.spawnObjectFromKMP(device, this, arc, kmp.gobj[i], kmp.poti, kmp.gobj);
             } catch (error) {
                 console.warn(`Failed to rebuild editor object ${hexzero(kmp.gobj[i].objectId, 4)}`, error);
             }
         }
+        this.applyEditorGobjVisibility();
+    }
+
+    /** Game view: false hides every editor-only visual and makes none of it pickable. */
+    public setEditorHelpersVisible(visible: boolean): void {
+        this.editorHelpersVisible = visible;
+        this.applyEditorGobjVisibility();
+    }
+
+    public setEditorPixelRatio(ratio: number): void {
+        this.editorPixelRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
     }
 
     public setEditorOverlayData(data: EditorOverlayData): void {
@@ -858,6 +882,37 @@ class MarioKartWiiRenderer {
         return new EditorStartPreviewRenderer(driverInstance, kartInstances, slotIndex);
     }
 
+    private playtestFloor?: FloorProbe;
+
+    public routeFloor(arc: U8.U8Archive): FloorProbe | null {
+        const course = getRouteFloorProbe(arc);
+        return course && ((...args) => (this.playtestFloor ?? course)(...args));
+    }
+
+    private sampleMotion(time: number, frame: number | null, kart?: MotionKart): void {
+        // Step in KMP order even when hidden. The order of calls to the race RNG matters.
+        this.motionClock ??= new MotionTimeline(() => {
+            const random = new MotionRandom();
+            const objects = this.baseObjects.filter((object): object is GameMotionRenderer<MotionController> => object instanceof GameMotionRenderer);
+            for (const object of objects)
+                object.resetMotion(random);
+            return { step(player?: MotionKart) {
+                for (const object of objects)
+                    object.stepMotion(player);
+            } };
+        });
+        this.motionClock.sample(time, frame, kart, this.editorLockedSceneTimeFrames);
+    }
+
+    public stepPlaytestMotion(frame: number, kart: PlaytestKartState, vehicle: number, scale: number, floor?: FloorProbe): void {
+        this.playtestFloor = floor;
+        try {
+            this.sampleMotion(0, frame, motionKart(kart, vehicle, scale));
+        } finally {
+            this.playtestFloor = undefined;
+        }
+    }
+
     /**
      * Drives the playtest kart. Pass the pose the physics runtime reported to show it, or `null`
      * to leave playtest mode: the start-grid dummies and the KMP editor overlays come back.
@@ -868,11 +923,18 @@ class MarioKartWiiRenderer {
      */
     public setPlaytestKart(kart: EditorPlaytestKart | null): void {
         const wasActive = this.editorPlaytestActive;
-        this.editorPlaytestActive = kart !== null;
+        this.raceFrame = kart?.raceFrame ?? null;
+        if (wasActive !== this.editorPlaytestActive)
+            this.applyEditorGobjVisibility();
+        for (const object of this.baseObjects)
+            if (object instanceof GameMotionRenderer)
+                object.updateLivePose(kart?.readObjectPose);
 
         if (kart === null) {
             if (this.editorPlaytestKartObject !== null)
                 this.editorPlaytestKartObject.visible = false;
+            if (this.editorPlaytestKartRenderer !== null)
+                this.editorPlaytestKartRenderer.visible = false;
             if (wasActive)
                 this.syncEditorStartPreviewObjects(this.renderHelper.device);
             return;
@@ -880,6 +942,17 @@ class MarioKartWiiRenderer {
 
         if (!wasActive)
             this.syncEditorStartPreviewObjects(this.renderHelper.device);
+
+        const animated = this.editorPlaytestKartRenderer;
+        if (animated !== null && kart.pose) {
+            animated.visible = true;
+            animated.setPose(kart.pose);
+            if (this.editorPlaytestKartObject !== null)
+                this.editorPlaytestKartObject.visible = false;
+            return;
+        }
+        if (animated !== null)
+            animated.visible = false;
 
         if (this.editorPlaytestKartObject === null) {
             const preview = this.createDummyKartRenderer(this.renderHelper.device, 0);
@@ -891,6 +964,37 @@ class MarioKartWiiRenderer {
 
         this.editorPlaytestKartObject.visible = true;
         this.editorPlaytestKartObject.setTransformFromQuat(kart.position, kart.rotation);
+    }
+
+    /**
+     * Loads the retail driver + vehicle archive (`Race/Kart/<vehicle>-<character>.szs`) the
+     * playtest kart is drawn with, replacing any previous one. Returns the driver clip lengths the
+     * animation state machine needs, or null when the archive is missing or unreadable (the
+     * playtest then shows the static preview dummy). Pass null to unload.
+     */
+    public setPlaytestKartModel(archive: Uint8Array | null): Record<string, number> | null {
+        const device = this.renderHelper.device;
+        const previous = this.editorPlaytestKartRenderer;
+        if (previous !== null) {
+            const index = this.baseObjects.indexOf(previous);
+            if (index >= 0)
+                this.baseObjects.splice(index, 1);
+            previous.destroy(device);
+            this.editorPlaytestKartRenderer = null;
+        }
+        if (archive === null)
+            return null;
+        try {
+            const bytes = archive.slice();
+            const renderer = new PlaytestKartRenderer({ device, cache: this.renderHelper.renderInstManager.gfxRenderCache, materialHacks: this.materialHacks }, new ArrayBufferSlice(bytes.buffer));
+            mat4.copy(renderer.modelMatrix, posMtx);
+            this.editorPlaytestKartRenderer = renderer;
+            this.baseObjects.push(renderer);
+            return renderer.getClipDurations();
+        } catch (error) {
+            console.warn('Playtest kart model could not be loaded; using the preview dummy.', error);
+            return null;
+        }
     }
 
     public setEditorViewMode(mode: EditorViewMode): void {
@@ -928,9 +1032,13 @@ class MarioKartWiiRenderer {
 
     private editorHiddenModelPaths = new Set<string>();
     private editorObjectPreviewsVisible = true;
+    private editorHiddenGobjs = new Set<number>();
     private editorVertexColorsEnabled = true;
     private editorTexturesEnabled = true;
     private editorLightingEnabled = true;
+    private editorLightingRequested = true;
+    private editorWireframeRequested = false;
+    private editorLitOverride: EditorLitOverride = 'lit';
     private editorBloomEnabled = true;
     private editorDisabledAnimations = new Set<string>();
     private editorAnimationsPlaying = true;
@@ -1023,9 +1131,20 @@ class MarioKartWiiRenderer {
     /** Shows/hides every KMP object preview (the models spawned from GOBJ entries). */
     public setEditorObjectPreviewsVisible(visible: boolean): void {
         this.editorObjectPreviewsVisible = visible;
+        this.applyEditorGobjVisibility();
+    }
+
+    /** Hides individual object previews by GOBJ index (the editor's hidden items and Show filter). */
+    public setEditorGobjHidden(indices: readonly number[]): void {
+        this.editorHiddenGobjs = new Set(indices);
+        this.applyEditorGobjVisibility();
+    }
+
+    private applyEditorGobjVisibility(): void {
         for (const object of this.baseObjects)
             if (object instanceof GobjPreviewRenderer)
-                object.visible = visible;
+                object.visible = this.editorObjectPreviewsVisible && !this.editorHiddenGobjs.has(object.gobj.editorIndex)
+                    && ((this.editorHelpersVisible && !this.editorPlaytestActive) || (object.gobj.presenceFlags & 1) !== 0);
     }
 
     public getEditorObjectPreviewsVisible(): boolean {
@@ -1036,29 +1155,36 @@ class MarioKartWiiRenderer {
         this.editorVertexColorsEnabled = enabled;
         for (const object of this.baseObjects)
             object.setVertexColorsEnabled(enabled);
-        for (const chunk of this.editorPreviewChunks.values())
-            chunk.setVertexColorsEnabled(enabled);
     }
 
     public setEditorTexturesEnabled(enabled: boolean): void {
         this.editorTexturesEnabled = enabled;
         for (const object of this.baseObjects)
             object.setTexturesEnabled(enabled);
-        for (const chunk of this.editorPreviewChunks.values())
-            chunk.setTexturesEnabled(enabled);
     }
 
     /** Flat / unlit look: forces every colour channel to its material colour. */
     public setEditorLightingEnabled(enabled: boolean): void {
+        this.editorLightingRequested = enabled;
+        this.applyEditorLighting();
+    }
+
+    private applyEditorLighting(): void {
+        const enabled = this.editorLightingRequested && this.editorLitOverride !== 'unlit';
+        if (enabled === this.editorLightingEnabled)
+            return;
         this.editorLightingEnabled = enabled;
         for (const object of this.baseObjects)
             for (const modelInstance of getModelInstances(object))
                 for (const materialInstance of modelInstance.materialInstances)
                     materialInstance.setMaterialHacks({ disableLighting: !enabled });
-        for (const chunk of this.editorPreviewChunks.values())
-            for (const instance of chunk.modelInstances)
-                for (const materialInstance of instance.materialInstances)
-                    materialInstance.setMaterialHacks({ disableLighting: !enabled });
+    }
+
+    /** The viewport's Lit menu; layered over the World settings rather than replacing them. */
+    public setEditorLitOverride(mode: EditorLitOverride): void {
+        this.editorLitOverride = mode;
+        this.applyEditorLighting();
+        this.wireframe = (this.editorWireframeRequested || mode === 'wireframe') && this.isEditorWireframeSupported();
     }
 
     public isEditorWireframeSupported(): boolean {
@@ -1068,7 +1194,8 @@ class MarioKartWiiRenderer {
     public setEditorWireframe(enabled: boolean): boolean {
         if (enabled && !this.isEditorWireframeSupported())
             return false;
-        this.wireframe = enabled;
+        this.editorWireframeRequested = enabled;
+        this.wireframe = enabled || (this.editorLitOverride === 'wireframe' && this.isEditorWireframeSupported());
         return true;
     }
 
@@ -1305,6 +1432,72 @@ class MarioKartWiiRenderer {
         return swapped;
     }
 
+    /**
+     * Re-parses only the SRT0 / PAT0 / CLR0 groups of edited BRRES bytes and swaps them in for
+     * one loaded archive, without rebuilding the scene. The cached RRES gets the new lists, so
+     * `reloadEditorMaterial`, `listEditorAnimations` and the enable toggles all see them; then
+     * every model instance drawn from the archive is rebound. Course, skybox and imported models
+     * get every enabled file, as at load. Anything else (an object preview, which binds by name and
+     * sometimes off a controller of its own) gets back exactly the files it had bound, matched by
+     * name in the new lists, with the same controllers; a file it had that is gone is dropped.
+     *
+     * A PAT0 resolves its frames' textures when it is bound, so a frame naming a texture added
+     * since the scene loaded needs `addEditorTexture` to have run first.
+     *
+     * Returns false when the archive is not loaded or the bytes do not parse.
+     */
+    public reloadEditorAnimations(archivePath: string, brres: ArrayBufferSlice | Uint8Array): boolean {
+        const key = this.modelCache.findArchiveKey(archivePath);
+        const rres = key !== null ? this.modelCache.rresCache.get(key) : undefined;
+        if (key === null || rres === undefined)
+            return false;
+        const buffer = brres instanceof ArrayBufferSlice
+            ? brres
+            : (() => { const copy = brres.slice(); return new ArrayBufferSlice(copy.buffer, copy.byteOffset, copy.byteLength); })();
+        let parsed: { srt0: BRRES.SRT0[]; pat0: BRRES.PAT0[]; clr0: BRRES.CLR0[] };
+        try {
+            parsed = BRRES.parseMaterialAnimations(buffer);
+        } catch {
+            return false;
+        }
+        const previous = { srt0: rres.srt0, pat0: rres.pat0, clr0: rres.clr0 };
+        rres.srt0 = parsed.srt0;
+        rres.pat0 = parsed.pat0;
+        rres.clr0 = parsed.clr0;
+
+        // Same-named files (a few tracks have two SRT0s called `course`) are matched in order.
+        const remap = (binding: EditorMaterialAnimationBinding): EditorMaterialAnimationBinding | null => {
+            const before: ReadonlyArray<{ name: string }> = previous[binding.kind];
+            const index = before.indexOf(binding.animation);
+            if (index < 0)
+                return binding; // Not this archive's.
+            const name = binding.animation.name;
+            const nth = before.slice(0, index).filter((animation) => animation.name === name).length;
+            const match = (parsed[binding.kind] as Array<BRRES.SRT0 | BRRES.PAT0 | BRRES.CLR0>).filter((animation) => animation.name === name)[nth];
+            return match !== undefined ? { ...binding, animation: match } : null;
+        };
+        const isEnabled = (kind: string, name: string) => !this.editorDisabledAnimations.has(this.editorAnimationKey(key, kind, name));
+        const everyEnabled: EditorMaterialAnimationBinding[] = [];
+        // The order `bindEditorAnimations` binds in.
+        for (const [kind, animations] of [['srt0', parsed.srt0], ['clr0', parsed.clr0], ['pat0', parsed.pat0]] as const)
+            for (const animation of animations)
+                if (isEnabled(kind, animation.name))
+                    everyEnabled.push({ kind, animation, animationController: this.animationController });
+
+        const models = new Set(this.modelCache.modelsByRRES.get(rres)?.values() ?? []);
+        for (const object of this.baseObjects) {
+            for (const modelInstance of getModelInstances(object)) {
+                if (!models.has(modelInstance.mdl0Model))
+                    continue;
+                const bindsEverything = object instanceof CourseBGRenderer || object instanceof EditorImportedModelRenderer;
+                modelInstance.rebindEditorMaterialAnimations(bindsEverything
+                    ? everyEnabled
+                    : modelInstance.editorMaterialAnimationBindings.map(remap).filter((binding): binding is EditorMaterialAnimationBinding => binding !== null));
+            }
+        }
+        return true;
+    }
+
     //#region Course fog
 
     /**
@@ -1362,9 +1555,6 @@ class MarioKartWiiRenderer {
             for (let j = 0; j < modelInstances.length; j++)
                 modelInstances[j].setFogSettings(this.eggFogSettings);
         }
-        for (const chunk of this.editorPreviewChunks.values())
-            for (const instance of chunk.modelInstances)
-                instance.setFogSettings(this.eggFogSettings);
     }
 
     //#endregion
@@ -1437,17 +1627,17 @@ class MarioKartWiiRenderer {
     public refreshEditorMeshSources(): void {
         if (this.editorMeshPicker === null)
             return;
-        const sources: Array<{ archivePath: string; modelInstance: MDL0ModelInstance }> = [];
+        const sources: EditorMeshSource[] = [];
         for (const object of this.baseObjects) {
             if (object instanceof EditorImportedModelRenderer) {
-                sources.push({ archivePath: object.archivePath, modelInstance: object.modelInstance });
+                sources.push({ archivePath: object.archivePath, modelInstance: object.modelInstance, placedInstanceId: object.id, isVisible: () => object.visible });
                 continue;
             }
             if (!(object instanceof CourseBGRenderer))
                 continue;
             if (!this.editorMeshIncludeSkybox && object.archivePath.toLowerCase().includes('vrcorn'))
                 continue;
-            sources.push({ archivePath: object.archivePath, modelInstance: object.modelInstance });
+            sources.push({ archivePath: object.archivePath, modelInstance: object.modelInstance, isVisible: () => object.visible });
         }
         this.editorMeshPicker.setSources(sources);
     }
@@ -1518,6 +1708,19 @@ class MarioKartWiiRenderer {
         return this.getEditorMeshPicker().pick(ray.origin, ray.direction, granularity);
     }
 
+    /**
+     * How far a scene-space ray travels before it hits drawn track geometry (scene units), or null
+     * when it hits nothing. Faces the renderer culls are not hit, as in picking.
+     */
+    public raycastEditorMeshes(origin: ArrayLike<number>, direction: ArrayLike<number>): number | null {
+        const dir = vec3.fromValues(direction[0], direction[1], direction[2]);
+        if (vec3.length(dir) < 1e-9)
+            return null;
+        vec3.normalize(dir, dir);
+        const hit = this.getEditorMeshPicker().pick(vec3.fromValues(origin[0], origin[1], origin[2]), dir, 'shape');
+        return hit === null ? null : hit.distance;
+    }
+
     /** Every mesh whose centre projects inside the given normalized rectangle. */
     public pickEditorMeshesInRect(
         normalizedX0: number, normalizedY0: number,
@@ -1539,8 +1742,12 @@ class MarioKartWiiRenderer {
     }
 
     /** Bounding box of a mesh target, in KMP/game units. */
-    public getEditorMeshComponentBounds(target: EditorMeshTargetRef): EditorMeshBounds | null {
-        return this.getEditorMeshPicker().getBounds(target);
+    public getEditorMeshComponentBounds(target: EditorMeshTargetRef, applyEdits = true): EditorMeshBounds | null {
+        return this.getEditorMeshPicker().getBounds(target, applyEdits);
+    }
+
+    public getEditorModelInstanceBounds(id: string): EditorMeshBounds | null {
+        return this.getEditorMeshPicker().getInstanceBounds(id);
     }
 
     public getEditorMeshComponentCount(target: EditorMeshTargetRef): number {
@@ -1580,14 +1787,8 @@ class MarioKartWiiRenderer {
         }
         const picker = this.getEditorMeshPicker();
         const highlights: EditorOverlayMeshHighlight[] = [];
-        for (const entry of targets) {
-            const bounds = picker.getSceneBounds(entry.target);
-            highlights.push({
-                edges: picker.getHighlightEdges(entry.target, entry.selected ? 6000 : 2500),
-                bounds: bounds === null ? null : { min: { ...bounds.min }, max: { ...bounds.max } },
-                selected: entry.selected,
-            });
-        }
+        for (const entry of targets)
+            highlights.push({ outlines: picker.getHighlightOutlines(entry.target), selected: entry.selected });
         this.editorMeshHighlights = highlights;
     }
 
@@ -1664,8 +1865,8 @@ class MarioKartWiiRenderer {
 
     /**
      * Every model instance surface picking can hit: the course model and skybox, models placed
-     * from the content browser, and every KMP object preview. Start-grid karts and Create mode
-     * chunks are not editable surfaces and are left out.
+     * from the content browser, and every KMP object preview. Start-grid karts are not editable
+     * surfaces and are left out.
      */
     public collectEditorSurfaceInstances(): EditorSurfaceInstance[] {
         const out: EditorSurfaceInstance[] = [];
@@ -1699,12 +1900,15 @@ class MarioKartWiiRenderer {
      * The surface under normalized viewport coordinates (0..1, y down), or null for empty space.
      * See `EditorSurfacePicker` for what is approximate.
      */
-    public pickEditorSurface(normalizedX: number, normalizedY: number, options: { includeSkybox?: boolean } = {}): EditorSurfacePickResult | null {
+    public pickEditorSurface(normalizedX: number, normalizedY: number, options: { includeSkybox?: boolean; skipObject?: (objectIndex: number) => boolean } = {}): EditorSurfacePickResult | null {
         const ray = this.buildEditorPickRay(normalizedX, normalizedY);
         if (ray === null)
             return null;
         this.editorSurfacePicker.sceneScale = scaleFactor;
-        return this.editorSurfacePicker.pick(this.collectEditorSurfaceInstances(), ray.origin, ray.direction, options.includeSkybox ?? false);
+        // Objects the editor has hidden or made unpickable are looked through.
+        const skip = options.skipObject;
+        const instances = this.collectEditorSurfaceInstances().filter((entry) => skip === undefined || entry.objectIndex === null || !skip(entry.objectIndex));
+        return this.editorSurfacePicker.pick(instances, ray.origin, ray.direction, options.includeSkybox ?? false);
     }
 
     /**
@@ -1716,28 +1920,19 @@ class MarioKartWiiRenderer {
         this.editorSurfaceHighlightRequests = requests.map((request) => ({ ...request }));
     }
 
-    private drawEditorSurfaceHighlights(): void {
-        if (this.editorSurfaceHighlightRequests.length === 0)
+    private drawEditorSurfaceHighlights(modelObjects: ReadonlySet<number>): void {
+        const objectPoints = this.editorOverlayData.points.filter((point) =>
+            point.objectIndex !== undefined && (point.selected || point.hovered) && modelObjects.has(point.objectIndex));
+        if (this.editorSurfaceHighlightRequests.length === 0 && objectPoints.length === 0)
             return;
-        const draws: EditorSurfaceHighlightDraw[] = this.editorSurfacePicker.resolveHighlights(this.collectEditorSurfaceInstances(), this.editorSurfaceHighlightRequests);
-        const debugDraw = this.renderHelper.debugDraw;
-        const a = this.editorOverlayScratchA;
-        const b = this.editorOverlayScratchB;
-        for (const draw of draws) {
-            const color = draw.selected ? editorMeshSelectedColor : editorMeshHoverColor;
-            const edges = draw.edges;
-            for (let i = 0; i + 5 < edges.length; i += 6) {
-                vec3.set(a, edges[i], edges[i + 1], edges[i + 2]);
-                vec3.set(b, edges[i + 3], edges[i + 4], edges[i + 5]);
-                vec3.transformMat4(a, a, draw.matrix);
-                vec3.transformMat4(b, b, draw.matrix);
-                debugDraw.drawLine(a, b, color, undefined, editorOverlayLineOptions);
-            }
-            if (draw.box) {
-                this.editorSurfaceHighlightBox.set(draw.bounds.min.x, draw.bounds.min.y, draw.bounds.min.z, draw.bounds.max.x, draw.bounds.max.y, draw.bounds.max.z);
-                debugDraw.drawBoxLine(this.editorSurfaceHighlightBox, draw.matrix, editorMeshBoxColor, editorOverlayLineOptions);
-            }
-        }
+        const instances = this.collectEditorSurfaceInstances();
+        // Selected objects first, so a hover cannot starve the selection of the line budget.
+        objectPoints.sort((a, b) => Number(b.selected) - Number(a.selected));
+        for (const point of objectPoints)
+            for (const draw of this.editorSurfacePicker.resolveObjectOutlines(instances, point.objectIndex!, point.selected))
+                this.drawEditorOutline(draw.outline, draw.matrix, draw.selected);
+        for (const draw of this.editorSurfacePicker.resolveHighlights(instances, this.editorSurfaceHighlightRequests))
+            this.drawEditorOutline(draw.outline, draw.matrix, draw.selected);
     }
 
     /**
@@ -1837,128 +2032,29 @@ class MarioKartWiiRenderer {
 
     //#endregion
 
-    //#region Create mode: preview chunks
-
-    /**
-     * Adds or replaces one generated chunk (`road:<id>`, `terrain`, ...) of the Create mode live
-     * preview. A chunk owns *everything* it uploaded: its own texture holder (so a texture called
-     * `grass` in a chunk never collides with, or is shadowed by, the track's own `grass`), its own
-     * MDL0 models and their vertex/index buffers, and its model instances. Replacing it builds the
-     * new one first and destroys the old one in the same call, so there is never a frame without
-     * the chunk and nothing is left behind on the GPU.
-     *
-     * Nothing here goes through `modelCache`, which is keyed by MDL0 name for the whole scene: a
-     * chunk whose model happens to be called `course` can therefore never resolve to the track's
-     * own course model, and a repeated name can never alias an older chunk.
-     *
-     * Returns false when the BRRES does not parse or holds no model; the previous chunk, if any,
-     * is left untouched in that case.
-     */
-    public setEditorPreviewChunk(device: GfxDevice, key: string, revision: number, brres: ArrayBufferSlice, modelName: string | null): boolean {
-        let rres: BRRES.RRES;
-        try {
-            rres = BRRES.parse(brres);
-        } catch (error) {
-            console.warn(`Failed to parse preview chunk ${key}`, error);
-            return false;
-        }
-        const wanted = modelName !== null ? rres.mdl0.filter((mdl0) => mdl0.name === modelName) : [];
-        const mdl0s = wanted.length > 0 ? wanted : rres.mdl0;
-        if (mdl0s.length === 0)
-            return false;
-
-        const textureHolder = new RRESTextureHolder();
-        const cache = this.renderHelper.renderInstManager.gfxRenderCache;
-        const models: MDL0Model[] = [];
-        const instances: MDL0ModelInstance[] = [];
-        try {
-            textureHolder.addRRESTextures(device, rres);
-            for (const mdl0 of mdl0s) {
-                const model = new MDL0Model(device, cache, mdl0, this.materialHacks);
-                models.push(model);
-                const instance = new MDL0ModelInstance(textureHolder, model, `preview:${key}`);
-                instance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
-                instance.bindRRESAnimations(this.animationController, rres, null);
-                instance.setVertexColorsEnabled(this.editorVertexColorsEnabled);
-                instance.setTexturesEnabled(this.editorTexturesEnabled);
-                if (!this.editorLightingEnabled)
-                    for (const materialInstance of instance.materialInstances)
-                        materialInstance.setMaterialHacks({ disableLighting: true });
-                instances.push(instance);
-            }
-        } catch (error) {
-            console.warn(`Failed to build preview chunk ${key}`, error);
-            for (const model of models)
-                model.destroy(device);
-            textureHolder.destroy(device);
-            return false;
-        }
-
-        const chunk = new EditorPreviewChunk(`preview-${this.editorPreviewSerial++}`, key, revision, mdl0s.map((mdl0) => mdl0.name), textureHolder, models, instances);
-        mat4.copy(chunk.modelMatrix, posMtx);
-        const previous = this.editorPreviewChunks.get(key);
-        this.editorPreviewChunks.set(key, chunk);
-        if (previous !== undefined)
-            previous.destroy(device);
-        return true;
-    }
-
-    public removeEditorPreviewChunk(device: GfxDevice, key: string): boolean {
-        const chunk = this.editorPreviewChunks.get(key);
-        if (chunk === undefined)
-            return false;
-        this.editorPreviewChunks.delete(key);
-        chunk.destroy(device);
-        return true;
-    }
-
-    public clearEditorPreviewChunks(device: GfxDevice): void {
-        for (const chunk of this.editorPreviewChunks.values())
-            chunk.destroy(device);
-        this.editorPreviewChunks.clear();
-    }
-
-    public listEditorPreviewChunks(): EditorPreviewChunkInfo[] {
-        return [...this.editorPreviewChunks.values()].map((chunk) => chunk.describe());
-    }
-
-    //#endregion
-
-    //#region Create mode: overlay
-
-    /** The design overlay (handles, lines, fills, labels), in game units. `null` clears it. */
-    public setEditorCreateOverlay(data: CreateOverlayData | null): void {
-        this.editorCreateOverlay.setData(data);
-    }
-
-    /** Device pixels per CSS pixel, so the overlay's pixel sizes are CSS pixels on any display. */
-    public setEditorCreatePixelRatio(ratio: number): void {
-        if (Number.isFinite(ratio) && ratio > 0)
-            this.editorCreatePixelRatio = ratio;
-    }
-
-    public getEditorCreateOverlayStats(): CreateOverlayStats {
-        return this.editorCreateOverlay.getStats();
-    }
-
-    //#endregion
-
     public pickEditorHandle(normalizedX: number, normalizedY: number): EditorOverlayPick | null {
-        if (!Number.isFinite(normalizedX) || !Number.isFinite(normalizedY))
+        if (!this.editorHelpersVisible || !Number.isFinite(normalizedX) || !Number.isFinite(normalizedY))
             return null;
 
         const targetX = normalizedX * this.editorOverlayViewportWidth;
         const targetY = normalizedY * this.editorOverlayViewportHeight;
+        // Radii are CSS pixels; the overlay is measured in backbuffer pixels.
+        const ratio = this.editorPixelRatio;
+        const withinSq = (projected: { x: number; y: number }, radiusCss: number): number | null => {
+            const dx = projected.x - targetX;
+            const dy = projected.y - targetY;
+            const distanceSq = dx * dx + dy * dy;
+            const radius = radiusCss * ratio;
+            return distanceSq <= radius * radius ? distanceSq : null;
+        };
+
+        // The transform gizmo wins over anything under it.
         let best: { result: EditorOverlayPick; score: number } | null = null;
         if ((this.editorOverlayData.tool === 'translate' || this.editorOverlayData.tool === 'scale') && this.editorOverlayData.centerHandle !== null) {
             const centerProjected = this.projectEditorOverlayPoint(this.editorOverlayData.centerHandle.position);
-            if (centerProjected !== null) {
-                const dx = centerProjected.x - targetX;
-                const dy = centerProjected.y - targetY;
-                const distanceSq = dx * dx + dy * dy;
-                if (distanceSq <= 26 * 26)
-                    best = { result: { kind: 'center', id: this.editorOverlayData.centerHandle.ownerId }, score: distanceSq + centerProjected.depth * 0.0001 };
-            }
+            const distanceSq = centerProjected !== null ? withinSq(centerProjected, 13) : null;
+            if (distanceSq !== null)
+                best = { result: { kind: 'center', id: this.editorOverlayData.centerHandle.ownerId }, score: distanceSq + centerProjected!.depth * 0.0001 };
         }
         for (let i = 0; i < this.editorOverlayData.planes.length; i++) {
             const plane = this.editorOverlayData.planes[i];
@@ -1975,65 +2071,56 @@ class MarioKartWiiRenderer {
                 : this.scoreAxisPick(axis, targetX, targetY);
             if (score === null)
                 continue;
-
             if (best === null || score < best.score)
                 best = { result: { kind: 'axis', id: axis.ownerId, axis: axis.axis }, score };
         }
+        if (best !== null)
+            return best.result;
 
         for (let i = 0; i < this.editorOverlayData.checkpointEndpoints.length; i++) {
             const endpoint = this.editorOverlayData.checkpointEndpoints[i];
             const projected = this.projectEditorOverlayPoint(endpoint.position);
-            if (projected === null)
+            const distanceSq = projected !== null ? withinSq(projected, 11) : null;
+            if (distanceSq === null)
                 continue;
-
-            const dx = projected.x - targetX;
-            const dy = projected.y - targetY;
-            const distanceSq = dx * dx + dy * dy;
-            if (distanceSq > 22 * 22)
-                continue;
-
-            const score = distanceSq + projected.depth * 0.0001;
+            const score = distanceSq + projected!.depth * 0.0001;
             if (best === null || score < best.score)
                 best = { result: { kind: 'checkpointEndpoint', id: endpoint.id, side: endpoint.side }, score };
         }
 
-        if (this.editorMode === 'camera') {
-            for (const gizmo of this.editorOverlayData.cameraGizmos ?? []) {
-                const handles: Array<{ which: 'start' | 'end'; position: { x: number; y: number; z: number } }> = [
-                    { which: 'start', position: gizmo.viewStart },
-                    { which: 'end', position: gizmo.viewEnd },
-                ];
-                for (const handle of handles) {
-                    const projected = this.projectEditorOverlayPoint(handle.position);
-                    if (projected === null)
-                        continue;
-                    const dx = projected.x - targetX;
-                    const dy = projected.y - targetY;
-                    const distanceSq = dx * dx + dy * dy;
-                    const radius = gizmo.selected ? 26 : 18;
-                    if (distanceSq > radius * radius)
-                        continue;
-                    const score = distanceSq + projected.depth * 0.0001;
-                    if (best === null || score < best.score)
-                        best = { result: { kind: 'cameraViewPoint', id: gizmo.id, which: handle.which }, score };
-                }
+        // A selected camera's look-at points are handles too.
+        for (const gizmo of this.editorOverlayData.cameraGizmos ?? []) {
+            if (!gizmo.selected)
+                continue;
+            const handles: Array<{ which: 'start' | 'end'; position: { x: number; y: number; z: number } }> = [
+                { which: 'start', position: gizmo.viewStart },
+                { which: 'end', position: gizmo.viewEnd },
+            ];
+            for (const handle of handles) {
+                const projected = this.projectEditorOverlayPoint(handle.position);
+                const distanceSq = projected !== null ? withinSq(projected, 11) : null;
+                if (distanceSq === null)
+                    continue;
+                const score = distanceSq + projected!.depth * 0.0001;
+                if (best === null || score < best.score)
+                    best = { result: { kind: 'cameraViewPoint', id: gizmo.id, which: handle.which }, score };
             }
         }
+        if (best !== null)
+            return best.result;
 
+        // Objects whose model is on screen are picked through their surface, not a marker.
+        const modelObjects = this.collectEditorModelObjectIndices();
         for (let i = 0; i < this.editorOverlayData.points.length; i++) {
             const point = this.editorOverlayData.points[i];
+            if (point.objectIndex !== undefined && modelObjects.has(point.objectIndex))
+                continue;
             const projected = this.projectEditorOverlayPoint(point.position);
-            if (projected === null)
+            const distanceSq = projected !== null ? withinSq(projected, point.selected ? 13 : 10) : null;
+            if (distanceSq === null)
                 continue;
-
-            const radius = point.selected ? 30 : 22;
-            const dx = projected.x - targetX;
-            const dy = projected.y - targetY;
-            const distanceSq = dx * dx + dy * dy;
-            if (distanceSq > radius * radius)
-                continue;
-
-            const score = distanceSq + projected.depth * 0.0001;
+            // Prefer the nearer marker when two overlap on screen.
+            const score = distanceSq + projected!.depth * 0.0001 - (point.selected ? 4 * ratio * ratio : 0);
             if (best === null || score < best.score)
                 best = { result: { kind: 'point', id: point.id }, score };
         }
@@ -2042,7 +2129,7 @@ class MarioKartWiiRenderer {
     }
 
     public pickEditorPointsInRect(normalizedX0: number, normalizedY0: number, normalizedX1: number, normalizedY1: number): string[] {
-        if (!Number.isFinite(normalizedX0) || !Number.isFinite(normalizedY0) || !Number.isFinite(normalizedX1) || !Number.isFinite(normalizedY1))
+        if (!this.editorHelpersVisible || !Number.isFinite(normalizedX0) || !Number.isFinite(normalizedY0) || !Number.isFinite(normalizedX1) || !Number.isFinite(normalizedY1))
             return [];
 
         const minX = Math.min(normalizedX0, normalizedX1) * this.editorOverlayViewportWidth;
@@ -2113,11 +2200,18 @@ class MarioKartWiiRenderer {
     protected prepareToRender(device: GfxDevice, viewerInput: Viewer.ViewerRenderInput): void {
         // Editor: one tick per rendered frame, so the surface picker knows which instances are on screen.
         editorFrameClock.frame++;
-        this.animationController.setTimeInMilliseconds(this.calcEditorAnimationTimeMs(viewerInput.time));
+        const sceneTimeMs = this.calcEditorAnimationTimeMs(viewerInput.time);
+        if (this.raceFrame !== null)
+            this.animationController.setTimeInFrames(this.raceFrame);
+        else
+            this.animationController.setTimeInMilliseconds(sceneTimeMs);
         this.editorOverlayTimeMs = viewerInput.time;
         mat4.copy(this.editorOverlayClipFromWorldMatrix, viewerInput.camera.clipFromWorldMatrix);
         mat4.invert(this.editorWorldFromClipMatrix, this.editorOverlayClipFromWorldMatrix);
         vec3.set(this.editorCameraWorldPosition, viewerInput.camera.worldMatrix[12], viewerInput.camera.worldMatrix[13], viewerInput.camera.worldMatrix[14]);
+        vec3.normalize(this.editorCameraBack, vec3.set(this.editorCameraBack, viewerInput.camera.worldMatrix[8], viewerInput.camera.worldMatrix[9], viewerInput.camera.worldMatrix[10]));
+        mat4.copy(this.editorPlaytestCameraWorld, viewerInput.camera.worldMatrix);
+        this.editorCameraOrthographic = viewerInput.camera.isOrthographic;
         this.editorOverlayViewportWidth = viewerInput.backbufferWidth;
         this.editorOverlayViewportHeight = viewerInput.backbufferHeight;
         this.renderHelper.debugDraw.beginFrame(viewerInput.camera.projectionMatrix, viewerInput.camera.viewMatrix, viewerInput.backbufferWidth, viewerInput.backbufferHeight);
@@ -2127,8 +2221,6 @@ class MarioKartWiiRenderer {
         if (this.eggLightManager !== null) {
             for (let i = 0; i < this.baseObjects.length; i++)
                 this.baseObjects[i].bindLightSetting(this.eggLightManager.lightSetting);
-            for (const chunk of this.editorPreviewChunks.values())
-                chunk.bindLightSetting(this.eggLightManager.lightSetting);
         }
         this.applyFogSettings();
 
@@ -2138,13 +2230,32 @@ class MarioKartWiiRenderer {
             template.setMegaStateFlags({ wireframe: true });
         this.renderHelper.renderInstManager.setCurrentList(this.renderInstListMain);
         if (this.editorViewMode !== 'dev') {
-            for (let i = 0; i < this.baseObjects.length; i++)
-                this.baseObjects[i].prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
-            for (const chunk of this.editorPreviewChunks.values())
-                chunk.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
+            this.sampleMotion(sceneTimeMs, this.raceFrame);
+            this.objectEffects.begin(this.animationController.getTimeInFrames(), this.raceFrame, viewerInput.camera.worldMatrix);
+            for (const object of this.baseObjects) {
+                object.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
+                if (!(object instanceof GobjPreviewRenderer) || !this.objectEffects.has(object.gobj.editorIndex))
+                    continue;
+                const index = object.gobj.editorIndex;
+                if (!object.visible) {
+                    this.objectEffects.reset(index);
+                    continue;
+                }
+                if (object instanceof GameMotionRenderer) {
+                    const models = object.getModelInstances();
+                    const count = object instanceof RouteGroupRenderer || object instanceof ThwompRenderer ? models.length : 1;
+                    for (let i = 0; i < count; i++) {
+                        const model = count === 1 ? object.firstDrawn : models[i];
+                        const pose = model && object.particleStates[i] !== 'hidden' ? model.modelMatrix : null;
+                        this.objectEffects.update(this.renderHelper.renderInstManager, index, pose, i, object.particleStates[i]);
+                    }
+                } else {
+                    this.objectEffects.update(this.renderHelper.renderInstManager, index, object.modelMatrix, 0, object.particleStates[0]);
+                }
+            }
+            this.objectEffects.submit(this.renderHelper.renderInstManager, viewerInput.camera.viewMatrix);
         }
         this.drawEditorOverlay();
-        this.renderHelper.prepareToRender();
         this.renderHelper.renderInstManager.popTemplate();
     }
 
@@ -2180,6 +2291,8 @@ class MarioKartWiiRenderer {
                 this.eggBloom.pushPassesBloom(builder, renderInstManager, mainColorTargetID, mainResolveTextureID);
         }
 
+        // DebugDraw finalizes this frame's geometry when the pass is added.
+        this.prepareToRender(device, viewerInput);
         this.renderHelper.debugDraw.pushPasses(builder, mainColorTargetID, mainDepthTargetID);
         this.renderHelper.debugThumbnails.pushPasses(builder, renderInstManager, mainColorTargetID, viewerInput.mouseLocation);
 
@@ -2188,7 +2301,7 @@ class MarioKartWiiRenderer {
 
         renderInstManager.popTemplate();
 
-        this.prepareToRender(device, viewerInput);
+        this.renderHelper.prepareToRender();
         builder.execute();
         this.renderInstListMain.reset();
     }
@@ -2196,19 +2309,34 @@ class MarioKartWiiRenderer {
     public destroy(device: GfxDevice): void {
         this.editorMeshPicker?.destroy();
         this.editorMeshPicker = null;
+        this.objectEffects.destroy(device);
         this.renderHelper.destroy();
         this.textureHolder.destroy(device);
         this.modelCache.destroy(device);
         for (let i = 0; i < this.baseObjects.length; i++)
             this.baseObjects[i].destroy(device);
-        this.clearEditorPreviewChunks(device);
     }
 
     private drawEditorOverlay(): void {
         // A playtest is a race, not an editing session: no gizmos, no path lines, no handles.
-        if (this.editorPlaytestActive)
+        if (this.editorPlaytestActive) {
+            this.editorPlaytestKartRenderer?.drawEffects(this.renderHelper.debugDraw, this.editorOverlayTimeMs, this.editorPlaytestCameraWorld);
+            return;
+        }
+        if (!this.editorHelpersVisible)
             return;
         const debugDraw = this.renderHelper.debugDraw;
+        const overlay = this.editorOverlayRenderer;
+        overlay.begin({
+            clipFromWorld: this.editorOverlayClipFromWorldMatrix,
+            width: this.editorOverlayViewportWidth,
+            height: this.editorOverlayViewportHeight,
+            pixelRatio: this.editorPixelRatio,
+            worldScale: scaleFactor,
+            eye: this.editorCameraWorldPosition,
+            orthographic: this.editorCameraOrthographic,
+        });
+
         const solidCollision = this.editorViewMode === 'dev';
         for (let i = 0; i < this.editorOverlayData.collisionTriangles.length; i++) {
             const triangle = this.editorOverlayData.collisionTriangles[i];
@@ -2221,18 +2349,11 @@ class MarioKartWiiRenderer {
             );
         }
 
-        for (let i = 0; i < this.editorOverlayData.lines.length; i++) {
-            const line = this.editorOverlayData.lines[i];
-            debugDraw.drawLine(
-                this.toScenePosition(this.editorOverlayScratchA, line.a),
-                this.toScenePosition(this.editorOverlayScratchB, line.b),
-                line.color !== undefined
-                    ? colorNewFromRGBA(line.color[0], line.color[1], line.color[2], line.alpha ?? 0.95)
-                    : editorOverlayLineColors.get(line.section) ?? White,
-                undefined,
-                editorOverlayLineOptions,
-            );
-        }
+        for (let i = 0; i < this.editorOverlayData.routeDeviationSegments.length; i++)
+            this.drawEditorRouteDeviationSegment(this.editorOverlayData.routeDeviationSegments[i]);
+
+        for (let i = 0; i < this.editorOverlayData.lines.length; i++)
+            this.drawEditorRouteLine(this.editorOverlayData.lines[i]);
 
         for (let i = 0; i < this.editorOverlayData.checkpointWalls.length; i++)
             this.drawEditorCheckpointWall(this.editorOverlayData.checkpointWalls[i]);
@@ -2243,42 +2364,51 @@ class MarioKartWiiRenderer {
         if (this.editorGravityOverlay !== null)
             this.drawEditorGravityOverlay(this.editorGravityOverlay);
 
-        for (let i = 0; i < this.editorOverlayData.objectBounds.length; i++)
-            this.drawEditorObjectBounds(this.editorOverlayData.objectBounds[i]);
+        const modelObjects = this.collectEditorModelObjectIndices();
+        for (let i = 0; i < this.editorOverlayData.objectBounds.length; i++) {
+            const bounds = this.editorOverlayData.objectBounds[i];
+            if (!modelObjects.has(bounds.objectIndex))
+                this.drawEditorObjectBounds(bounds);
+        }
 
         if (!this.editorStartPreviewObjects.some((object) => object.visible))
             for (let i = 0; i < this.editorOverlayData.startSlots.length; i++)
                 this.drawEditorStartSlot(this.editorOverlayData.startSlots[i]);
 
-        for (let i = 0; i < this.editorOverlayData.fillBetweenPreview.length; i++) {
-            const preview = this.editorOverlayData.fillBetweenPreview[i];
-            const anchor = this.toScenePosition(this.editorOverlayScratchA, preview.position);
-            debugDraw.drawLocator(anchor, 18, editorOverlayFillBetweenPreviewColor, editorOverlayPointOptions);
-            this.renderHelper.debugDraw.drawWorldTextRU(
-                `${preview.index + 1}`,
-                anchor,
-                editorOverlayFillBetweenPreviewColor,
-                undefined,
-                undefined,
-                { ...editorOverlayPointOptions, fontSize: 22, textAlign: 'center' },
-            );
-            if (i > 0) {
-                debugDraw.drawLine(
-                    this.toScenePosition(this.editorOverlayScratchB, this.editorOverlayData.fillBetweenPreview[i - 1].position),
-                    anchor,
-                    editorOverlayFillBetweenPreviewLineColor,
-                    undefined,
-                    editorOverlayLineOptions,
-                );
-            }
+        const fillPreview = this.editorOverlayData.fillBetweenPreview;
+        for (let i = 0; i < fillPreview.length; i++) {
+            if (i > 0)
+                overlay.line(fillPreview[i - 1].position, fillPreview[i].position, editorLineStyles.draw.color, 1.25, { dash: 4 });
+            const projected = overlay.project(this.editorOverlayProjected, fillPreview[i].position);
+            if (projected !== null)
+                overlay.marker(projected, 'diamondHollow', 6, editorMarkerStyles.insertPreview.color, { onTop: true });
         }
 
-        for (let i = 0; i < this.editorOverlayData.routeDeviationCaps.length; i++)
-            this.drawEditorRouteDeviationCap(this.editorOverlayData.routeDeviationCaps[i]);
+        this.editorOutlineLineBudget = editorOutlineMaxLines;
+        this.drawEditorSurfaceHighlights(modelObjects);
 
-        for (let i = 0; i < this.editorOverlayData.routeDeviationSegments.length; i++)
-            this.drawEditorRouteDeviationSegment(this.editorOverlayData.routeDeviationSegments[i]);
+        for (const highlight of this.editorMeshHighlights)
+            this.drawEditorMeshHighlight(highlight);
 
+        for (const gizmo of this.editorOverlayData.cameraGizmos ?? [])
+            if (gizmo.selected || gizmo.hovered)
+                this.drawEditorCameraGizmo(gizmo);
+        if ((this.editorOverlayData.cameraGizmos ?? []).some((gizmo) => gizmo.selected))
+            for (const link of this.editorOverlayData.cameraChainLinks ?? [])
+                this.drawEditorCameraChainLink(link);
+
+        this.drawEditorMarkers(modelObjects);
+
+        for (let i = 0; i < this.editorOverlayData.checkpointEndpoints.length; i++) {
+            const endpoint = this.editorOverlayData.checkpointEndpoints[i];
+            const projected = overlay.project(this.editorOverlayProjected, endpoint.position);
+            if (projected !== null)
+                overlay.marker(projected, 'square', 5, endpoint.side === 'left' ? [0.96, 0.97, 1.0, 1] : editorSelectionColor, { onTop: true });
+        }
+
+        overlay.flush(debugDraw);
+
+        // The transform gizmo stays a world-space handle and draws last, over the markers.
         if (this.editorOverlayData.centerHandle !== null) {
             const centerHandleLength = this.editorOverlayData.axes.length > 0
                 ? vec3.distance(
@@ -2288,11 +2418,8 @@ class MarioKartWiiRenderer {
                 : 0;
             this.drawEditorCenterHandle(this.editorOverlayData.centerHandle, centerHandleLength);
         }
-
-        for (let i = 0; i < this.editorOverlayData.planes.length; i++) {
+        for (let i = 0; i < this.editorOverlayData.planes.length; i++)
             this.drawEditorPlaneHandle(this.editorOverlayData.planes[i]);
-        }
-
         for (let i = 0; i < this.editorOverlayData.axes.length; i++) {
             const axis = this.editorOverlayData.axes[i];
             if (this.editorOverlayData.tool === 'rotate')
@@ -2300,142 +2427,132 @@ class MarioKartWiiRenderer {
             else
                 this.drawEditorLinearHandle(axis, this.editorOverlayData.tool);
         }
+    }
 
-        for (let i = 0; i < this.editorOverlayData.checkpointEndpoints.length; i++) {
-            const endpoint = this.editorOverlayData.checkpointEndpoints[i];
-            debugDraw.drawLocator(
-                this.toScenePosition(this.editorOverlayScratchA, endpoint.position),
-                22,
-                endpoint.side === 'left' ? White : Yellow,
-                editorOverlayPointOptions,
-            );
-        }
-
-        this.drawEditorSurfaceHighlights();
-
-        for (const highlight of this.editorMeshHighlights)
-            this.drawEditorMeshHighlight(highlight);
-
-        if (this.editorMode === 'camera') {
-            for (const link of this.editorOverlayData.cameraChainLinks ?? [])
-                this.drawEditorCameraChainLink(link);
-            for (const gizmo of this.editorOverlayData.cameraGizmos ?? [])
-                this.drawEditorCameraGizmo(gizmo);
-        }
-
-        for (let i = 0; i < this.editorOverlayData.points.length; i++) {
-            const point = this.editorOverlayData.points[i];
-            if (point.section === 'AREA') {
-                this.drawEditorAreaMarker(point);
+    /** KMP object indices whose preview has a live model: those show the model, not a marker. */
+    private collectEditorModelObjectIndices(): Set<number> {
+        const out = new Set<number>();
+        for (const object of this.baseObjects) {
+            if (!(object instanceof GobjPreviewRenderer) || !object.visible)
                 continue;
-            }
-            if (point.markerText !== undefined) {
-                this.drawEditorTextMarker(point, point.markerText);
-                continue;
-            }
-            const pointRadius = point.radius ?? (point.selected ? 18 : point.invalid ? 15 : point.hovered ? 14 : 10);
-            debugDraw.drawSphereLine(
-                this.toScenePosition(this.editorOverlayScratchA, point.position),
-                pointRadius,
-                point.selected
-                    ? White
-                    : point.invalid
-                        ? editorOverlayInvalidPointColor
-                        : point.hovered
-                            ? editorOverlayHoveredPointColor
-                            : point.specialColor === 'bulletBillCantStop'
-                                ? editorOverlayBulletBillCantStopColor
-                                : point.color !== undefined
-                                    ? colorNewFromRGBA(point.color[0], point.color[1], point.color[2], 0.95)
-                                    : (editorOverlayPointColors.get(point.section) ?? Red),
-                16,
-                editorOverlayPointOptions,
-            );
+            if (object.getModelInstances().length > 0)
+                out.add(object.gobj.editorIndex);
         }
+        return out;
+    }
 
-        // Create mode: the design layer draws last, over any read-only race lines.
-        if (this.editorMode === 'create') {
-            // A bad overlay must never take the whole viewport down with it: this runs inside the
-            // render callback, and an exception here would stop every frame from being drawn.
-            try {
-                this.editorCreateOverlay.draw(debugDraw, {
-                    clipFromWorld: this.editorOverlayClipFromWorldMatrix,
-                    width: this.editorOverlayViewportWidth,
-                    height: this.editorOverlayViewportHeight,
-                    pixelRatio: this.editorCreatePixelRatio,
-                    worldScale: scaleFactor,
-                    device: this.renderHelper.device,
-                });
-            } catch (error) {
-                if (!this.editorCreateOverlayFailed) {
-                    this.editorCreateOverlayFailed = true;
-                    console.error('Create overlay failed to draw', error);
-                }
-            }
+    private editorLineColor(line: EditorOverlayLine, kind: EditorLineKind): OverlayRgba {
+        const style = editorLineStyles[kind];
+        const alpha = line.alpha ?? style.color[3];
+        const base: OverlayRgba = line.color !== undefined ? [line.color[0], line.color[1], line.color[2], alpha] : [style.color[0], style.color[1], style.color[2], alpha];
+        return line.selected ? brightenOverlayColor([base[0], base[1], base[2], 1], 0.2) : base;
+    }
+
+    private drawEditorRouteLine(line: EditorOverlayLine): void {
+        const kind = line.kind ?? lineKindForSection(line.section);
+        const style = editorLineStyles[kind];
+        this.editorOverlayRenderer.line(line.a, line.b, this.editorLineColor(line, kind), line.selected ? style.width + 0.75 : style.width, {
+            arrow: line.arrow ?? style.arrow,
+            dash: style.dash,
+            onTop: kind === 'draw' || kind === 'link',
+        });
+    }
+
+    /** Every point marker, selected ones last so they sit on top. */
+    private drawEditorMarkers(modelObjects: ReadonlySet<number>): void {
+        const points = this.editorOverlayData.points;
+        for (let i = 0; i < points.length; i++)
+            if (!points[i].selected)
+                this.drawEditorMarker(points[i], modelObjects);
+        for (let i = 0; i < points.length; i++)
+            if (points[i].selected)
+                this.drawEditorMarker(points[i], modelObjects);
+    }
+
+    private drawEditorMarker(point: EditorOverlayPoint, modelObjects: ReadonlySet<number>): void {
+        // Objects with a model are their own handle: the outline shows hover and selection.
+        if (point.objectIndex !== undefined && modelObjects.has(point.objectIndex))
+            return;
+        const overlay = this.editorOverlayRenderer;
+        const projected = overlay.project(this.editorOverlayProjected, point.position);
+        if (projected === null || !overlay.isOnScreen(projected))
+            return;
+        const style = editorMarkerStyles[point.kind ?? markerKindForSection(point.section)];
+        const base: OverlayRgba = point.specialColor === 'bulletBillCantStop'
+            ? editorWarningColor
+            : point.color !== undefined ? [point.color[0], point.color[1], point.color[2], 1] : style.color;
+        const fill = point.selected ? editorSelectionColor : point.hovered ? brightenOverlayColor(base) : base;
+        const distanceScale = point.selected ? 1 : markerDistanceScale(projected.distance);
+        const size = (style.size + (point.selected ? 2.5 : point.hovered ? 1.5 : 0)) * distanceScale;
+        let angle: number | undefined;
+        if (style.directional) {
+            const facing = point.facing;
+            angle = (facing !== undefined ? overlay.screenAngle(point.position, facing, 400) : null) ?? -Math.PI / 2;
+            // screenAngle reuses the scratch projections; project this point again.
+            overlay.project(this.editorOverlayProjected, point.position);
         }
+        overlay.marker(this.editorOverlayProjected, style.shape, size, fill, {
+            angle,
+            onTop: point.selected || point.kind === 'linkHandle' || point.kind === 'drawHandle',
+            ring: point.invalid ? editorInvalidColor : null,
+        });
     }
 
     //#region Camera (CAME) gizmos
 
+    /** The selected (or hovered) camera's extras: look-at path, frustum, route and its label. */
     private drawEditorCameraGizmo(gizmo: EditorOverlayCameraGizmo): void {
-        const debugDraw = this.renderHelper.debugDraw;
-        const color = getEditorCameraColor(gizmo);
-        const position = this.toScenePosition(this.editorOverlayScratchA, gizmo.position);
-        const markerSize = gizmo.selected ? 26 : gizmo.hovered ? 22 : 16;
+        const overlay = this.editorOverlayRenderer;
+        const color: OverlayRgba = gizmo.selected ? editorSelectionColor : brightenOverlayColor(editorMarkerStyles.camera.color, 0.2);
+        const faint: OverlayRgba = [color[0], color[1], color[2], gizmo.selected ? 0.75 : 0.45];
 
-        debugDraw.drawSphereLine(position, markerSize, color, 16, editorOverlayPointOptions);
-        debugDraw.drawLocator(position, markerSize * 1.4, color, editorOverlayPointOptions);
-
-        // Route link.
-        if (gizmo.routePoints.length > 1) {
-            for (let i = 0; i + 1 < gizmo.routePoints.length; i++) {
-                debugDraw.drawLine(
-                    this.toScenePosition(this.editorOverlayScratchB, gizmo.routePoints[i]),
-                    this.toScenePosition(this.editorOverlayScratchC, gizmo.routePoints[i + 1]),
-                    editorCameraRouteLineColor,
-                    undefined,
-                    editorOverlayLineOptions,
-                );
-            }
-            debugDraw.drawLine(position, this.toScenePosition(this.editorOverlayScratchB, gizmo.routePoints[0]), editorCameraRouteLineColor, undefined, editorOverlayLineOptions);
+        if (gizmo.selected && gizmo.routePoints.length > 1) {
+            const routeColor = editorLineStyles.cameraRoute.color;
+            for (let i = 0; i + 1 < gizmo.routePoints.length; i++)
+                overlay.line(gizmo.routePoints[i], gizmo.routePoints[i + 1], routeColor, 1.75, { arrow: true });
+            overlay.line(gizmo.position, gizmo.routePoints[0], routeColor, 1.25, { dash: 5 });
         }
 
-        // Sight lines to the view point handles.
-        const viewStart = this.toScenePosition(this.editorOverlayScratchB, gizmo.viewStart);
-        debugDraw.drawLine(position, viewStart, editorCameraViewLineColor, undefined, editorOverlayLineOptions);
-        debugDraw.drawSphereLine(viewStart, gizmo.selected ? 18 : 12, editorCameraViewLineColor, 12, editorOverlayPointOptions);
-
+        // Look-at path: camera to the start view point, then on to the end view point.
+        overlay.line(gizmo.position, gizmo.viewStart, faint, 1.25, { dash: 5 });
         const hasViewEnd = gizmo.viewEnd.x !== gizmo.viewStart.x || gizmo.viewEnd.y !== gizmo.viewStart.y || gizmo.viewEnd.z !== gizmo.viewStart.z;
+        if (hasViewEnd)
+            overlay.line(gizmo.viewStart, gizmo.viewEnd, faint, 1.5, { arrow: true });
+        if (!gizmo.selected)
+            return;
+
+        const start = overlay.project(this.editorOverlayProjected, gizmo.viewStart);
+        if (start !== null)
+            overlay.marker(start, 'crosshair', 6.5, color, { onTop: true });
         if (hasViewEnd) {
-            const viewEnd = this.toScenePosition(this.editorOverlayScratchC, gizmo.viewEnd);
-            debugDraw.drawLine(position, viewEnd, editorCameraViewEndLineColor, undefined, editorOverlayLineOptions);
-            debugDraw.drawLine(viewStart, viewEnd, editorCameraViewEndLineColor, undefined, editorOverlayLineOptions);
-            debugDraw.drawSphereLine(viewEnd, gizmo.selected ? 18 : 12, editorCameraViewEndLineColor, 12, editorOverlayPointOptions);
+            const end = overlay.project(this.editorOverlayProjected, gizmo.viewEnd);
+            if (end !== null)
+                overlay.marker(end, 'crosshair', 5.5, brightenOverlayColor(color, 0.3), { onTop: true });
         }
 
-        // Frustum wireframes for the start and end field of view.
         this.drawEditorCameraFrustum(gizmo.position, gizmo.viewStart, gizmo.zoomStart, color);
         if (Math.abs(gizmo.zoomEnd - gizmo.zoomStart) > 0.01 || hasViewEnd)
-            this.drawEditorCameraFrustum(gizmo.position, hasViewEnd ? gizmo.viewEnd : gizmo.viewStart, gizmo.zoomEnd, editorCameraViewEndLineColor);
+            this.drawEditorCameraFrustum(gizmo.position, hasViewEnd ? gizmo.viewEnd : gizmo.viewStart, gizmo.zoomEnd, faint);
 
+        // A selected camera already has its name in Details, and the gizmo would sit on the text.
         const label = gizmo.openingOrder > 0 ? `${gizmo.openingOrder}. ${gizmo.label}` : gizmo.label;
-        debugDraw.drawWorldTextRU(
-            label,
-            position,
-            color,
-            undefined,
-            undefined,
-            { ...editorOverlayPointOptions, fontSize: gizmo.selected ? 22 : 18, textAlign: 'center' },
-        );
+        const anchor = gizmo.selected ? null : overlay.project(this.editorOverlayProjected, gizmo.position);
+        if (anchor !== null) {
+            const ratio = this.editorPixelRatio;
+            this.renderHelper.debugDraw.drawScreenText(label, anchor.x, anchor.y - 30 * ratio, colorNewFromRGBA(1, 1, 1, 0.92), {
+                flags: DebugDrawFlags.NoDepthTest,
+                fontSize: Math.round(13 * ratio),
+                textAlign: 'center',
+            });
+        }
     }
 
     private drawEditorCameraFrustum(
         position: { x: number; y: number; z: number },
         target: { x: number; y: number; z: number },
         fovDegrees: number,
-        color: Color,
+        color: OverlayRgba,
     ): void {
-        const debugDraw = this.renderHelper.debugDraw;
         const apex = this.toScenePosition(this.editorOverlayScratchD, position);
 
         const forward = vec3.set(
@@ -2458,100 +2575,76 @@ class MarioKartWiiRenderer {
 
         const halfHeight = Math.tan((Math.max(1, Math.min(179, fovDegrees)) * Math.PI) / 360) * length;
         const halfWidth = halfHeight * (16 / 9);
-
-        const corner = (dst: vec3, sx: number, sy: number): vec3 => {
-            vec3.set(
-                dst,
-                apex[0] + forward[0] * length + right[0] * halfWidth * sx + up[0] * halfHeight * sy,
-                apex[1] + forward[1] * length + right[1] * halfWidth * sx + up[1] * halfHeight * sy,
-                apex[2] + forward[2] * length + right[2] * halfWidth * sx + up[2] * halfHeight * sy,
-            );
-            return dst;
-        };
-
-        const c0 = vec3.clone(corner(this.editorOverlayScratchH, -1, -1));
-        const c1 = vec3.clone(corner(this.editorOverlayScratchH, 1, -1));
-        const c2 = vec3.clone(corner(this.editorOverlayScratchH, 1, 1));
-        const c3 = vec3.clone(corner(this.editorOverlayScratchH, -1, 1));
-
-        debugDraw.drawLine(apex, c0, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(apex, c1, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(apex, c2, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(apex, c3, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(c0, c1, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(c1, c2, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(c2, c3, color, undefined, editorOverlayLineOptions);
-        debugDraw.drawLine(c3, c0, color, undefined, editorOverlayLineOptions);
+        const corners: vec3[] = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => vec3.fromValues(
+            apex[0] + forward[0] * length + right[0] * halfWidth * sx + up[0] * halfHeight * sy,
+            apex[1] + forward[1] * length + right[1] * halfWidth * sx + up[1] * halfHeight * sy,
+            apex[2] + forward[2] * length + right[2] * halfWidth * sx + up[2] * halfHeight * sy,
+        ));
+        const overlay = this.editorOverlayRenderer;
+        for (let i = 0; i < 4; i++) {
+            const c = corners[i], n = corners[(i + 1) % 4];
+            overlay.lineScene(apex[0], apex[1], apex[2], c[0], c[1], c[2], color, 1.25);
+            overlay.lineScene(c[0], c[1], c[2], n[0], n[1], n[2], color, 1.25);
+        }
     }
 
     private drawEditorCameraChainLink(link: EditorOverlayCameraChainLink): void {
-        const debugDraw = this.renderHelper.debugDraw;
-        const from = this.toScenePosition(this.editorOverlayScratchA, link.from);
-        const to = this.toScenePosition(this.editorOverlayScratchB, link.to);
-        debugDraw.drawLine(from, to, editorCameraChainColor, undefined, editorOverlayLineOptions);
-        const mid = vec3.set(
-            this.editorOverlayScratchC,
-            (from[0] + to[0]) * 0.5,
-            (from[1] + to[1]) * 0.5,
-            (from[2] + to[2]) * 0.5,
-        );
-        debugDraw.drawWorldTextRU(
-            `${link.order}`,
-            mid,
-            editorCameraChainColor,
-            undefined,
-            undefined,
-            { ...editorOverlayPointOptions, fontSize: 20, textAlign: 'center' },
-        );
+        this.editorOverlayRenderer.line(link.from, link.to, [1.0, 0.9, 0.4, 0.55], 1.25, { arrow: true, dash: 7 });
     }
 
     //#endregion
 
-    private drawEditorMeshHighlight(highlight: EditorOverlayMeshHighlight): void {
-        const debugDraw = this.renderHelper.debugDraw;
-        const color = highlight.selected ? editorMeshSelectedColor : editorMeshHoverColor;
-        for (const edge of highlight.edges) {
-            vec3.set(this.editorOverlayScratchA, edge[0], edge[1], edge[2]);
-            vec3.set(this.editorOverlayScratchB, edge[3], edge[4], edge[5]);
-            debugDraw.drawLine(this.editorOverlayScratchA, this.editorOverlayScratchB, color, undefined, editorOverlayLineOptions);
-        }
-        if (highlight.bounds !== null) {
-            this.editorMeshHighlightBox.set(
-                highlight.bounds.min.x, highlight.bounds.min.y, highlight.bounds.min.z,
-                highlight.bounds.max.x, highlight.bounds.max.y, highlight.bounds.max.z,
-            );
-            mat4.identity(this.editorOverlayScratchMatrix);
-            debugDraw.drawBoxLine(this.editorMeshHighlightBox, this.editorOverlayScratchMatrix, highlight.selected ? editorMeshBoxColor : color, editorOverlayLineOptions);
-        }
-    }
-
-    private drawEditorObjectBounds(bounds: EditorOverlayObjectBounds): void {
-        let hasModelBounds = false;
-        this.editorObjectBoundsBox.reset();
-        for (const object of this.baseObjects) {
-            if (!(object instanceof GobjPreviewRenderer) || object.gobj.editorIndex !== bounds.objectIndex)
-                continue;
-            for (const modelInstance of object.getModelInstances()) {
-                const modelBounds = modelInstance.mdl0Model.mdl0.bbox;
-                if (modelBounds === null)
-                    continue;
-                this.editorObjectBoundsPart.transform(modelBounds, object.modelMatrix);
-                if (hasModelBounds)
-                    this.editorObjectBoundsBox.union(this.editorObjectBoundsBox, this.editorObjectBoundsPart);
-                else
-                    this.editorObjectBoundsBox.copy(this.editorObjectBoundsPart);
-                hasModelBounds = true;
+    /**
+     * Draws a mesh's outline as seen from the camera this frame: its open edges and its silhouette,
+     * not every triangle edge. `matrix` places the mesh in the scene (null: already scene space).
+     */
+    private drawEditorOutline(mesh: OutlineMesh, matrix: mat4 | null, selected: boolean): void {
+        if (this.editorOutlineLineBudget <= 0)
+            return;
+        const overlay = this.editorOverlayRenderer;
+        const color = selected ? editorSelectionColor : editorHoverOutlineColor;
+        const width = selected ? 2 : 1.25;
+        const eye = this.editorOverlayScratchA;
+        if (this.editorCameraOrthographic)
+            vec3.copy(eye, this.editorCameraBack);
+        else
+            vec3.copy(eye, this.editorCameraWorldPosition);
+        if (matrix !== null) {
+            // Facing is tested in the mesh's own space, so bring the viewpoint there.
+            if (mat4.invert(this.editorOutlineInverse, matrix) === null)
+                return;
+            if (this.editorCameraOrthographic) {
+                const m = this.editorOutlineInverse;
+                const x = eye[0], y = eye[1], z = eye[2];
+                vec3.set(eye, m[0] * x + m[4] * y + m[8] * z, m[1] * x + m[5] * y + m[9] * z, m[2] * x + m[6] * y + m[10] * z);
+            } else {
+                vec3.transformMat4(eye, eye, this.editorOutlineInverse);
             }
         }
+        const p = mesh.positions;
+        const a = this.editorOverlayScratchB;
+        const b = this.editorOutlineScratch;
+        collectOutlineEdges(mesh, { x: eye[0], y: eye[1], z: eye[2] }, this.editorCameraOrthographic, (i, j) => {
+            if (this.editorOutlineLineBudget <= 0)
+                return;
+            this.editorOutlineLineBudget--;
+            vec3.set(a, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+            vec3.set(b, p[j * 3], p[j * 3 + 1], p[j * 3 + 2]);
+            if (matrix !== null) {
+                vec3.transformMat4(a, a, matrix);
+                vec3.transformMat4(b, b, matrix);
+            }
+            overlay.lineScene(a[0], a[1], a[2], b[0], b[1], b[2], color, width);
+        });
+    }
 
-        if (hasModelBounds) {
-            mat4.identity(this.editorOverlayScratchMatrix);
-            this.renderHelper.debugDraw.drawBoxLine(this.editorObjectBoundsBox, this.editorOverlayScratchMatrix, editorOverlayObjectBoxColor, editorOverlayLineOptions);
-            return;
-        }
+    private drawEditorMeshHighlight(highlight: EditorOverlayMeshHighlight): void {
+        for (const outline of highlight.outlines)
+            this.drawEditorOutline(outline.mesh, outline.matrix, highlight.selected);
+    }
 
-        // Model-less objects still need a visible, scale-aware editing volume. This exactly
-        // matches airblock's documented 200x200x200 box and bottom-face pivot.
+    /** Selection box of an object with no model: airblock's 200-unit cube, bottom-face pivot. */
+    private drawEditorObjectBounds(bounds: EditorOverlayObjectBounds): void {
         computeModelMatrixSRT(
             this.editorOverlayScratchMatrix,
             bounds.scale.x,
@@ -2565,102 +2658,81 @@ class MarioKartWiiRenderer {
             bounds.position.z,
         );
         mat4.mul(this.editorOverlayScratchMatrix, posMtx, this.editorOverlayScratchMatrix);
-        this.renderHelper.debugDraw.drawBoxLine(editorOverlayFallbackObjectBox, this.editorOverlayScratchMatrix, editorOverlayObjectBoxColor, editorOverlayLineOptions);
+        const box = editorOverlayFallbackObjectBox;
+        const matrix = this.editorOverlayScratchMatrix;
+        const corner = (dst: vec3, i: number) => {
+            vec3.set(dst, i & 1 ? box.max[0] : box.min[0], i & 2 ? box.max[1] : box.min[1], i & 4 ? box.max[2] : box.min[2]);
+            return vec3.transformMat4(dst, dst, matrix);
+        };
+        this.drawEditorBoxEdges(corner, editorSelectionColor, 1.5);
+    }
+
+    /** The 12 edges of a box whose corner `i` (bit 0 = +x, bit 1 = +y, bit 2 = +z) `corner` writes. */
+    private drawEditorBoxEdges(corner: (dst: vec3, i: number) => vec3, color: OverlayRgba, width: number): void {
+        const overlay = this.editorOverlayRenderer;
+        const a = this.editorOverlayScratchG, b = this.editorOverlayScratchH;
+        for (let i = 0; i < 8; i++) {
+            for (const bit of [1, 2, 4]) {
+                if (i & bit)
+                    continue;
+                corner(a, i);
+                corner(b, i | bit);
+                overlay.lineScene(a[0], a[1], a[2], b[0], b[1], b[2], color, width);
+            }
+        }
     }
 
     private drawEditorCheckpointWall(wall: EditorOverlayCheckpointWall): void {
-        const leftBottom = this.toScenePosition(this.editorOverlayScratchA, wall.left);
-        const rightBottom = this.toScenePosition(this.editorOverlayScratchB, wall.right);
-        const leftTop = this.toScenePosition(this.editorOverlayScratchC, { x: wall.left.x, y: wall.topY, z: wall.left.z });
-        const rightTop = this.toScenePosition(this.editorOverlayScratchD, { x: wall.right.x, y: wall.topY, z: wall.right.z });
-        const outlineColor = wall.selected
-            ? White
+        const corners = wall.corners;
+        const leftBottom = this.toScenePosition(this.editorOverlayScratchA, corners ? corners[0] : wall.left);
+        const rightBottom = this.toScenePosition(this.editorOverlayScratchB, corners ? corners[1] : wall.right);
+        const leftTop = this.toScenePosition(this.editorOverlayScratchC, corners ? corners[3] : { x: wall.left.x, y: wall.topY, z: wall.left.z });
+        const rightTop = this.toScenePosition(this.editorOverlayScratchD, corners ? corners[2] : { x: wall.right.x, y: wall.topY, z: wall.right.z });
+        const variant = wall.variant ?? 'normal';
+        const base: OverlayRgba = wall.selected
+            ? editorSelectionColor
             : wall.invalid
-                ? editorOverlayInvalidPointColor
-                : colorNewFromRGBA(0.0, 0.5, 1.0, 0.85);
-        const fillColor = wall.selected
-            ? colorNewFromRGBA(1.0, 1.0, 1.0, 0.18)
-            : wall.invalid
-                ? colorNewFromRGBA(editorOverlayInvalidPointColor.r, editorOverlayInvalidPointColor.g, editorOverlayInvalidPointColor.b, 0.14)
-                : colorNewFromRGBA(0.0, 0.35, 1.0, 0.12);
-        const debugDraw = this.renderHelper.debugDraw;
-        debugDraw.drawRectSolidP(leftTop, rightTop, leftBottom, rightBottom, fillColor, editorOverlayPointOptions);
-        debugDraw.drawRectLineP(leftTop, rightTop, leftBottom, rightBottom, outlineColor, editorOverlayPointOptions);
-    }
-
-    private drawEditorRouteDeviationSegment(segment: EditorOverlayRouteDeviationSegment): void {
-        const aLeft = this.toScenePosition(this.editorOverlayScratchA, segment.aLeft);
-        const aRight = this.toScenePosition(this.editorOverlayScratchB, segment.aRight);
-        const bLeft = this.toScenePosition(this.editorOverlayScratchC, segment.bLeft);
-        const bRight = this.toScenePosition(this.editorOverlayScratchD, segment.bRight);
-        const baseColor = segment.color !== undefined
-            ? colorNewFromRGBA(segment.color[0], segment.color[1], segment.color[2], 0.95)
-            : editorOverlayLineColors.get(segment.section) ?? White;
-        const outlineColor = segment.selected
-            ? White
-            : segment.hovered
-                ? colorNewFromRGBA(1.0, 1.0, 1.0, 0.95)
-                : colorNewFromRGBA(baseColor.r, baseColor.g, baseColor.b, 0.78);
-        const fillAlpha = segment.selected ? 0.12 : segment.hovered ? 0.1 : 0.07;
-        const fillColor = colorNewFromRGBA(baseColor.r, baseColor.g, baseColor.b, fillAlpha);
-        const debugDraw = this.renderHelper.debugDraw;
-        debugDraw.drawTriSolidP(aLeft, bLeft, bRight, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(aLeft, bRight, aRight, fillColor, editorOverlayPointOptions);
-        debugDraw.drawLine(aLeft, bLeft, outlineColor, undefined, editorOverlayPointOptions);
-        debugDraw.drawLine(aRight, bRight, outlineColor, undefined, editorOverlayPointOptions);
-        debugDraw.drawLine(aLeft, aRight, outlineColor, undefined, editorOverlayPointOptions);
-        debugDraw.drawLine(bLeft, bRight, outlineColor, undefined, editorOverlayPointOptions);
-    }
-
-    private drawEditorRouteDeviationCap(cap: EditorOverlayRouteDeviationCap): void {
-        const center = this.toScenePosition(this.editorOverlayScratchA, cap.position);
-        const baseColor = cap.color !== undefined
-            ? colorNewFromRGBA(cap.color[0], cap.color[1], cap.color[2], 0.95)
-            : editorOverlayLineColors.get(cap.section) ?? White;
-        const outlineColor = cap.selected
-            ? White
-            : cap.hovered
-                ? colorNewFromRGBA(1.0, 1.0, 1.0, 0.95)
-                : colorNewFromRGBA(baseColor.r, baseColor.g, baseColor.b, 0.78);
-        const fillAlpha = cap.selected ? 0.12 : cap.hovered ? 0.1 : 0.07;
-        const fillColor = colorNewFromRGBA(baseColor.r, baseColor.g, baseColor.b, fillAlpha);
-        const radius = Math.max(1, cap.radius * scaleFactor);
-        this.renderHelper.debugDraw.drawDiscSolidRU(center, editorOverlayFlatDiscRight, editorOverlayFlatDiscUp, radius, fillColor, 36, editorOverlayPointOptions);
-        this.renderHelper.debugDraw.drawDiscLineRU(center, editorOverlayFlatDiscRight, editorOverlayFlatDiscUp, radius, outlineColor, 40, editorOverlayPointOptions);
-    }
-
-    private drawEditorTextMarker(point: EditorOverlayPoint, text: string): void {
-        const color = point.selected
-            ? White
-            : point.invalid
-                ? editorOverlayInvalidPointColor
-                : point.hovered
-                    ? editorOverlayHoveredPointColor
-                    : (editorOverlayPointColors.get(point.section) ?? Red);
-        this.renderHelper.debugDraw.drawWorldTextRU(
-            text,
-            this.toScenePosition(this.editorOverlayScratchA, point.position),
-            color,
-            undefined,
-            undefined,
-            { ...editorOverlayPointOptions, fontSize: point.selected ? 34 : 28, textAlign: 'center' },
-        );
-    }
-
-    private drawEditorAreaMarker(point: EditorOverlayPoint): void {
-        // Gravity fields mark themselves with their own letter in their field mode's colour.
-        if (point.markerText !== undefined && point.color !== undefined && !point.selected && !point.hovered && !point.invalid) {
-            this.renderHelper.debugDraw.drawWorldTextRU(
-                point.markerText,
-                this.toScenePosition(this.editorOverlayScratchA, point.position),
-                colorNewFromRGBA(point.color[0], point.color[1], point.color[2], 0.95),
-                undefined,
-                undefined,
-                { ...editorOverlayPointOptions, fontSize: 28, textAlign: 'center' },
-            );
-            return;
+                ? editorInvalidColor
+                : variant === 'lap'
+                    ? editorCheckpointLapColor
+                    : variant === 'key'
+                        ? editorCheckpointKeyColor
+                        : editorMarkerStyles.checkpoint.color;
+        const fillAlpha = wall.selected ? 0.2 : wall.hovered ? 0.14 : variant === 'normal' ? 0.06 : 0.1;
+        this.renderHelper.debugDraw.drawRectSolidP(leftTop, rightTop, leftBottom, rightBottom, colorNewFromRGBA(base[0], base[1], base[2], fillAlpha), editorOverlayPointOptions);
+        const outline: OverlayRgba = wall.hovered && !wall.selected ? brightenOverlayColor(base) : [base[0], base[1], base[2], wall.selected ? 1 : variant === 'normal' ? 0.55 : 0.8];
+        const width = wall.selected ? 2 : variant === 'normal' ? 1 : 1.5;
+        const overlay = this.editorOverlayRenderer;
+        const edge = (a: vec3, b: vec3, color: OverlayRgba) => overlay.lineScene(a[0], a[1], a[2], b[0], b[1], b[2], color, width);
+        edge(leftBottom, rightBottom, outline);
+        // Ordinary gates are a line on the road with a faint pane; only the gates that matter get posts.
+        if (wall.selected || wall.hovered || variant !== 'normal') {
+            edge(rightBottom, rightTop, outline);
+            edge(rightTop, leftTop, outline);
+            edge(leftTop, leftBottom, outline);
+        } else {
+            edge(rightTop, leftTop, [outline[0], outline[1], outline[2], 0.2]);
         }
-        this.drawEditorTextMarker(point, point.markerText ?? 'A');
+    }
+
+    /** Route width band of the selected route (ENPT/ITPT), or the strip between two checkpoints. */
+    private drawEditorRouteDeviationSegment(segment: EditorOverlayRouteDeviationSegment): void {
+        const kind = lineKindForSection(segment.section);
+        const style = editorLineStyles[kind];
+        const base: OverlayRgba = segment.color !== undefined ? [segment.color[0], segment.color[1], segment.color[2], 1] : style.color;
+        const overlay = this.editorOverlayRenderer;
+        const edge: OverlayRgba = [base[0], base[1], base[2], segment.selected ? 0.5 : 0.3];
+        overlay.line(segment.aLeft, segment.bLeft, edge, 1, { dash: 4 });
+        overlay.line(segment.aRight, segment.bRight, edge, 1, { dash: 4 });
+        if (segment.section === 'CKPT') {
+            const aLeft = this.toScenePosition(this.editorOverlayScratchA, segment.aLeft);
+            const aRight = this.toScenePosition(this.editorOverlayScratchB, segment.aRight);
+            const bLeft = this.toScenePosition(this.editorOverlayScratchC, segment.bLeft);
+            const bRight = this.toScenePosition(this.editorOverlayScratchD, segment.bRight);
+            const fill = colorNewFromRGBA(base[0], base[1], base[2], segment.selected ? 0.1 : 0.05);
+            this.renderHelper.debugDraw.drawTriSolidP(aLeft, bLeft, bRight, fill, editorOverlayPointOptions);
+            this.renderHelper.debugDraw.drawTriSolidP(aLeft, bRight, aRight, fill, editorOverlayPointOptions);
+        }
     }
 
     private prepareEditorGravityOverlay(gravity: EditorOverlayGravity | undefined): PreparedGravityOverlay | null {
@@ -2759,22 +2831,17 @@ class MarioKartWiiRenderer {
         }
     }
 
+    /** Fallback grid slot when the dummy karts could not load: a small facing triangle. */
     private drawEditorStartSlot(slot: EditorOverlayStartSlot): void {
-        const color = slot.selected
-            ? White
-            : slot.hovered
-                ? editorOverlayHoveredPointColor
-                : (editorOverlayPointColors.get('KTPT') ?? Green);
-        const anchor = this.toScenePosition(this.editorOverlayScratchA, slot.position);
-        this.renderHelper.debugDraw.drawLocator(anchor, slot.selected ? 18 : 14, color, editorOverlayPointOptions);
-        this.renderHelper.debugDraw.drawWorldTextRU(
-            `${slot.slotIndex + 1}`,
-            anchor,
-            color,
-            undefined,
-            undefined,
-            { ...editorOverlayPointOptions, fontSize: slot.selected ? 28 : 24, textAlign: 'center' },
-        );
+        const overlay = this.editorOverlayRenderer;
+        const yaw = slot.rotation.y * MathConstants.DEG_TO_RAD;
+        const angle = overlay.screenAngle(slot.position, { x: Math.sin(yaw), y: 0, z: Math.cos(yaw) }, 400);
+        const projected = overlay.project(this.editorOverlayProjected, slot.position);
+        if (projected === null)
+            return;
+        const base = editorMarkerStyles.start.color;
+        const fill = slot.selected ? editorSelectionColor : slot.hovered ? brightenOverlayColor(base) : [base[0], base[1], base[2], 0.75] as OverlayRgba;
+        overlay.marker(projected, 'triangle', 5, fill, { angle: angle ?? -Math.PI / 2 });
     }
 
     private drawEditorCenterHandle(handle: EditorOverlayCenterHandle, length: number): void {
@@ -3002,34 +3069,23 @@ class MarioKartWiiRenderer {
     }
 
     private drawEditorAreaVolume(area: EditorOverlayAreaVolume): void {
-        const outlineColor = this.getEditorAreaOutlineColor(area);
-        const fillColor = this.getEditorAreaFillColor(area);
+        const base = editorMarkerStyles.area.color;
+        const outline: OverlayRgba = area.selected
+            ? editorSelectionColor
+            : area.invalid
+                ? editorInvalidColor
+                : area.hovered
+                    ? brightenOverlayColor(base)
+                    : [base[0], base[1], base[2], 0.26];
+        const width = area.selected ? 1.75 : area.hovered ? 1.5 : 1;
+        // Only the selected or hovered volume gets a fill; the rest stay wireframes.
+        const fill = area.selected || area.hovered ? colorNewFromRGBA(outline[0], outline[1], outline[2], area.selected ? 0.1 : 0.06) : null;
         const matrix = this.buildEditorAreaVolumeMatrix(this.editorOverlayScratchMatrix, area);
         if (area.shape === 1) {
-            this.drawEditorAreaCylinder(matrix, outlineColor, fillColor);
+            this.drawEditorAreaCylinder(matrix, outline, width, fill);
             return;
         }
-        this.drawEditorAreaBox(matrix, outlineColor, fillColor);
-    }
-
-    private getEditorAreaOutlineColor(area: EditorOverlayAreaVolume): Color {
-        const base = area.selected
-            ? White
-            : area.invalid
-                ? editorOverlayInvalidPointColor
-                : area.hovered
-                    ? editorOverlayHoveredPointColor
-                    : (editorOverlayPointColors.get('AREA') ?? Red);
-        return colorNewFromRGBA(base.r, base.g, base.b, area.selected ? 0.98 : area.hovered ? 0.92 : 0.78);
-    }
-
-    private getEditorAreaFillColor(area: EditorOverlayAreaVolume): Color {
-        const base = area.invalid
-            ? editorOverlayInvalidPointColor
-            : area.hovered
-                ? editorOverlayHoveredPointColor
-                : (editorOverlayPointColors.get('AREA') ?? Red);
-        return colorNewFromRGBA(base.r, base.g, base.b, area.selected ? 0.18 : area.hovered ? 0.15 : 0.11);
+        this.drawEditorAreaBox(matrix, outline, width, fill);
     }
 
     private buildEditorAreaVolumeMatrix(dst: mat4, area: EditorOverlayAreaVolume): mat4 {
@@ -3047,60 +3103,58 @@ class MarioKartWiiRenderer {
         return dst;
     }
 
-    private drawEditorAreaBox(matrix: mat4, outlineColor: Color, fillColor: Color): void {
-        this.transformAreaPoint(this.editorOverlayScratchA, matrix, -1, 1, -1);
-        this.transformAreaPoint(this.editorOverlayScratchB, matrix, 1, 1, -1);
-        this.transformAreaPoint(this.editorOverlayScratchC, matrix, 1, 1, 1);
-        this.transformAreaPoint(this.editorOverlayScratchD, matrix, -1, 1, 1);
-        this.transformAreaPoint(this.editorOverlayScratchE, matrix, -1, -1, -1);
-        this.transformAreaPoint(this.editorOverlayScratchF, matrix, 1, -1, -1);
-        this.transformAreaPoint(this.editorOverlayScratchG, matrix, 1, -1, 1);
-        this.transformAreaPoint(this.editorOverlayScratchH, matrix, -1, -1, 1);
-
+    private drawEditorAreaBox(matrix: mat4, outline: OverlayRgba, width: number, fillColor: Color | null): void {
+        const corner = (dst: vec3, i: number) => this.transformAreaPoint(dst, matrix, i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1);
+        this.drawEditorBoxEdges(corner, outline, width);
+        if (fillColor === null)
+            return;
         const debugDraw = this.renderHelper.debugDraw;
-        debugDraw.drawTriSolidP(this.editorOverlayScratchA, this.editorOverlayScratchB, this.editorOverlayScratchC, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchA, this.editorOverlayScratchC, this.editorOverlayScratchD, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchE, this.editorOverlayScratchH, this.editorOverlayScratchG, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchE, this.editorOverlayScratchG, this.editorOverlayScratchF, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchA, this.editorOverlayScratchE, this.editorOverlayScratchF, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchA, this.editorOverlayScratchF, this.editorOverlayScratchB, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchB, this.editorOverlayScratchF, this.editorOverlayScratchG, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchB, this.editorOverlayScratchG, this.editorOverlayScratchC, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchC, this.editorOverlayScratchG, this.editorOverlayScratchH, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchC, this.editorOverlayScratchH, this.editorOverlayScratchD, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchD, this.editorOverlayScratchH, this.editorOverlayScratchE, fillColor, editorOverlayPointOptions);
-        debugDraw.drawTriSolidP(this.editorOverlayScratchD, this.editorOverlayScratchE, this.editorOverlayScratchA, fillColor, editorOverlayPointOptions);
-        debugDraw.drawBoxLine(editorOverlayAreaUnitBox, matrix, outlineColor, editorOverlayPointOptions);
+        const p = [this.editorOverlayScratchA, this.editorOverlayScratchB, this.editorOverlayScratchC, this.editorOverlayScratchD, this.editorOverlayScratchE, this.editorOverlayScratchF];
+        // Six faces, as corner-index quads.
+        for (const face of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6]]) {
+            corner(p[0], face[0]);
+            corner(p[1], face[1]);
+            corner(p[2], face[2]);
+            corner(p[3], face[3]);
+            debugDraw.drawTriSolidP(p[0], p[1], p[2], fillColor, editorOverlayPointOptions);
+            debugDraw.drawTriSolidP(p[0], p[2], p[3], fillColor, editorOverlayPointOptions);
+        }
     }
 
-    private drawEditorAreaCylinder(matrix: mat4, outlineColor: Color, fillColor: Color): void {
+    private drawEditorAreaCylinder(matrix: mat4, outline: OverlayRgba, width: number, fillColor: Color | null): void {
         const topCenter = this.transformAreaPoint(this.editorOverlayScratchA, matrix, 0, 1, 0);
         const bottomCenter = this.transformAreaPoint(this.editorOverlayScratchB, matrix, 0, -1, 0);
         const topRight = this.transformAreaPoint(this.editorOverlayScratchC, matrix, 1, 1, 0);
         const topForward = this.transformAreaPoint(this.editorOverlayScratchD, matrix, 0, 1, 1);
         const right = vec3.sub(this.editorOverlayScratchE, topRight, topCenter);
         const forward = vec3.sub(this.editorOverlayScratchF, topForward, topCenter);
-        this.drawEditorAreaEllipseFill(topCenter, right, forward, fillColor);
-        this.drawEditorAreaEllipseFill(bottomCenter, right, forward, fillColor);
-        this.drawEditorAreaCylinderSides(topCenter, bottomCenter, right, forward, fillColor);
-        this.drawEditorAreaEllipseLine(topCenter, right, forward, outlineColor);
-        this.drawEditorAreaEllipseLine(bottomCenter, right, forward, outlineColor);
+        if (fillColor !== null) {
+            this.drawEditorAreaEllipseFill(topCenter, right, forward, fillColor);
+            this.drawEditorAreaEllipseFill(bottomCenter, right, forward, fillColor);
+            this.drawEditorAreaCylinderSides(topCenter, bottomCenter, right, forward, fillColor);
+        }
+        this.drawEditorAreaEllipseLine(topCenter, right, forward, outline, width);
+        this.drawEditorAreaEllipseLine(bottomCenter, right, forward, outline, width);
+        const overlay = this.editorOverlayRenderer;
+        const a = this.editorOverlayScratchG, b = this.editorOverlayScratchH;
         for (let i = 0; i < 4; i++) {
             const theta = (i / 4) * MathConstants.TAU;
-            this.setEditorAreaEllipsePoint(this.editorOverlayScratchG, topCenter, right, forward, theta);
-            this.setEditorAreaEllipsePoint(this.editorOverlayScratchH, bottomCenter, right, forward, theta);
-            this.renderHelper.debugDraw.drawLine(this.editorOverlayScratchG, this.editorOverlayScratchH, outlineColor, undefined, editorOverlayPointOptions);
+            this.setEditorAreaEllipsePoint(a, topCenter, right, forward, theta);
+            this.setEditorAreaEllipsePoint(b, bottomCenter, right, forward, theta);
+            overlay.lineScene(a[0], a[1], a[2], b[0], b[1], b[2], outline, width);
         }
     }
 
-    private drawEditorAreaEllipseLine(center: vec3, right: vec3, forward: vec3, color: Color): void {
-        const segments = 24;
+    private drawEditorAreaEllipseLine(center: vec3, right: vec3, forward: vec3, color: OverlayRgba, width: number): void {
+        const segments = 32;
+        const overlay = this.editorOverlayRenderer;
+        const a = this.editorOverlayScratchG, b = this.editorOverlayScratchH;
         for (let i = 0; i < segments; i++) {
             const theta0 = (i / segments) * MathConstants.TAU;
             const theta1 = ((i + 1) / segments) * MathConstants.TAU;
-            this.setEditorAreaEllipsePoint(this.editorOverlayScratchG, center, right, forward, theta0);
-            this.setEditorAreaEllipsePoint(this.editorOverlayScratchH, center, right, forward, theta1);
-            this.renderHelper.debugDraw.drawLine(this.editorOverlayScratchG, this.editorOverlayScratchH, color, undefined, editorOverlayPointOptions);
+            this.setEditorAreaEllipsePoint(a, center, right, forward, theta0);
+            this.setEditorAreaEllipsePoint(b, center, right, forward, theta1);
+            overlay.lineScene(a[0], a[1], a[2], b[0], b[1], b[2], color, width);
         }
     }
 
@@ -3186,7 +3240,7 @@ class MarioKartWiiRenderer {
 
         const distanceSq = distanceSqToSegment2D(targetX, targetY, a.x, a.y, b.x, b.y);
         const tipDistanceSq = (b.x - targetX) * (b.x - targetX) + (b.y - targetY) * (b.y - targetY);
-        const thresholdSq = (axis.active ? 34 : axis.hovered ? 30 : 26) ** 2;
+        const thresholdSq = ((axis.active ? 17 : axis.hovered ? 15 : 13) * this.editorPixelRatio) ** 2;
         if (Math.min(distanceSq, tipDistanceSq) > thresholdSq)
             return null;
 
@@ -3233,7 +3287,7 @@ class MarioKartWiiRenderer {
                 continue;
 
             const distanceSq = distanceSqToSegment2D(targetX, targetY, projected0.x, projected0.y, projected1.x, projected1.y);
-            const thresholdSq = (axis.active ? 30 : axis.hovered ? 26 : 22) ** 2;
+            const thresholdSq = ((axis.active ? 15 : axis.hovered ? 13 : 11) * this.editorPixelRatio) ** 2;
             if (distanceSq > thresholdSq)
                 continue;
 
@@ -3437,112 +3491,70 @@ const previewDummyDriverAssetPath = './Preview/fk_lb_driver_model.brres';
 const previewDummyKartAssetPath = './Preview/fk_lb_kart_model.brres';
 
 const FIdx2Rad = MathConstants.TAU / 0xFF;
-const defaultRouteTangent = vec3.fromValues(0, 0, 1);
-
-type RouteMotionMode = 'loop' | 'pingpong' | 'restart';
-
-interface RouteMotionStep {
-    fromIndex: number;
-    toIndex: number;
-    fromPoint: POTIPoint;
-    toPoint: POTIPoint;
-    fromPosition: vec3;
-    toPosition: vec3;
-    tangent: vec3;
-    length: number;
-    speed: number;
-    startFrame: number;
-    travelFrames: number;
-    waitFrames: number;
-}
-
-interface RouteMotionPose {
-    position: vec3;
-    tangent: vec3;
-    fromIndex: number;
-    pointIndex: number;
-    pointSetting1: number;
-    pointSetting2: number;
-    moving: boolean;
-    phaseInWaitFrames: number;
-    waitFrames: number;
-    segmentT: number;
-    fromPointSetting1: number;
-    fromPointSetting2: number;
-}
-
-interface RoutePathStep {
-    fromIndex: number;
-    toIndex: number;
-    fromPoint: POTIPoint;
-    toPoint: POTIPoint;
-    fromPosition: vec3;
-    toPosition: vec3;
-    tangent: vec3;
-    length: number;
-    startDistance: number;
-}
-
-interface RoutePathSample {
-    position: vec3;
-    tangent: vec3;
-    fromIndex: number;
-    toIndex: number;
-    segmentT: number;
-}
-
 function computeGobjModelMatrix(dst: mat4, gobj: GOBJ): void {
     computeModelMatrixSRT(dst, gobj.scaleX, gobj.scaleY, gobj.scaleZ, gobj.rotationX, gobj.rotationY, gobj.rotationZ, gobj.translationX, gobj.translationY, gobj.translationZ);
     mat4.mul(dst, posMtx, dst);
 }
 
-function getGobjPosition(dst: vec3, gobj: GOBJ): vec3 {
-    return vec3.set(dst, gobj.translationX, gobj.translationY, gobj.translationZ);
+/** GOBJ settings 1-8 as the game reads them (`settings[0..7]`). */
+function gobjSettings(gobj: GOBJ): number[] {
+    return [gobj.objectArg0, gobj.objectArg1, gobj.objectArg2, gobj.objectArg3, gobj.objectArg4, gobj.objectArg5, gobj.objectArg6, gobj.objectArg7];
 }
 
-function getRoutePointPosition(dst: vec3, point: POTIPoint): vec3 {
-    return vec3.set(dst, point.x, point.y, point.z);
+function gobjScale(gobj: GOBJ): RouteV3 {
+    return [gobj.scaleX, gobj.scaleY, gobj.scaleZ];
 }
 
-function computeRouteYaw(tangent: vec3): number {
-    if (Math.abs(tangent[0]) < 0.0001 && Math.abs(tangent[2]) < 0.0001)
-        return 0;
-    return Math.atan2(tangent[0], tangent[2]);
+function gobjPosition(gobj: GOBJ): RouteV3 {
+    return [gobj.translationX, gobj.translationY, gobj.translationZ];
 }
 
-function positiveMod(v: number, d: number): number {
-    return ((v % d) + d) % d;
+/** The placed rotation axes, as the game reads them from the object's matrix. */
+function gobjBasis(gobj: GOBJ): RouteBasis {
+    const m = mat4.create();
+    computeModelMatrixSRT(m, 1, 1, 1, gobj.rotationX, gobj.rotationY, gobj.rotationZ, 0, 0, 0);
+    return [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
 }
 
-function makeMotionMode(route: POTIRoute): RouteMotionMode {
-    return route.setting2 === 1 ? 'pingpong' : 'loop';
-}
+const routeFloorProbes = new WeakMap<ArrayBufferLike, Map<number, FloorProbe | null>>();
 
-function buildRouteSegment(fromPoint: POTIPoint, toPoint: POTIPoint, fromIndex: number, toIndex: number) {
-    const fromPosition = getRoutePointPosition(vec3.create(), fromPoint);
-    const toPosition = getRoutePointPosition(vec3.create(), toPoint);
-    const tangent = vec3.sub(vec3.create(), toPosition, fromPosition);
-    const length = vec3.length(tangent);
-    if (length > 0.0001)
-        vec3.scale(tangent, tangent, 1 / length);
-    else
-        vec3.copy(tangent, defaultRouteTangent);
-    return { fromIndex, toIndex, fromPoint, toPoint, fromPosition, toPosition, tangent, length };
-}
-
-function sliceRoute(route: POTIRoute, startIndex: number, endIndex: number): POTIRoute {
-    const clampedStart = Math.max(0, Math.min(route.points.length - 1, startIndex));
-    const clampedEnd = Math.max(clampedStart, Math.min(route.points.length - 1, endIndex));
-    return {
-        index: route.index,
-        setting1: route.setting1,
-        setting2: route.setting2,
-        points: route.points.slice(clampedStart, clampedEnd + 1),
-    };
+/** Floor checks for moving objects, from the track's collision (parsed once per KCL file). */
+function getRouteFloorProbe(arc: U8.U8Archive): FloorProbe | null {
+    const data = arc.findFileData(`./course.kcl`);
+    if (data === null)
+        return null;
+    let byOffset = routeFloorProbes.get(data.arrayBuffer);
+    if (byOffset === undefined) {
+        byOffset = new Map();
+        routeFloorProbes.set(data.arrayBuffer, byOffset);
+    }
+    const key = data.byteOffset * 0x100000000 + data.byteLength;
+    let probe = byOffset.get(key);
+    if (probe === undefined) {
+        try {
+            probe = createKclFloorProbe(parseKcl(data.createTypedArray(Uint8Array)));
+        } catch {
+            probe = null;
+        }
+        byOffset.set(key, probe);
+    }
+    return probe;
 }
 
 function getRresChr0(rres: BRRES.RRES, name: string): BRRES.CHR0 | null {
     return rres.chr0.find((chr0) => chr0.name === name) ?? null;
+}
+
+// Some course archives only carry jump. The standalone start CHR0 comes from farm_course.
+let moleStart: BRRES.CHR0 | null = null;
+function getMoleAnimations(rres: BRRES.RRES): BRRES.RRES {
+    if (getRresChr0(rres, 'start'))
+        return rres;
+    if (!moleStart) {
+        const bytes = Uint8Array.from(atob(choropuClips.split(',')[1]), c => c.charCodeAt(0));
+        moleStart = getRresChr0(BRRES.parse(new ArrayBufferSlice(bytes.buffer)), 'start');
+    }
+    return moleStart ? { ...rres, chr0: [...rres.chr0, moleStart] } : rres;
 }
 
 function getRresPat0(rres: BRRES.RRES, name: string): BRRES.PAT0 | null {
@@ -3551,243 +3563,6 @@ function getRresPat0(rres: BRRES.RRES, name: string): BRRES.PAT0 | null {
 
 function getRresSrt0(rres: BRRES.RRES, name: string): BRRES.SRT0 | null {
     return rres.srt0.find((srt0) => srt0.name === name) ?? null;
-}
-
-class RouteMotionTimeline {
-    public readonly steps: RouteMotionStep[] = [];
-    public readonly totalFrames: number;
-    public readonly pathSteps: RoutePathStep[] = [];
-    public readonly pathLength: number;
-    private readonly firstPointPosition = vec3.create();
-
-    constructor(
-        public readonly route: POTIRoute,
-        public readonly mode: RouteMotionMode,
-        getSegmentSpeed: (fromPoint: POTIPoint, toPoint: POTIPoint, fromIndex: number, toIndex: number, stepIndex: number) => number,
-        getWaitFrames: (point: POTIPoint, pointIndex: number) => number = () => 0,
-    ) {
-        if (route.points.length > 0)
-            getRoutePointPosition(this.firstPointPosition, route.points[0]);
-
-        let distanceCursor = 0;
-        for (let i = 0; i < route.points.length - 1; i++) {
-            const segment = buildRouteSegment(route.points[i], route.points[i + 1], i, i + 1);
-            this.pathSteps.push({ ...segment, startDistance: distanceCursor });
-            distanceCursor += segment.length;
-        }
-        this.pathLength = distanceCursor;
-
-        if (route.points.length <= 1) {
-            this.totalFrames = 0;
-            return;
-        }
-
-        const pointSequence: number[] = [];
-        for (let i = 0; i < route.points.length; i++)
-            pointSequence.push(i);
-        if (mode === 'loop') {
-            pointSequence.push(0);
-        } else if (mode === 'pingpong') {
-            for (let i = route.points.length - 2; i >= 0; i--)
-                pointSequence.push(i);
-        }
-
-        let frameCursor = 0;
-        for (let i = 0; i < pointSequence.length - 1; i++) {
-            const fromIndex = pointSequence[i];
-            const toIndex = pointSequence[i + 1];
-            const fromPoint = route.points[fromIndex];
-            const toPoint = route.points[toIndex];
-            const { fromPosition, toPosition, tangent, length } = buildRouteSegment(fromPoint, toPoint, fromIndex, toIndex);
-
-            const speed = Math.max(0.001, getSegmentSpeed(fromPoint, toPoint, fromIndex, toIndex, i));
-            const travelFrames = length / speed;
-            const waitFrames = Math.max(0, getWaitFrames(toPoint, toIndex));
-            this.steps.push({ fromIndex, toIndex, fromPoint, toPoint, fromPosition, toPosition, tangent, length, speed, startFrame: frameCursor, travelFrames, waitFrames });
-            frameCursor += travelFrames + waitFrames;
-        }
-
-        this.totalFrames = frameCursor;
-    }
-
-    public frameAtPoint(pointIndex: number): number {
-        if (pointIndex <= 0)
-            return 0;
-        for (let i = 0; i < this.steps.length; i++) {
-            const step = this.steps[i];
-            if (step.toIndex === pointIndex)
-                return step.startFrame + step.travelFrames;
-        }
-        return 0;
-    }
-
-    public estimateFrameForPosition(position: vec3): number {
-        if (this.steps.length === 0)
-            return 0;
-
-        let bestDistanceSq = Number.POSITIVE_INFINITY;
-        let bestFrame = 0;
-        const projection = vec3.create();
-        const segment = vec3.create();
-        const delta = vec3.create();
-
-        for (let i = 0; i < this.steps.length; i++) {
-            const step = this.steps[i];
-            vec3.sub(segment, step.toPosition, step.fromPosition);
-            const lengthSq = vec3.squaredLength(segment);
-            let t = 0;
-            if (lengthSq > 0.0001) {
-                vec3.sub(delta, position, step.fromPosition);
-                t = Math.max(0, Math.min(1, vec3.dot(delta, segment) / lengthSq));
-            }
-
-            vec3.lerp(projection, step.fromPosition, step.toPosition, t);
-            const distanceSq = vec3.squaredDistance(position, projection);
-            if (distanceSq < bestDistanceSq) {
-                bestDistanceSq = distanceSq;
-                bestFrame = step.startFrame + step.travelFrames * t;
-            }
-        }
-
-        return bestFrame;
-    }
-
-    public samplePath(progress: number): RoutePathSample {
-        if (this.route.points.length === 0 || this.pathSteps.length === 0 || this.pathLength <= 0) {
-            return {
-                position: vec3.clone(this.firstPointPosition),
-                tangent: vec3.clone(defaultRouteTangent),
-                fromIndex: 0,
-                toIndex: 0,
-                segmentT: 0,
-            };
-        }
-
-        const clampedProgress = Math.max(0, Math.min(1, progress));
-        let targetDistance = this.pathLength * clampedProgress;
-
-        for (let i = 0; i < this.pathSteps.length; i++) {
-            const step = this.pathSteps[i];
-            const stepEndDistance = step.startDistance + step.length;
-            if (i !== this.pathSteps.length - 1 && targetDistance > stepEndDistance)
-                continue;
-
-            const localDistance = Math.max(0, Math.min(step.length, targetDistance - step.startDistance));
-            const t = step.length > 0.0001 ? localDistance / step.length : 0;
-            return {
-                position: vec3.lerp(vec3.create(), step.fromPosition, step.toPosition, t),
-                tangent: vec3.clone(step.tangent),
-                fromIndex: step.fromIndex,
-                toIndex: step.toIndex,
-                segmentT: t,
-            };
-        }
-
-        const lastStep = this.pathSteps[this.pathSteps.length - 1];
-        return {
-            position: vec3.clone(lastStep.toPosition),
-            tangent: vec3.clone(lastStep.tangent),
-            fromIndex: lastStep.fromIndex,
-            toIndex: lastStep.toIndex,
-            segmentT: 1,
-        };
-    }
-
-    public evaluate(frame: number): RouteMotionPose {
-        if (this.route.points.length === 0) {
-            return {
-                position: vec3.create(),
-                tangent: vec3.clone(defaultRouteTangent),
-                fromIndex: 0,
-                pointIndex: 0,
-                pointSetting1: 0,
-                pointSetting2: 0,
-                moving: false,
-                phaseInWaitFrames: 0,
-                waitFrames: 0,
-                segmentT: 0,
-                fromPointSetting1: 0,
-                fromPointSetting2: 0,
-            };
-        }
-
-        if (this.steps.length === 0 || this.totalFrames <= 0) {
-            const point = this.route.points[0];
-            return {
-                position: vec3.clone(this.firstPointPosition),
-                tangent: vec3.clone(defaultRouteTangent),
-                fromIndex: 0,
-                pointIndex: 0,
-                pointSetting1: point.setting1,
-                pointSetting2: point.setting2,
-                moving: false,
-                phaseInWaitFrames: 0,
-                waitFrames: 0,
-                segmentT: 0,
-                fromPointSetting1: point.setting1,
-                fromPointSetting2: point.setting2,
-            };
-        }
-
-        const localFrame = positiveMod(frame, this.totalFrames);
-        for (let i = 0; i < this.steps.length; i++) {
-            const step = this.steps[i];
-            const stepFrame = localFrame - step.startFrame;
-            if (stepFrame < 0)
-                continue;
-
-            if (step.travelFrames > 0 && stepFrame <= step.travelFrames) {
-                const t = Math.max(0, Math.min(1, stepFrame / step.travelFrames));
-                return {
-                    position: vec3.lerp(vec3.create(), step.fromPosition, step.toPosition, t),
-                    tangent: vec3.clone(step.tangent),
-                    fromIndex: step.fromIndex,
-                    pointIndex: step.toIndex,
-                    pointSetting1: step.toPoint.setting1,
-                    pointSetting2: step.toPoint.setting2,
-                    moving: true,
-                    phaseInWaitFrames: 0,
-                    waitFrames: step.waitFrames,
-                    segmentT: t,
-                    fromPointSetting1: step.fromPoint.setting1,
-                    fromPointSetting2: step.fromPoint.setting2,
-                };
-            }
-
-            if (stepFrame <= step.travelFrames + step.waitFrames || i === this.steps.length - 1) {
-                return {
-                    position: vec3.clone(step.toPosition),
-                    tangent: vec3.clone(step.tangent),
-                    fromIndex: step.fromIndex,
-                    pointIndex: step.toIndex,
-                    pointSetting1: step.toPoint.setting1,
-                    pointSetting2: step.toPoint.setting2,
-                    moving: false,
-                    phaseInWaitFrames: Math.max(0, stepFrame - step.travelFrames),
-                    waitFrames: step.waitFrames,
-                    segmentT: 1,
-                    fromPointSetting1: step.toPoint.setting1,
-                    fromPointSetting2: step.toPoint.setting2,
-                };
-            }
-        }
-
-        const lastStep = this.steps[this.steps.length - 1];
-        return {
-            position: vec3.clone(lastStep.toPosition),
-            tangent: vec3.clone(lastStep.tangent),
-            fromIndex: lastStep.fromIndex,
-            pointIndex: lastStep.toIndex,
-            pointSetting1: lastStep.toPoint.setting1,
-            pointSetting2: lastStep.toPoint.setting2,
-            moving: false,
-            phaseInWaitFrames: 0,
-            waitFrames: lastStep.waitFrames,
-            segmentT: 1,
-            fromPointSetting1: lastStep.toPoint.setting1,
-            fromPointSetting2: lastStep.toPoint.setting2,
-        };
-    }
 }
 
 class CourseBGRenderer implements BaseObject {
@@ -3855,104 +3630,8 @@ class EditorImportedModelRenderer implements BaseObject {
     }
 }
 
-/** What a Create mode preview chunk reports about itself. */
-export interface EditorPreviewChunkInfo {
-    key: string;
-    revision: number;
-    /** Scene-unique id of this particular build of the chunk. */
-    uid: string;
-    modelNames: string[];
-    visible: boolean;
-    materialCount: number;
-    shapeCount: number;
-    textureCount: number;
-}
-
-/**
- * One generated chunk of the Create mode live preview (a road section, the terrain, ...).
- *
- * It is a `BaseObject` so it can reuse the per-object plumbing (light setting, render toggles),
- * but it is deliberately *not* in `MarioKartWiiRenderer.baseObjects`: `rebuildEditorGobjs` destroys
- * everything from index 2 on, which would kill the preview, and mirror/animation/picking code that
- * walks `baseObjects` has no business with generated geometry. The renderer keeps its chunks in
- * their own map and drives them explicitly.
- *
- * Unlike `CourseBGRenderer`, a chunk owns its GPU resources: `destroy` frees the MDL0 models'
- * vertex and index buffers and every texture its private holder uploaded. Programs and samplers
- * come from the shared `GfxRenderCache`, which dedupes and owns them.
- */
-class EditorPreviewChunk implements BaseObject {
-    public visible = true;
-    public modelMatrix = mat4.create();
-    private destroyed = false;
-
-    constructor(
-        public uid: string,
-        public key: string,
-        public revision: number,
-        public modelNames: string[],
-        public textureHolder: RRESTextureHolder,
-        public models: MDL0Model[],
-        public modelInstances: MDL0ModelInstance[],
-    ) {
-    }
-
-    public describe(): EditorPreviewChunkInfo {
-        let materialCount = 0;
-        let shapeCount = 0;
-        for (const model of this.models) {
-            materialCount += model.mdl0.materials.length;
-            shapeCount += model.mdl0.shapes.length;
-        }
-        return {
-            key: this.key,
-            revision: this.revision,
-            uid: this.uid,
-            modelNames: this.modelNames,
-            visible: this.visible,
-            materialCount,
-            shapeCount,
-            textureCount: this.textureHolder.gfxTextures.length,
-        };
-    }
-
-    public setVertexColorsEnabled(v: boolean): void {
-        for (const instance of this.modelInstances)
-            instance.setVertexColorsEnabled(v);
-    }
-
-    public setTexturesEnabled(v: boolean): void {
-        for (const instance of this.modelInstances)
-            instance.setTexturesEnabled(v);
-    }
-
-    public bindLightSetting(lightSetting: BRRES.LightSetting): void {
-        for (const instance of this.modelInstances)
-            instance.bindLightSetting(lightSetting);
-    }
-
-    public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible || this.destroyed)
-            return;
-        for (const instance of this.modelInstances) {
-            mat4.copy(instance.modelMatrix, this.modelMatrix);
-            instance.prepareToRender(device, renderInstManager, viewerInput);
-        }
-    }
-
-    public destroy(device: GfxDevice): void {
-        if (this.destroyed)
-            return;
-        this.destroyed = true;
-        for (const model of this.models)
-            model.destroy(device);
-        this.textureHolder.destroy(device);
-        this.modelInstances.length = 0;
-        this.models.length = 0;
-    }
-}
-
 abstract class GobjPreviewRenderer implements BaseObject {
+    public readonly particleStates: (string | undefined)[] = [];
     public visible = true;
     public modelMatrix = mat4.create();
 
@@ -4043,592 +3722,510 @@ class MultiObjectRenderer extends GobjPreviewRenderer {
     }
 }
 
-class RoutedMultiModelRenderer extends GobjPreviewRenderer {
-    protected readonly scratchPosition = vec3.create();
-    protected readonly timeline: RouteMotionTimeline;
-    protected initialFrame: number;
-    private routeYawOffset = 0;
+/**
+ * Preview of an object the game moves frame by frame. A controller ported from the game is
+ * stepped once per 60 Hz frame of the preview clock; the subclass draws its pose.
+ */
+abstract class GameMotionRenderer<T extends MotionController> extends GobjPreviewRenderer {
+    protected livePose: PlaytestObjectPose | null = null;
 
-    constructor(
-        public modelInstances: MDL0ModelInstance[],
-        gobj: GOBJ,
-        timeline: RouteMotionTimeline,
-        private readonly alignYaw: boolean,
-        private readonly extraYaw: number = 0,
-        private readonly extraYOffset: number = 0,
-        initialFrame: number | null = null,
-    ) {
+    public updateLivePose(read: PlaytestRuntime['readObjectPose']): void {
+        this.livePose = read?.(this.gobj.editorIndex, this.gobj.objectId) ?? null;
+    }
+
+    public firstDrawn: MDL0ModelInstance | null = null;
+    private controller: T | null = null;
+    private frame = 0;
+    private random: MotionRandom | null = null;
+
+    constructor(gobj: GOBJ, protected readonly modelInstances: MDL0ModelInstance[]) {
         super(gobj);
-        this.timeline = timeline;
-        this.initialFrame = initialFrame ?? timeline.estimateFrameForPosition(getGobjPosition(vec3.create(), gobj));
-        this.recomputeReference();
     }
 
     public override getModelInstances(): MDL0ModelInstance[] {
         return this.modelInstances;
     }
 
-    protected getPose(viewerInput: Viewer.ViewerRenderInput, frameOffset = 0): RouteMotionPose {
-        const frame = viewerInput.time * 0.06 + this.initialFrame + frameOffset;
-        return this.timeline.evaluate(frame);
+    protected abstract createController(random: MotionRandom): T;
+
+    public resetMotion(random: MotionRandom): void {
+        this.random = random;
+        this.controller = this.createController(random);
+        this.frame = 0;
     }
 
-    protected updateModelState(pose: RouteMotionPose, viewerInput: Viewer.ViewerRenderInput): void {
+    public stepMotion(kart?: MotionKart): void {
+        this.controller?.step(kart);
+        this.frame++;
     }
 
-    protected recomputeReference(): void {
-        const initialPose = this.timeline.evaluate(this.initialFrame);
-        const initialRouteYaw = this.alignYaw ? computeRouteYaw(initialPose.tangent) : 0;
-        this.routeYawOffset = this.gobj.rotationY - initialRouteYaw;
-    }
+    protected abstract drawController(controller: T, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void;
 
     public override setEditorTransform(translation: { x: number; y: number; z: number }, rotation: { x: number; y: number; z: number }, scale: { x: number; y: number; z: number }): void {
         super.setEditorTransform(translation, rotation, scale);
-        this.recomputeReference();
-    }
-
-    protected updateModelMatrixFromPose(pose: RouteMotionPose): void {
-        vec3.copy(this.scratchPosition, pose.position);
-        this.scratchPosition[1] += this.extraYOffset;
-        const yaw = this.alignYaw ? computeRouteYaw(pose.tangent) + this.routeYawOffset + this.extraYaw : this.gobj.rotationY + this.extraYaw;
-        computeModelMatrixSRT(
-            this.modelMatrix,
-            this.gobj.scaleX,
-            this.gobj.scaleY,
-            this.gobj.scaleZ,
-            this.gobj.rotationX,
-            yaw,
-            this.gobj.rotationZ,
-            this.scratchPosition[0],
-            this.scratchPosition[1],
-            this.scratchPosition[2],
-        );
-        mat4.mul(this.modelMatrix, posMtx, this.modelMatrix);
+        // The placement feeds the controller (start position, facing, scale): start it over.
+        if (this.random)
+            this.resetMotion(this.random);
     }
 
     public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible)
+        if (!this.visible || !this.controller)
             return;
+        this.firstDrawn = null;
+        this.drawController(this.controller, this.frame, device, renderInstManager, viewerInput);
+    }
 
-        const pose = this.getPose(viewerInput);
-        this.updateModelMatrixFromPose(pose);
-        this.updateModelState(pose, viewerInput);
-        for (const modelInstance of this.modelInstances) {
-            mat4.copy(modelInstance.modelMatrix, this.modelMatrix);
-            modelInstance.prepareToRender(device, renderInstManager, viewerInput);
-        }
+    /** Draws `instance` at a game pose (position plus rotation columns), scaled like the object. */
+    protected drawPose(instance: MDL0ModelInstance, pos: RouteV3, basis: RouteBasis, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput, scale = gobjScale(this.gobj)): void {
+        this.firstDrawn ??= instance;
+        poseMatrix(instance.modelMatrix, pos, basis, scale);
+        mat4.mul(instance.modelMatrix, posMtx, instance.modelMatrix);
+        mat4.copy(this.modelMatrix, instance.modelMatrix);
+        instance.prepareToRender(device, renderInstManager, viewerInput);
+    }
+
+    /** Draws `instance` at `pos` with the object's placed rotation and a yaw override (radians). */
+    protected drawPlaced(instance: MDL0ModelInstance, pos: RouteV3, yaw: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput, scale = gobjScale(this.gobj)): void {
+        this.firstDrawn ??= instance;
+        const g = this.gobj;
+        computeModelMatrixSRT(instance.modelMatrix, scale[0], scale[1], scale[2], g.rotationX, yaw, g.rotationZ, pos[0], pos[1], pos[2]);
+        mat4.mul(instance.modelMatrix, posMtx, instance.modelMatrix);
+        mat4.copy(this.modelMatrix, instance.modelMatrix);
+        instance.prepareToRender(device, renderInstManager, viewerInput);
     }
 }
 
-class RoutedSingleModelRenderer extends RoutedMultiModelRenderer {
-    constructor(public modelInstance: MDL0ModelInstance, gobj: GOBJ, timeline: RouteMotionTimeline, alignYaw: boolean, extraYaw: number = 0, extraYOffset: number = 0, initialFrame: number | null = null) {
-        super([modelInstance], gobj, timeline, alignYaw, extraYaw, extraYOffset, initialFrame);
-    }
-}
+/** Binds one CHR0 clip at a given frame, switching clips only when the name changes. */
+class ClipPlayer {
+    private readonly controller = new AnimationController(60);
+    private boundName: string | null = null;
 
-class RoutedCarRenderer extends RoutedMultiModelRenderer {
-    private readonly lightAnimationController = new AnimationController(60);
-    private readonly leftBlinkPAT0: BRRES.PAT0 | null;
-    private readonly rightBlinkPAT0: BRRES.PAT0 | null;
-    private boundBlinkPAT0: BRRES.PAT0 | null = null;
-
-    constructor(
-        private readonly lightInstance: MDL0ModelInstance,
-        modelInstances: MDL0ModelInstance[],
-        rres: BRRES.RRES,
-        gobj: GOBJ,
-        timeline: RouteMotionTimeline,
-        initialFrame: number,
-    ) {
-        super(modelInstances, gobj, timeline, true, 0, 0, initialFrame);
-        this.leftBlinkPAT0 = getRresPat0(rres, 'K_car_light_left');
-        this.rightBlinkPAT0 = getRresPat0(rres, 'K_car_light');
+    constructor(private readonly instance: MDL0ModelInstance, private readonly rres: BRRES.RRES) {
     }
 
-    protected override updateModelState(pose: RouteMotionPose, viewerInput: Viewer.ViewerRenderInput): void {
-        this.lightAnimationController.setTimeInMilliseconds(viewerInput.time);
-        let nextPat0: BRRES.PAT0 | null = null;
-        if (pose.fromPointSetting1 === 1)
-            nextPat0 = this.leftBlinkPAT0;
-        else if (pose.fromPointSetting1 === 2)
-            nextPat0 = this.rightBlinkPAT0;
-
-        if (this.boundBlinkPAT0 !== nextPat0) {
-            this.lightInstance.bindPAT0(nextPat0 !== null ? this.lightAnimationController : null, nextPat0);
-            this.boundBlinkPAT0 = nextPat0;
-        }
-    }
-}
-
-class RoutedCrabRenderer extends RoutedSingleModelRenderer {
-    private readonly animationController = new AnimationController(60);
-    private readonly waitCHR0: BRRES.CHR0 | null;
-    private readonly walkCHR0: BRRES.CHR0 | null;
-    private boundCHR0: BRRES.CHR0 | null = null;
-    private readonly animationScale: number;
-
-    constructor(modelInstance: MDL0ModelInstance, rres: BRRES.RRES, gobj: GOBJ, timeline: RouteMotionTimeline) {
-        super(modelInstance, gobj, timeline, true, gobj.objectArg1 === 0 ? -Math.PI / 2 : Math.PI / 2);
-        this.waitCHR0 = getRresChr0(rres, 'wait');
-        this.walkCHR0 = getRresChr0(rres, gobj.objectArg1 === 0 ? 'walk_l' : 'walk_r');
-        this.animationScale = Math.max(0.35, Math.min(3, gobj.objectArg0 / 10));
-    }
-
-    protected override updateModelState(pose: RouteMotionPose, viewerInput: Viewer.ViewerRenderInput): void {
-        this.animationController.setTimeInFrames(viewerInput.time * 0.06 * this.animationScale);
-        const nextChr0 = pose.moving ? this.walkCHR0 : this.waitCHR0;
-        if (this.boundCHR0 !== nextChr0 && nextChr0 !== null) {
-            this.modelInstance.bindCHR0(this.animationController, nextChr0);
-            this.boundCHR0 = nextChr0;
-        }
-    }
-}
-
-class RoutedKuriboRenderer extends RoutedSingleModelRenderer {
-    private readonly animationController = new AnimationController(60);
-    private readonly walkForwardCHR0: BRRES.CHR0 | null;
-    private readonly walkBackwardCHR0: BRRES.CHR0 | null;
-    private boundCHR0: BRRES.CHR0 | null = null;
-    private readonly animationScale: number;
-
-    constructor(modelInstance: MDL0ModelInstance, rres: BRRES.RRES, gobj: GOBJ, timeline: RouteMotionTimeline) {
-        super(modelInstance, gobj, timeline, true);
-        this.walkForwardCHR0 = getRresChr0(rres, 'walk_l');
-        this.walkBackwardCHR0 = getRresChr0(rres, 'walk_r');
-        this.animationScale = Math.max(0.25, Math.min(4, gobj.objectArg2 > 0 ? gobj.objectArg2 / 30 : 1));
-    }
-
-    protected override updateModelState(pose: RouteMotionPose, viewerInput: Viewer.ViewerRenderInput): void {
-        this.animationController.setTimeInFrames(viewerInput.time * 0.06 * this.animationScale);
-        const forward = pose.fromIndex <= pose.pointIndex;
-        const nextChr0 = forward ? this.walkForwardCHR0 : this.walkBackwardCHR0;
-        if (this.boundCHR0 !== nextChr0 && nextChr0 !== null) {
-            this.modelInstance.bindCHR0(this.animationController, nextChr0);
-            this.boundCHR0 = nextChr0;
-        }
-    }
-}
-
-class RoutedDossunRenderer extends RoutedSingleModelRenderer {
-    private readonly animationController = new AnimationController(60);
-    private readonly wakeUpCHR0: BRRES.CHR0 | null;
-    private readonly pat0: BRRES.PAT0 | null;
-    private readonly mode: number;
-    private readonly liftHeight: number;
-    private readonly startDelayFrames: number;
-
-    constructor(modelInstance: MDL0ModelInstance, rres: BRRES.RRES, gobj: GOBJ, timeline: RouteMotionTimeline, startDelayFrames: number = 0) {
-        super(modelInstance, gobj, timeline, gobj.objectArg1 !== 3);
-        this.wakeUpCHR0 = getRresChr0(rres, 'wake_up');
-        this.pat0 = getRresPat0(rres, 'dossun');
-        this.mode = gobj.objectArg1;
-        this.liftHeight = Math.max(220, gobj.objectArg0 * 6);
-        this.startDelayFrames = startDelayFrames;
-        if (this.pat0 !== null)
-            this.modelInstance.bindPAT0(this.animationController, this.pat0);
-        if (this.wakeUpCHR0 !== null)
-            this.modelInstance.bindCHR0(this.animationController, this.wakeUpCHR0);
-    }
-
-    protected override getPose(viewerInput: Viewer.ViewerRenderInput, frameOffset = 0): RouteMotionPose {
-        const elapsedFrames = viewerInput.time * 0.06 + frameOffset;
-        if (elapsedFrames < this.startDelayFrames)
-            return this.timeline.evaluate(this.initialFrame);
-        return this.timeline.evaluate(elapsedFrames - this.startDelayFrames + this.initialFrame);
-    }
-
-    protected override updateModelState(pose: RouteMotionPose, viewerInput: Viewer.ViewerRenderInput): void {
-        this.animationController.setTimeInMilliseconds(viewerInput.time);
-        if (this.mode !== 1 || pose.waitFrames <= 0)
-            return;
-
-        const downFrames = Math.min(18, pose.waitFrames);
-        const upFrames = Math.min(20, Math.max(0, pose.waitFrames - downFrames));
-        const flatFrames = Math.max(0, pose.waitFrames - downFrames - upFrames);
-        let lift = this.liftHeight;
-        if (pose.phaseInWaitFrames <= downFrames) {
-            const t = downFrames > 0 ? pose.phaseInWaitFrames / downFrames : 1;
-            lift = this.liftHeight * (1 - t);
-        } else if (pose.phaseInWaitFrames <= downFrames + flatFrames) {
-            lift = 0;
-        } else {
-            const t = upFrames > 0 ? (pose.phaseInWaitFrames - downFrames - flatFrames) / upFrames : 1;
-            lift = this.liftHeight * t;
-        }
-        this.modelMatrix[13] += lift * scaleFactor;
-    }
-}
-
-class RoutedDossunPairRenderer extends GobjPreviewRenderer {
-    private readonly animationController = new AnimationController(60);
-    private readonly pat0: BRRES.PAT0 | null;
-    private readonly wakeUpCHR0: BRRES.CHR0 | null;
-    private readonly scratchPosition = vec3.create();
-    private readonly splitAxis = vec3.create();
-    private readonly point0 = vec3.create();
-    private readonly point1 = vec3.create();
-    private readonly point2 = vec3.create();
-    private readonly initialTangent = vec3.create();
-    private readonly splitDistance: number;
-    private readonly liftHeight: number;
-    private readonly phase0Frames: number;
-    private readonly phase1Frames: number;
-    private readonly phase2Frames: number;
-    private readonly phase3Frames: number;
-    private readonly cycleFrames: number;
-    private routeYawOffset = 0;
-
-    constructor(
-        private readonly modelInstances: MDL0ModelInstance[],
-        rres: BRRES.RRES,
-        gobj: GOBJ,
-        route: POTIRoute,
-        private readonly startDelayFrames: number,
-        sleepFrames: number,
-    ) {
-        super(gobj);
-
-        const p0 = route.points[0];
-        const p1 = route.points[1] ?? route.points[0];
-        const p2 = route.points[2] ?? route.points[route.points.length - 1] ?? route.points[0];
-        getRoutePointPosition(this.point0, p0);
-        getRoutePointPosition(this.point1, p1);
-        getRoutePointPosition(this.point2, p2);
-        vec3.sub(this.initialTangent, this.point1, this.point0);
-        if (vec3.length(this.initialTangent) > 0.0001)
-            vec3.normalize(this.initialTangent, this.initialTangent);
-        else
-            vec3.copy(this.initialTangent, defaultRouteTangent);
-
-        const routeSpeed = Math.max(1, gobj.objectArg0);
-        this.phase0Frames = Math.max(1, vec3.distance(this.point0, this.point1) / routeSpeed);
-        this.phase1Frames = Math.max(1, vec3.distance(this.point1, this.point2) / routeSpeed);
-        this.phase2Frames = Math.max(12, sleepFrames);
-        this.phase3Frames = Math.max(1, vec3.distance(this.point2, this.point0) / routeSpeed);
-        this.cycleFrames = this.phase0Frames + this.phase1Frames + this.phase2Frames + this.phase3Frames;
-
-        const rawSplitAxis = vec3.fromValues(Math.cos(gobj.rotationY), 0, -Math.sin(gobj.rotationY));
-        if (vec3.length(rawSplitAxis) > 0.0001)
-            vec3.normalize(this.splitAxis, rawSplitAxis);
-        else
-            vec3.set(this.splitAxis, 1, 0, 0);
-
-        this.splitDistance = Math.max(1200, Math.min(4000, vec3.distance(this.point1, this.point2) * 0.25));
-        this.liftHeight = Math.max(220, gobj.objectArg0 * 6);
-        this.recomputeReference();
-
-        this.pat0 = getRresPat0(rres, 'dossun');
-        this.wakeUpCHR0 = getRresChr0(rres, 'wake_up');
-        for (const modelInstance of this.modelInstances) {
-            if (this.pat0 !== null)
-                modelInstance.bindPAT0(this.animationController, this.pat0);
-            if (this.wakeUpCHR0 !== null)
-                modelInstance.bindCHR0(this.animationController, this.wakeUpCHR0);
-        }
-    }
-
-    public override getModelInstances(): MDL0ModelInstance[] {
-        return this.modelInstances;
-    }
-
-    private recomputeReference(): void {
-        this.routeYawOffset = this.gobj.rotationY - computeRouteYaw(this.initialTangent);
-    }
-
-    public override setEditorTransform(translation: { x: number; y: number; z: number }, rotation: { x: number; y: number; z: number }, scale: { x: number; y: number; z: number }): void {
-        super.setEditorTransform(translation, rotation, scale);
-        this.recomputeReference();
-    }
-
-    public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible)
-            return;
-
-        this.animationController.setTimeInMilliseconds(viewerInput.time);
-
-        const elapsedFrames = viewerInput.time * 0.06;
-        let cycleFrame = 0;
-        if (elapsedFrames >= this.startDelayFrames)
-            cycleFrame = positiveMod(elapsedFrames - this.startDelayFrames, this.cycleFrames);
-
-        let center = this.point0;
-        let splitT = 0;
-        let activeLiftT = 1;
-
-        if (cycleFrame < this.phase0Frames) {
-            const t = cycleFrame / this.phase0Frames;
-            center = vec3.lerp(vec3.create(), this.point0, this.point1, t);
-        } else if (cycleFrame < this.phase0Frames + this.phase1Frames) {
-            const t = (cycleFrame - this.phase0Frames) / this.phase1Frames;
-            center = vec3.lerp(vec3.create(), this.point1, this.point2, t);
-            splitT = easeInOutSine(t);
-        } else if (cycleFrame < this.phase0Frames + this.phase1Frames + this.phase2Frames) {
-            center = this.point2;
-            splitT = 1;
-            const waitFrame = cycleFrame - this.phase0Frames - this.phase1Frames;
-            const downFrames = Math.min(18, this.phase2Frames);
-            const upFrames = Math.min(20, Math.max(0, this.phase2Frames - downFrames));
-            const flatFrames = Math.max(0, this.phase2Frames - downFrames - upFrames);
-            if (waitFrame <= downFrames) {
-                activeLiftT = 1 - (downFrames > 0 ? waitFrame / downFrames : 1);
-            } else if (waitFrame <= downFrames + flatFrames) {
-                activeLiftT = 0;
-            } else {
-                const t = upFrames > 0 ? (waitFrame - downFrames - flatFrames) / upFrames : 1;
-                activeLiftT = t;
+    public play(name: string | null, frame: number): void {
+        if (name !== null && name !== this.boundName) {
+            const chr0 = getRresChr0(this.rres, name);
+            if (chr0 !== null)
+                this.instance.bindCHR0(this.controller, chr0);
+            if (name === 'bombCore') {
+                this.instance.bindSRT0(this.controller, getRresSrt0(this.rres, name));
+                this.instance.bindCLR0(this.controller, this.rres.clr0.find(c => c.name === 'bombCoreRed') ?? null);
             }
-        } else {
-            const t = (cycleFrame - this.phase0Frames - this.phase1Frames - this.phase2Frames) / this.phase3Frames;
-            center = vec3.lerp(vec3.create(), this.point2, this.point0, t);
-            splitT = 1 - easeInOutSine(t);
+            this.boundName = name;
         }
+        this.controller.setTimeInFrames(frame);
+    }
+}
 
-        const splitOffset = this.splitDistance * splitT;
-        const yaw = cycleFrame < this.phase0Frames
-            ? computeRouteYaw(this.initialTangent) + this.routeYawOffset
-            : computeRouteYaw(this.initialTangent) + Math.PI + this.routeYawOffset;
-        const cameraSide = vec3.dot(
-            vec3.sub(vec3.create(), vec3.fromValues(viewerInput.camera.worldMatrix[12], viewerInput.camera.worldMatrix[13], viewerInput.camera.worldMatrix[14]), center),
-            this.splitAxis,
-        );
-        const activeSign = cameraSide >= 0 ? 1 : -1;
-        const signs = [-1, 1];
+type HighwayCarKind = 'car' | 'truck' | 'bomb';
+
+/** Moonview Highway traffic: car_body, kart_truck, K_bomb_car, K_bomb_car1 (ObjCarTGE). */
+class HighwayCarRenderer extends GameMotionRenderer<CarTgeController> {
+    private readonly lightController = new AnimationController(60);
+    private readonly keyClip: ClipPlayer | null;
+    private keyFrame = 0;
+    private lastFrame = 0;
+    private readonly blinkLeft: string;
+    private readonly blinkRight: string;
+    private boundBlinker: string | null = null;
+    private blinkerSince = 0;
+
+    constructor(
+        gobj: GOBJ,
+        private readonly kind: HighwayCarKind,
+        private readonly rail: Rail,
+        private readonly floor: FloorProbe | null,
+        private readonly bodyInstances: MDL0ModelInstance[],
+        private readonly lightInstance: MDL0ModelInstance | null,
+        private readonly rres: BRRES.RRES,
+        private readonly collisionRadius: number,
+        private readonly blast: { instance: MDL0ModelInstance; clip: ClipPlayer } | null,
+    ) {
+        const extra = lightInstance ?? blast?.instance;
+        super(gobj, extra ? [...bodyInstances, extra] : bodyInstances);
+        const key = bodyInstances.find(instance => instance.mdl0Model.mdl0.name === 'Kbomneji');
+        this.keyClip = key ? new ClipPlayer(key, rres) : null;
+        this.blinkLeft = kind === 'truck' ? 'K_truck_light_left' : 'K_car_light_left';
+        this.blinkRight = kind === 'truck' ? 'K_truck_light_right' : 'K_car_light';
+    }
+
+    protected createController(): CarTgeController {
+        this.boundBlinker = null;
+        this.keyFrame = this.lastFrame = 0;
+        return new CarTgeController(this.rail, {
+            kind: this.kind, settings: gobjSettings(this.gobj), scaleZ: this.gobj.scaleZ, floor: this.floor,
+            scaleX: this.gobj.scaleX, collisionRadius: this.collisionRadius,
+        });
+    }
+
+    protected drawController(car: CarTgeController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const { pos, basis } = this.livePose ?? car;
+        const scale = this.livePose?.scale ?? car.reviveScale ?? gobjScale(this.gobj);
+        if (this.blast) {
+            const age = this.livePose?.frame ?? car.bombFrame;
+            // PAL freezes the wind-up key through the blast and the whole revival.
+            this.keyFrame += Math.max(0, frame - this.lastFrame - Math.max(0, age));
+            this.lastFrame = frame;
+            this.keyClip?.play('Kbomneji', this.keyFrame);
+            this.particleStates[0] = age < 0 ? undefined : 'off';
+            if (CarTgeController.blasting(age)) {
+                // 0x806D9D9C uses the same fixed scale for bombCore and rk_bombHei.
+                const size = 1250 / 900;
+                this.particleStates[0] = 'rk_bombHei';
+                this.blast.clip.play('bombCore', age);
+                this.drawPose(this.blast.instance, pos, basis, device, renderInstManager, viewerInput, [size, size, size]);
+                return;
+            }
+            if (CarTgeController.hidden(age))
+                return;
+        }
+        for (const instance of this.bodyInstances)
+            this.drawPose(instance, pos, basis, device, renderInstManager, viewerInput, scale);
+        if (this.lightInstance === null || car.blinker === 'off') {
+            this.boundBlinker = null;
+            return;
+        }
+        if (car.blinker !== this.boundBlinker) {
+            // HighwayManager starts both the pattern and texture transform (0x806D469C, 0x806D4930).
+            const name = car.blinker === 'left' ? this.blinkLeft : this.blinkRight;
+            this.lightInstance.bindPAT0(this.lightController, getRresPat0(this.rres, name));
+            this.lightInstance.bindSRT0(this.lightController, getRresSrt0(this.rres, name));
+            this.boundBlinker = car.blinker;
+            this.blinkerSince = frame;
+        }
+        this.lightController.setTimeInFrames(frame - this.blinkerSince);
+        this.drawPose(this.lightInstance, pos, basis, device, renderInstManager, viewerInput, scale);
+    }
+}
+
+/** Coconut Mall's parked-and-reversing cars (ObjCarA: CarA1, CarA2, CarA3). */
+class CoconutMallCarRenderer extends GameMotionRenderer<CarAController> {
+    private readonly wheelController = new AnimationController(60);
+
+    constructor(gobj: GOBJ, private readonly rail: Rail, instances: MDL0ModelInstance[], wheels: BRRES.SRT0 | null) {
+        super(gobj, instances);
+        if (wheels !== null)
+            for (const instance of instances)
+                instance.bindSRT0(this.wheelController, wheels);
+    }
+
+    protected createController(): CarAController {
+        return new CarAController(this.rail, { settings: gobjSettings(this.gobj) });
+    }
+
+    protected drawController(car: CarAController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        this.wheelController.setTimeInFrames(car.wheelFrame);
+        for (const instance of this.modelInstances)
+            this.drawPose(instance, car.pos, car.basis, device, renderInstManager, viewerInput);
+    }
+}
+
+class RouteCritterRenderer<T extends RoutedPose & { step(): void; anim?: AnimState; scale?: RouteV3 }> extends GameMotionRenderer<T> {
+    private readonly clips: ClipPlayer[];
+
+    constructor(gobj: GOBJ, instances: MDL0ModelInstance[], rres: BRRES.RRES, private readonly create: (gobj: GOBJ, random: MotionRandom) => T) {
+        super(gobj, instances);
+        this.clips = instances.map((instance) => new ClipPlayer(instance, rres));
+    }
+
+    protected createController(random: MotionRandom): T {
+        return this.create(this.gobj, random);
+    }
+
+    protected drawController(critter: T, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        if (this.livePose && (critter instanceof CataquackController || critter instanceof KuriboController)) {
+            const { pos, basis, scale, state, frame } = this.livePose;
+            const clip = critter instanceof KuriboController ? (state ? 'walk_r' : 'walk_l') : (state ? 'throw' : 'walk');
+            this.clips[0].play(clip, frame);
+            this.drawPose(this.modelInstances[0], pos, basis, device, renderInstManager, viewerInput, scale);
+            return;
+        }
+        if (!critter.visible)
+            return;
+        if (critter instanceof PenguinController)
+            this.particleStates[0] = critter.anim.name === 'slider' ? undefined : 'off';
+        else if (critter instanceof CrabController)
+            this.particleStates[0] = critter.anim.name === 'wait' ? 'off' : undefined;
+        else if (critter instanceof MoleController)
+            this.particleStates[0] = critter.anim.name === 'jump' ? 'rk_choropuJump' : undefined;
         for (let i = 0; i < this.modelInstances.length; i++) {
-            const sign = signs[i] ?? 1;
-            vec3.scaleAndAdd(this.scratchPosition, center, this.splitAxis, splitOffset * sign);
-            const lift = this.liftHeight * (sign === activeSign ? activeLiftT : 1);
-            computeModelMatrixSRT(
-                this.modelMatrix,
-                this.gobj.scaleX,
-                this.gobj.scaleY,
-                this.gobj.scaleZ,
-                this.gobj.rotationX,
-                yaw,
-                this.gobj.rotationZ,
-                this.scratchPosition[0],
-                this.scratchPosition[1] + lift,
-                this.scratchPosition[2],
-            );
-            mat4.mul(this.modelMatrix, posMtx, this.modelMatrix);
-            mat4.copy(this.modelInstances[i].modelMatrix, this.modelMatrix);
-            this.modelInstances[i].prepareToRender(device, renderInstManager, viewerInput);
+            if (critter.anim !== undefined)
+                this.clips[i].play(critter.anim.name, critter.anim.frame);
+            this.drawPose(this.modelInstances[i], critter.pos, critter.basis, device, renderInstManager, viewerInput, critter.scale);
         }
     }
 }
 
-function easeInOutSine(t: number): number {
-    return 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, t)));
+class MushroomRenderer extends GameMotionRenderer<MushroomController> {
+    protected createController(): MushroomController {
+        const g = this.gobj;
+        return new MushroomController(g.objectId === 0x1f6, gobjPosition(g), [g.rotationX, g.rotationY, g.rotationZ], gobjScale(g), gobjSettings(g));
+    }
+
+    protected drawController(controller: MushroomController, frame: number, device: GfxDevice, manager: GfxRenderInstManager, input: Viewer.ViewerRenderInput): void {
+        const { pos, basis, scale } = this.livePose ?? controller;
+        const [stem, cap] = this.modelInstances;
+        this.drawPose(cap, pos, basis, device, manager, input, scale);
+        this.drawPose(stem, gobjPosition(this.gobj), this.gobj.objectId === 0x1f6 ? basis : gobjBasis(this.gobj), device, manager, input);
+    }
 }
 
-class RoutedItemboxGroupRenderer extends GobjPreviewRenderer {
-    private readonly scratchPosition = vec3.create();
-
-    constructor(
-        gobj: GOBJ,
-        private readonly timeline: RouteMotionTimeline,
-        private readonly primaryInstances: MDL0ModelInstance[],
-        private readonly phaseFrameStep: number,
-        private readonly yOffset: number,
-        private readonly startDelayFrames: number = 0,
-    ) {
-        super(gobj);
-        this.recomputeReference();
+// ObjectPylon motion and neighbor contacts run in Kinoko. PAL 0x8082D044 hides state 2.
+class PylonRenderer extends GameMotionRenderer<MotionController> {
+    protected createController(): MotionController {
+        return { step() {} };
     }
 
-    public override getModelInstances(): MDL0ModelInstance[] {
-        return [...this.primaryInstances];
+    protected drawController(_controller: MotionController, _frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const pose = this.livePose;
+        if (!pose)
+            this.drawPlaced(this.modelInstances[0], gobjPosition(this.gobj), this.gobj.rotationY, device, renderInstManager, viewerInput);
+        else if (pose.state !== 2)
+            this.drawPose(this.modelInstances[0], pose.pos, pose.basis, device, renderInstManager, viewerInput, pose.scale);
+    }
+}
+
+class RingRenderer extends GameMotionRenderer<RingController> {
+    private readonly clock = new AnimationController(60);
+    private phase = -1;
+
+    constructor(gobj: GOBJ, instance: MDL0ModelInstance, private readonly rres: BRRES.RRES, private readonly name: string) {
+        super(gobj, [instance]);
+        instance.bindCLR0(null, null);
     }
 
-    private recomputeReference(): void {
+    protected createController(): RingController {
+        return new RingController(gobjSettings(this.gobj), gobjPosition(this.gobj), gobjBasis(this.gobj));
     }
 
-    public override setEditorTransform(translation: { x: number; y: number; z: number }, rotation: { x: number; y: number; z: number }, scale: { x: number; y: number; z: number }): void {
-        super.setEditorTransform(translation, rotation, scale);
-        this.recomputeReference();
-    }
-
-    public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible)
+    protected drawController(ring: RingController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        if (!ring.visible)
             return;
+        const model = this.modelInstances[0];
+        if (this.phase !== ring.phase) {
+            this.phase = ring.phase;
+            const name = this.name + (ring.phase === 1 ? '_Roop' : '_Fin');
+            const clip = ring.phase > 0 ? this.rres.clr0.find(c => c.name === name) : null;
+            model.bindCLR0(clip ? this.clock : null, clip ?? null);
+        }
+        this.clock.setTimeInFrames(ring.timer + (ring.phase >= 3 ? this.gobj.objectArg3 + 1 : 0));
+        this.drawPose(model, ring.pos, ring.basis, device, renderInstManager, viewerInput);
+    }
+}
 
-        const baseFrame = viewerInput.time * 0.06 - this.startDelayFrames;
-        for (let i = 0; i < this.primaryInstances.length; i++) {
-            const localFrame = baseFrame - i * this.phaseFrameStep;
-            if (localFrame < 0)
+class RouteGroupRenderer extends GameMotionRenderer<MovingGroup> {
+    private readonly clips: ClipPlayer[];
+
+    constructor(gobj: GOBJ, instances: MDL0ModelInstance[], rres: BRRES.RRES, private readonly create: (gobj: GOBJ, random: MotionRandom) => MovingGroup) {
+        super(gobj, instances);
+        this.clips = instances.map(instance => new ClipPlayer(instance, rres));
+    }
+
+    protected createController(random: MotionRandom): MovingGroup {
+        return this.create(this.gobj, random);
+    }
+
+    protected drawController(group: MovingGroup, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        for (let i = 0; i < group.parts.length; i++) {
+            const part = group.parts[i];
+            if (!part.visible) {
+                this.particleStates[i] = 'hidden';
                 continue;
-
-            const pose = this.timeline.evaluate(localFrame);
-            vec3.copy(this.scratchPosition, pose.position);
-            this.scratchPosition[1] += this.yOffset;
-            computeModelMatrixSRT(
-                this.modelMatrix,
-                this.gobj.scaleX,
-                this.gobj.scaleY,
-                this.gobj.scaleZ,
-                this.gobj.rotationX,
-                this.gobj.rotationY,
-                this.gobj.rotationZ,
-                this.scratchPosition[0],
-                this.scratchPosition[1],
-                this.scratchPosition[2],
-            );
-            mat4.mul(this.modelMatrix, posMtx, this.modelMatrix);
-
-            const primary = this.primaryInstances[i];
-            mat4.copy(primary.modelMatrix, this.modelMatrix);
-            primary.prepareToRender(device, renderInstManager, viewerInput);
+            }
+            if (group instanceof VolcanoController)
+                this.particleStates[i] = group.parts[i].landed ? 'rk_volcBrk' : undefined;
+            else if (group instanceof RollingController)
+                this.particleStates[i] = i === 1 ? 'rk_koopaBall' : 'off';
+            else if (group instanceof WigglerController)
+                this.particleStates[i] = i !== 0 ? 'off' : part.anim?.name === 'head_wait2' ? 'rk_hanaPun' : 'rk_hanaBlow';
+            if (part.anim)
+                this.clips[i].play(part.anim.name, part.anim.frame);
+            this.drawPose(this.modelInstances[i], part.pos, part.basis, device, renderInstManager, viewerInput, part.scale);
         }
     }
 }
 
-class RoutedSinItemboxRenderer extends GobjPreviewRenderer {
-    private readonly scratchPosition = vec3.create();
+// The ship steps the shots together. Each target keeps its own editor index and effect origin.
+class HeyhoBallRenderer extends MultiObjectRenderer {
+    public ball?: HeyhoBallController;
+    public firstDrawn: MDL0ModelInstance | null = null;
+    private readonly blink = new AnimationController(60);
+    private readonly blast: ClipPlayer;
 
-    constructor(
-        public modelInstance: MDL0ModelInstance,
-        gobj: GOBJ,
-        private readonly timeline: RouteMotionTimeline,
-        private readonly cycleFrames: number,
-        private readonly startDelayFrames: number,
-        private readonly yOffset: number,
-    ) {
-        super(gobj);
-        this.recomputeReference();
+    constructor(gobj: GOBJ, shell: MDL0ModelInstance, core: MDL0ModelInstance, rres: BRRES.RRES, bomb: BRRES.RRES) {
+        super([shell, core], gobj);
+        shell.bindCLR0(this.blink, rres.clr0.find(c => c.name === 'HeyhoBallGBA_blink') ?? null);
+        this.blast = new ClipPlayer(core, bomb);
     }
 
-    public override getModelInstances(): MDL0ModelInstance[] {
-        return [this.modelInstance];
-    }
-
-    private evaluatePath(frame: number): RoutePathSample {
-        if (frame < this.startDelayFrames)
-            return this.timeline.samplePath(0);
-
-        const localFrame = positiveMod(frame - this.startDelayFrames, this.cycleFrames);
-        const phase = localFrame / this.cycleFrames;
-        const forwardRatio = this.timeline.route.setting2 === 1 ? 0.5 : 0.65;
-        if (phase < forwardRatio) {
-            return this.timeline.samplePath(easeInOutSine(phase / Math.max(0.0001, forwardRatio)));
-        }
-
-        const sample = this.timeline.samplePath(1 - easeInOutSine((phase - forwardRatio) / Math.max(0.0001, 1 - forwardRatio)));
-        sample.tangent = vec3.scale(vec3.create(), sample.tangent, -1);
-        return sample;
-    }
-
-    private recomputeReference(): void {
-    }
-
-    public override setEditorTransform(translation: { x: number; y: number; z: number }, rotation: { x: number; y: number; z: number }, scale: { x: number; y: number; z: number }): void {
-        super.setEditorTransform(translation, rotation, scale);
-        this.recomputeReference();
-    }
-
-    public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible)
+    public override prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const ball = this.ball;
+        this.firstDrawn = null;
+        this.particleStates[0] = ball?.effect ?? 'off';
+        if (!this.visible || !ball?.visible)
             return;
 
-        const sample = this.evaluatePath(viewerInput.time * 0.06);
-        vec3.copy(this.scratchPosition, sample.position);
-        this.scratchPosition[1] += this.yOffset;
-        computeModelMatrixSRT(
-            this.modelMatrix,
-            this.gobj.scaleX,
-            this.gobj.scaleY,
-            this.gobj.scaleZ,
-            this.gobj.rotationX,
-            this.gobj.rotationY,
-            this.gobj.rotationZ,
-            this.scratchPosition[0],
-            this.scratchPosition[1],
-            this.scratchPosition[2],
-        );
-        mat4.mul(this.modelMatrix, posMtx, this.modelMatrix);
-        mat4.copy(this.modelInstance.modelMatrix, this.modelMatrix);
-        this.modelInstance.prepareToRender(device, renderInstManager, viewerInput);
+        const exploding = ball.state === 'blast';
+        const model = this.firstDrawn = this.modelInstances[exploding ? 1 : 0];
+        mat4.translate(this.modelMatrix, posMtx, ball.input.pos);
+        if (exploding) {
+            const scale = 1500 / 900;
+            mat4.scale(this.modelMatrix, this.modelMatrix, [scale, scale, scale]);
+            mat4.copy(model.modelMatrix, this.modelMatrix);
+            this.blast.play('bombCore', ball.frame);
+        } else {
+            this.blink.setTimeInFrames(ball.blinkFrame);
+            const g = this.gobj;
+            computeModelMatrixSRT(model.modelMatrix, g.scaleX, g.scaleY, g.scaleZ, g.rotationX, g.rotationY, g.rotationZ, ...ball.pos);
+            mat4.mul(model.modelMatrix, posMtx, model.modelMatrix);
+        }
+        model.prepareToRender(device, renderInstManager, viewerInput);
     }
 }
 
-class RoutedItemboxLineRenderer extends GobjPreviewRenderer {
-    private readonly scratchPosition = vec3.create();
+/** Ships and balloons cruising a route (ObjFloating, ObjHeyhoShip, ObjShip64). */
+class RouteCruiserRenderer extends GameMotionRenderer<FloatingController | HeyhoShipController | Ship64Controller> {
+    constructor(gobj: GOBJ, instances: MDL0ModelInstance[], private readonly create: (gobj: GOBJ) => FloatingController | HeyhoShipController | Ship64Controller) {
+        super(gobj, instances);
+    }
+
+    protected createController(): FloatingController | HeyhoShipController | Ship64Controller {
+        return this.create(this.gobj);
+    }
+
+    protected drawController(ship: FloatingController | HeyhoShipController | Ship64Controller, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const placed = ship instanceof FloatingController && !ship.turns;
+        for (const instance of this.modelInstances) {
+            if (placed)
+                this.drawPlaced(instance, ship.pos, this.gobj.rotationY, device, renderInstManager, viewerInput);
+            else
+                this.drawPose(instance, ship.pos, ship.basis, device, renderInstManager, viewerInput);
+        }
+    }
+}
+
+type ThwompController = DossunNormalController | DossunSyuukaiController | DossunYokoMoveController | DossunTsuibiController;
+
+/** Thwomps (dossunc): stomping in place, patrolling a route, gliding, or the chasing pair. */
+class ThwompRenderer extends GameMotionRenderer<ThwompController> {
+    private readonly patControllers: AnimationController[];
+    private readonly patFrames: number;
+    private readonly wakeClock = new AnimationController(60);
+    private readonly wakeFrames: number;
+
+    constructor(gobj: GOBJ, instances: MDL0ModelInstance[], rres: BRRES.RRES, private readonly rail: Rail | null, private readonly floor: FloorProbe | null) {
+        super(gobj, instances);
+        const pat0 = getRresPat0(rres, 'dossun');
+        const wake = getRresChr0(rres, 'wake_up');
+        this.wakeFrames = wake?.duration ?? 0;
+        if (wake && (gobj.objectId === 0x162 || (rail && gobj.objectArg1 === 3)))
+            instances[0].bindCHR0(this.wakeClock, wake);
+        this.patFrames = pat0 !== null ? pat0.duration : 1;
+        this.patControllers = instances.map((instance) => {
+            const controller = new AnimationController(60);
+            if (pat0 !== null)
+                instance.bindPAT0(controller, pat0);
+            return controller;
+        });
+    }
+
+    protected createController(): ThwompController {
+        const options = { settings: gobjSettings(this.gobj), position: gobjPosition(this.gobj), yaw: this.gobj.rotationY, floor: this.floor, patFrames: this.patFrames };
+        const type = this.gobj.objectArg1;
+        if (this.rail !== null && type === 1)
+            return new DossunSyuukaiController(this.rail, options);
+        if (this.rail !== null && type === 2)
+            return new DossunTsuibiController(this.rail, options);
+        if (this.gobj.objectId === 0x162 || (this.rail !== null && type === 3))
+            return new DossunYokoMoveController(this.rail, { ...options, wakeFrames: this.wakeFrames });
+        return new DossunNormalController(options);
+    }
+
+    protected drawController(thwomp: ThwompController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const bodies = thwomp instanceof DossunTsuibiController ? thwomp.bodies : [thwomp.body];
+        if (thwomp instanceof DossunYokoMoveController)
+            this.wakeClock.setTimeInFrames(thwomp.wakeFrame);
+        for (let i = 0; i < this.modelInstances.length && i < bodies.length; i++) {
+            const body = bodies[i];
+            this.particleStates[i] = body.stomping === 'grounded' ? 'rk_dossun' : 'off';
+            this.patControllers[i].setTimeInFrames(body.patFrame ?? 0);
+            this.drawPlaced(this.modelInstances[i], body.pos, body.yaw, device, renderInstManager, viewerInput);
+        }
+    }
+}
+
+class ItemboxRenderer extends GameMotionRenderer<ItemboxController> {
+    constructor(gobj: GOBJ, instance: MDL0ModelInstance, private readonly create: (gobj: GOBJ) => ItemboxController) {
+        super(gobj, [instance]);
+    }
+
+    protected createController(): ItemboxController {
+        return this.create(this.gobj);
+    }
+
+    protected drawController(box: ItemboxController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        if (box.visible)
+            this.drawPlaced(this.modelInstances[0], box.drawPos, this.gobj.rotationY, device, renderInstManager, viewerInput, box.scale);
+    }
+}
+
+/** Item boxes and wooden crates released onto a conveyor. */
+class ConveyorItemboxRenderer extends GameMotionRenderer<ItemboxWController> {
+    constructor(gobj: GOBJ, instances: MDL0ModelInstance[], private readonly rail: Rail, private readonly kind: 'itembox' | 'woodbox', private readonly radius: number) {
+        super(gobj, instances);
+    }
+
+    protected createController(): ItemboxWController {
+        const scale = this.kind === 'woodbox' ? this.gobj.scaleX : ITEMBOX_SCALE[0];
+        return new ItemboxWController(this.rail, gobjSettings(this.gobj), this.kind, this.radius * scale);
+    }
+
+    protected drawController(conveyor: ItemboxWController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        for (let i = 0; i < conveyor.boxes.length && i < this.modelInstances.length; i++) {
+            const box = conveyor.boxes[i];
+            if (box.active)
+                this.drawPlaced(this.modelInstances[i], box.pos, this.gobj.rotationY, device, renderInstManager, viewerInput, this.kind === 'itembox' ? ITEMBOX_SCALE : undefined);
+        }
+    }
+}
+
+/** Toad's Factory press line (w_itemboxline): blocks ride in, the stomper turns them into item boxes. */
+class PressLineRenderer extends GameMotionRenderer<ItemboxLineController> {
+    private readonly pressController = new AnimationController(60);
+    private readonly pressFrames: number;
 
     constructor(
         gobj: GOBJ,
-        private readonly blockTimeline: RouteMotionTimeline,
-        private readonly itemTimeline: RouteMotionTimeline,
         private readonly blockInstances: MDL0ModelInstance[],
         private readonly itemInstances: MDL0ModelInstance[],
         private readonly pressInstance: MDL0ModelInstance,
-        private readonly phaseFrameStep: number,
-        private readonly startDelayFrames: number,
+        pressRres: BRRES.RRES,
+        private readonly rail: Rail,
+        private readonly floor: FloorProbe | null,
     ) {
-        super(gobj);
-        this.recomputeReference();
+        super(gobj, [...blockInstances, ...itemInstances, pressInstance]);
+        const chr0 = getRresChr0(pressRres, 'Press');
+        this.pressFrames = chr0 !== null ? chr0.duration : 1;
+        if (chr0 !== null)
+            pressInstance.bindCHR0(this.pressController, chr0);
     }
 
-    public override getModelInstances(): MDL0ModelInstance[] {
-        return [...this.blockInstances, ...this.itemInstances, this.pressInstance];
+    protected createController(): ItemboxLineController {
+        return new ItemboxLineController(this.rail, gobjSettings(this.gobj), gobjPosition(this.gobj), this.floor, this.pressFrames);
     }
 
-    private recomputeReference(): void {
-    }
-
-    public override setEditorTransform(translation: { x: number; y: number; z: number }, rotation: { x: number; y: number; z: number }, scale: { x: number; y: number; z: number }): void {
-        super.setEditorTransform(translation, rotation, scale);
-        this.recomputeReference();
-    }
-
-    private computePlacementMatrix(position: vec3, yOffset: number): void {
-        vec3.copy(this.scratchPosition, position);
-        this.scratchPosition[1] += yOffset;
-        computeModelMatrixSRT(
-            this.modelMatrix,
-            this.gobj.scaleX,
-            this.gobj.scaleY,
-            this.gobj.scaleZ,
-            this.gobj.rotationX,
-            this.gobj.rotationY,
-            this.gobj.rotationZ,
-            this.scratchPosition[0],
-            this.scratchPosition[1],
-            this.scratchPosition[2],
-        );
-        mat4.mul(this.modelMatrix, posMtx, this.modelMatrix);
-    }
-
-    public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
-        if (!this.visible)
-            return;
-
-        const baseFrame = viewerInput.time * 0.06 - this.startDelayFrames;
-        const blockFrames = Math.max(1, this.blockTimeline.totalFrames);
-        const itemFrames = Math.max(1, this.itemTimeline.totalFrames);
-        const cycleFrames = blockFrames + itemFrames;
-
-        for (let i = 0; i < this.blockInstances.length; i++) {
-            const localFrame = baseFrame - i * this.phaseFrameStep;
-            if (localFrame < 0)
-                continue;
-
-            const cycleFrame = positiveMod(localFrame, cycleFrames);
-            if (cycleFrame < blockFrames) {
-                const pose = this.blockTimeline.evaluate(cycleFrame);
-                this.computePlacementMatrix(pose.position, 0);
-                mat4.copy(this.blockInstances[i].modelMatrix, this.modelMatrix);
-                this.blockInstances[i].prepareToRender(device, renderInstManager, viewerInput);
-            } else {
-                const pose = this.itemTimeline.evaluate(cycleFrame - blockFrames);
-                this.computePlacementMatrix(pose.position, 20);
-                mat4.copy(this.itemInstances[i].modelMatrix, this.modelMatrix);
-                this.itemInstances[i].prepareToRender(device, renderInstManager, viewerInput);
-            }
+    protected drawController(line: ItemboxLineController, frame: number, device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
+        const yaw = this.gobj.rotationY;
+        for (let i = 0; i < line.boxes.length; i++) {
+            const box = line.boxes[i];
+            if (box.state === 2 && i < this.blockInstances.length)
+                this.drawPlaced(this.blockInstances[i], box.pos, yaw, device, renderInstManager, viewerInput);
+            else if (box.state === 1 && i < this.itemInstances.length)
+                this.drawPlaced(this.itemInstances[i], box.pos, yaw, device, renderInstManager, viewerInput, ITEMBOX_SCALE);
         }
-
-        const pressPoint = this.blockTimeline.route.points[this.blockTimeline.route.points.length - 1];
-        const pressPosition = getRoutePointPosition(vec3.create(), pressPoint);
-        this.computePlacementMatrix(pressPosition, 0);
-        mat4.copy(this.pressInstance.modelMatrix, this.modelMatrix);
-        this.pressInstance.prepareToRender(device, renderInstManager, viewerInput);
+        this.pressController.setTimeInFrames(line.pressFrame);
+        this.drawPlaced(this.pressInstance, line.pressPos, yaw, device, renderInstManager, viewerInput);
     }
 }
 
@@ -4692,11 +4289,14 @@ class EditorStartPreviewRenderer implements BaseObject {
                 continue;
 
             const attachmentMatrix = this.findKartAttachmentMatrix(bodyInstance, modelName);
-            mat4.copy(kartInstance.modelMatrix, attachmentMatrix ?? this.modelMatrix);
+            if (attachmentMatrix)
+                mat4.copy(kartInstance.modelMatrix, attachmentMatrix);
+            else
+                placePreviewBikePart(kartInstance.modelMatrix, this.modelMatrix, modelName);
             kartInstance.prepareToRender(device, renderInstManager, viewerInput);
         }
 
-        mat4.copy(this.driverInstance.modelMatrix, this.modelMatrix);
+        placePreviewBikePart(this.driverInstance.modelMatrix, this.modelMatrix, 'driver');
         this.driverInstance.prepareToRender(device, renderInstManager, viewerInput);
     }
 
@@ -4786,7 +4386,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         return mdl0Instance;
     }
 
-    public static spawnObjectFromKMP(device: GfxDevice, renderer: MarioKartWiiRenderer, arc: U8.U8Archive, gobj: GOBJ, routes: POTIRoute[]): void {
+    public static spawnObjectFromKMP(device: GfxDevice, renderer: MarioKartWiiRenderer, arc: U8.U8Archive, gobj: GOBJ, routes: POTIRoute[], allGobjs: readonly GOBJ[] = []): void {
         const getRRES = (objectName: string): BRRES.RRES => {
             const arcPath = `./${objectName}.brres`;
             const file = arc.findFileData(arcPath) ?? renderer.commonCache.findFileData(arcPath);
@@ -4817,35 +4417,73 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             return routes[gobj.routeId] ?? null;
         };
 
-        const getRouteStartFrame = (timeline: RouteMotionTimeline, route: POTIRoute, routeStartPoint: number): number => {
-            if (routeStartPoint >= 0 && routeStartPoint < route.points.length)
-                return timeline.frameAtPoint(routeStartPoint);
-            return timeline.estimateFrameForPosition(getGobjPosition(vec3.create(), gobj));
-        };
+        const getRail = (): Rail | null => railFromRoute(getRoute());
+        const hasModel = (rres: BRRES.RRES, name: string): boolean => rres.mdl0.some((model) => model.name === name);
 
-        const createTimeline = (
-            route: POTIRoute,
-            mode: RouteMotionMode,
-            getSegmentSpeed: (fromPoint: POTIPoint, toPoint: POTIPoint, fromIndex: number, toIndex: number, stepIndex: number) => number,
-            getWaitFrames: (point: POTIPoint, pointIndex: number) => number = () => 0,
-        ): RouteMotionTimeline => {
-            return new RouteMotionTimeline(route, mode, getSegmentSpeed, getWaitFrames);
-        };
-
-        const createTimedTimeline = (
-            route: POTIRoute,
-            mode: RouteMotionMode,
-            totalTravelFrames: number,
-            getPerPointFrames: ((point: POTIPoint) => number) | null = null,
-        ): RouteMotionTimeline => {
-            const unitTimeline = new RouteMotionTimeline(route, mode, () => 1);
-            const totalLength = unitTimeline.steps.reduce((sum, step) => sum + step.length, 0);
-            const baseSpeed = totalLength > 0 ? totalLength / Math.max(1, totalTravelFrames) : 1;
-            return new RouteMotionTimeline(route, mode, (fromPoint) => {
-                if (getPerPointFrames !== null && fromPoint.setting1 > 0 && totalLength > 0)
-                    return totalLength / Math.max(1, getPerPointFrames(fromPoint));
-                return baseSpeed;
+        const spawnGroup = (resource: string, create: (g: GOBJ, random: MotionRandom) => MovingGroup, modelName = resource): void => {
+            const liftStart = resource === 'heyho2' ? renderer.setupRandom.copy() : null;
+            const group = create(gobj, liftStart ? renderer.setupRandom : new MotionRandom());
+            if (!group.parts.length) {
+                spawnSimpleObject(resource, modelName);
+                return;
+            }
+            const instances = group.parts.map((_, i) => {
+                if (group instanceof HoppingChompController && i > 0)
+                    return i < group.boxStart ? createModelInstance(resource, 'wanwan_chn') : createModelInstance('itembox');
+                if (group instanceof ChompController && i > 0)
+                    return createModelInstance(resource, i === 1 ? 'pile' : 'wanwan_chn');
+                if (group instanceof RollingController && i > 0)
+                    return i === 1 ? createModelInstance('bombCore') : createModelInstance(resource, 'ef_koopaBall');
+                const model = group instanceof LiftController ? group.models[i] : group instanceof WigglerController ? wigglerModels[i] : modelName;
+                return createModelInstance(resource, model);
             });
+            const clips = getRRES(resource === 'koopaBall' ? 'bombCore' : resource);
+            renderer.baseObjects.push(new RouteGroupRenderer(gobj, instances, clips, liftStart ? g => create(g, liftStart.copy()) : create));
+        };
+
+        const spawnHighwayCar = (kind: HighwayCarKind, resourceName: string): void => {
+            const rres = getRRES(resourceName);
+            let bodyNames: string[];
+            let lightName: string | null = null;
+            if (kind === 'bomb') {
+                bodyNames = [resourceName, `K_bomb_tire00`, `Kbomneji`];
+            } else {
+                // ObjCarTGE picks the body by setting 4: car blue/red/yellow, truck blue/orange/green.
+                const prefix = kind === 'truck' ? `K_truck` : `K_car`;
+                const colours = kind === 'truck' ? ['_b', '_o', '_g'] : ['_b', '_r', '_y'];
+                bodyNames = [prefix + colours[clampIndex(s16(gobj.objectArg3), colours.length)], `${prefix}_tire`];
+                lightName = `${prefix}_light`;
+            }
+            const bodyInstances = bodyNames.filter((name) => hasModel(rres, name)).map((name) => createModelInstance(resourceName, name));
+            const rail = getRail();
+            if (rail === null) {
+                spawnCompositeObject(bodyInstances);
+                return;
+            }
+            const lightInstance = lightName !== null && hasModel(rres, lightName) ? createModelInstance(resourceName, lightName) : null;
+            const core = kind === 'bomb' ? createModelInstance('bombCore') : null;
+            const blast = core ? { instance: core, clip: new ClipPlayer(core, getRRES('bombCore')) } : null;
+            renderer.baseObjects.push(new HighwayCarRenderer(gobj, kind, rail, renderer.routeFloor(arc), bodyInstances, lightInstance, rres, obj.collisionRadius, blast));
+        };
+
+        const spawnItembox = (create?: (rail: Rail) => (g: GOBJ) => ItemboxController): void => {
+            const rail = create ? getRail() : null;
+            const height = ITEMBOX_HEIGHT + (objName === 'itembox' ? s16(gobj.objectArg6) : 0);
+            renderer.baseObjects.push(new ItemboxRenderer(gobj, createModelInstance('itembox'), rail && create ? create(rail) : g =>
+                new ItemboxController([g.translationX, g.translationY + height, g.translationZ], gobjSettings(g), obj.collisionRadius)));
+        };
+
+        const spawnRouteCruiser = (resourceName: string, create: (rail: Rail) => (g: GOBJ) => FloatingController | HeyhoShipController | Ship64Controller): void => {
+            const rail = getRail();
+            if (rail === null) {
+                spawnSimpleObject(resourceName);
+                return;
+            }
+            renderer.baseObjects.push(new RouteCruiserRenderer(gobj, [createModelInstance(resourceName)], create(rail)));
+        };
+
+        const spawnFloating = (kind: FloatingKind): void => {
+            spawnRouteCruiser(kind, (rail) => (g) => new FloatingController(rail, gobjSettings(g), kind));
         };
 
         const spawnGenericObject = (): boolean => {
@@ -4871,6 +4509,18 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             return;
 
         const objName = obj.name;
+        // ObjItembox constructors consume m_random2, also used to choose lift models.
+        const boxCount = objName === 'itembox' || objName === 'sin_itembox' || objName === 'f_itembox' ? 1 :
+            objName === 'w_itembox' || objName === 'w_itemboxline' ? Math.max(1, Math.min(64, s16(gobj.objectArg6) || 5)) :
+            objName === 'Hwanwan' ? Math.min(64, gobj.objectArg1 & 255) : 0;
+        for (let i = 0; i < boxCount; i++)
+            renderer.setupRandom.integer(180);
+        const placedEffect = renderer.objectEffects.register(gobj.editorIndex, objName, gobjSettings(gobj),
+            path => arc.findFileData(path) ?? renderer.commonCache.findFileData(path));
+        if (placedEffect && !arc.findFileData(`./${objName}.brres`)) {
+            spawnCompositeObject([]);
+            return;
+        }
 
         function animFrame(frame: number): AnimationController { const a = new AnimationController(); a.setTimeInFrames(frame); return a; }
         const clampIndex = (value: number, count: number): number => Math.max(0, Math.min(count - 1, value));
@@ -4886,155 +4536,147 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `sound_Mii`) {
             // sound generator
         } else if (objName === `skyship`) {
-            spawnSimpleObject(`skyship`);
+            spawnFloating(`skyship`);
         } else if (objName === `itembox`) {
-            const b = spawnSimpleObject(`itembox`);
-            b.modelMatrix[13] += 20;
+            spawnItembox();
+        } else if (objName === 'woodbox') {
+            renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance('woodbox')], getRRES('woodbox'), g =>
+                new WoodboxController(gobjPosition(g), gobjBasis(g), g.objectArg3 !== 0, obj.collisionRadius * g.scaleX)));
         } else if (objName === `sun`) {
             // TODO(jstpierre): Sun doesn't show up? Need to figure out what this is...
             spawnSimpleObject(`sun`);
         } else if (objName === `KmoonZ`) {
             spawnSimpleObject(`KmoonZ`);
-        } else if (objName === `sunDS`) {
-            spawnSimpleObject(`sunDS`);
+        } else if (objName === 'sunDS' || objName === 'boble' || objName === 'moray' || objName === 'cruiserR' || objName === 'heyho') {
+            const rail = getRail();
+            const name = objName === 'cruiserR' ? 'cruiser' : objName;
+            if (!rail) {
+                spawnSimpleObject(name);
+                return;
+            }
+            const rres = getRRES(name);
+            const instance = createModelInstance(name);
+            const floor = objName === 'heyho' ? renderer.routeFloor(arc) : null;
+            if (objName === 'heyho')
+                instance.bindPAT0(animFrame(gobj.objectArg1), getRresPat0(rres, 'body_color'));
+            const index = objName === 'cruiserR' ? allGobjs.filter(g => g.objectId === gobj.objectId && g.editorIndex < gobj.editorIndex).length : 0;
+            renderer.baseObjects.push(new RouteCritterRenderer(gobj, [instance], rres, g => {
+                if (objName === 'sunDS')
+                    return new SunController(rail, gobjSettings(g), gobjPosition(g), gobjBasis(g));
+                if (objName === 'heyho')
+                    return new SkierController(rail, gobjSettings(g), floor, getRresChr0(rres, 'jump_ed')?.duration ?? 0);
+                if (objName === 'cruiserR')
+                    return new CruiserController(rail, g.objectArg0, index);
+                return new SwimController(rail, g.objectArg0, gobjBasis(g)[1], objName === 'moray');
+            }));
         } else if (objName === `coin`) {
             const b = spawnSimpleObject(`coin`);
             b.modelMatrix[13] += 15;
             // pull it out the ground, doesn't spin still
         } else if (objName === `MashBalloonGC`) {
-            spawnSimpleObject(`MashBalloonGC`);
+            spawnFloating(`MashBalloonGC`);
         } else if (objName === `WLwallGC`) {
             spawnSimpleObject(`WLwallGC`);
-        } else if (objName === `CarA1`) {
-            spawnSimpleObject(`CarA1`);
-        } else if (objName === `basabasa`) {
-            spawnSimpleObject(`basabasa`);
-        } else if (objName === `HeyhoShipGBA`) {
-            spawnSimpleObject(`HeyhoShipGBA`);
-        //} else if (objName === `kart_truck`) {
-        //    spawnObject(`K_truck`);
+        } else if (objName === `CarA1` || objName === `CarA2` || objName === `CarA3`) {
+            const rail = getRail();
+            if (rail !== null) {
+                const rres = getRRES(objName);
+                // The -shadow model is a shadow volume; drawn as a mesh it covers the car in a grey slab.
+                const instances = [createModelInstance(objName)];
+                renderer.baseObjects.push(new CoconutMallCarRenderer(gobj, rail, instances, getRresSrt0(rres, objName)));
+            } else {
+                spawnSimpleObject(objName);
+            }
+        } else if (objName === 'basabasa' || objName === 'bird' || objName === 'seagull' || objName === 'cow' || objName === 'heyho2') {
+            const rail = getRail();
+            if (!rail) {
+                spawnSimpleObject(objName);
+                return;
+            }
+            const rres = getRRES(objName);
+            const floor = renderer.routeFloor(arc);
+            // Riders use the second race stream during construction (0x80829764).
+            spawnGroup(objName, (g, random) => {
+                if (objName === 'cow')
+                    return new HerdController(rail, gobjSettings(g), gobjPosition(g), random, floor);
+                if (objName === 'heyho2')
+                    return new LiftController(rail, random);
+                if (objName === 'basabasa')
+                    return new BatController(rail, gobjSettings(g), random);
+                return new FlockController(rail, gobjSettings(g), random, getRresChr0(rres, 'flying')?.duration ?? 0, floor);
+            });
+        } else if (objName === 'HeyhoBallGBA') {
+            renderer.baseObjects.push(new HeyhoBallRenderer(gobj, createModelInstance(objName), createModelInstance('bombCore'), getRRES(objName), getRRES('bombCore')));
+        } else if (objName === 'HeyhoShipGBA') {
+            spawnRouteCruiser(objName, rail => g => {
+                const targets = renderer.baseObjects.filter((obj): obj is HeyhoBallRenderer =>
+                    obj instanceof HeyhoBallRenderer && !!(obj.gobj.presenceFlags & 1));
+                const inputs = targets.map(({ gobj }) => ({ pointIdx: gobj.objectArg0, airtime: s16(gobj.objectArg1), pos: gobjPosition(gobj) }));
+                const ship = new HeyhoShipController(rail, gobjSettings(g), inputs);
+                if (g.presenceFlags & 1) {
+                    for (let i = 0; i < targets.length; i++) {
+                        const shot = ship.balls.get(inputs[i].pointIdx);
+                        targets[i].ball = shot?.input === inputs[i] ? shot : undefined;
+                    }
+                }
+                return ship;
+            });
         } else if (objName === `car_body`) {
-            const rres = getRRES(`K_car_body`);
-            const colorModelNames = ['K_car_b', 'K_car_r', 'K_car_y'] as const;
-            const colorModelName = colorModelNames[clampIndex(gobj.objectArg3, colorModelNames.length)] ?? colorModelNames[0];
-            const shadowInstance = createModelInstance(`K_car_body`, `K_car_body-shadow`);
-            const bodyInstance = createModelInstance(`K_car_body`, colorModelName);
-            const tireInstance = createModelInstance(`K_car_body`, `K_car_tire`);
-            const lightInstance = createModelInstance(`K_car_body`, `K_car_light`);
-            const carInstances = [shadowInstance, bodyInstance, tireInstance, lightInstance];
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, 'loop', (fromPoint) => {
-                    const speed = fromPoint.setting2 === 1 ? gobj.objectArg2 : gobj.objectArg1;
-                    return Math.max(1, speed);
-                });
-                const initialFrame = getRouteStartFrame(timeline, route, gobj.objectArg0);
-                renderer.baseObjects.push(new RoutedCarRenderer(lightInstance, carInstances, rres, gobj, timeline, initialFrame));
+            spawnHighwayCar('car', `K_car_body`);
+        } else if (objName === `kart_truck`) {
+            spawnHighwayCar('truck', `K_truck`);
+        } else if (objName === `penguin_s` || objName === `penguin_m` || objName === `penguin_l`) {
+            const rail = getRail();
+            if (rail !== null) {
+                const rres = getRRES(objName);
+                const clipFrames = Object.fromEntries(rres.chr0.map((chr0) => [chr0.name, chr0.duration]));
+                const sliding = objName === `penguin_s`;
+                renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance(objName)], rres, (g) => new PenguinController(rail, { settings: gobjSettings(g), sliding, clipFrames })));
             } else {
-                spawnCompositeObject(carInstances);
-            }
-        } else if (objName === `skyship`) {
-            spawnSimpleObject(`skyship`);
-        } else if (objName === `penguin_s`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, makeMotionMode(route), () => Math.max(1, gobj.objectArg0), (point) => point.setting1);
-                renderer.baseObjects.push(new RoutedSingleModelRenderer(createModelInstance(`penguin_s`), gobj, timeline, true));
-            } else {
-                spawnSimpleObject(`penguin_s`);
-            }
-            // wiki says they should be creating a mirrored one below it, for the fake reflection but it isnt
-        } else if (objName === `penguin_m`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, makeMotionMode(route), () => Math.max(1, gobj.objectArg0), (point) => point.setting1);
-                renderer.baseObjects.push(new RoutedSingleModelRenderer(createModelInstance(`penguin_m`), gobj, timeline, true));
-            } else {
-                spawnSimpleObject(`penguin_m`);
-            }
-        } else if (objName === `penguin_l`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, makeMotionMode(route), () => Math.max(1, gobj.objectArg0), (point) => point.setting1);
-                renderer.baseObjects.push(new RoutedSingleModelRenderer(createModelInstance(`penguin_l`), gobj, timeline, true));
-            } else {
-                spawnSimpleObject(`penguin_l`);
+                spawnSimpleObject(objName);
             }
         } else if (objName === `castleballoon1`) {
-            spawnSimpleObject(`castleballoon1`);
+            spawnFloating(`castleballoon1`);
         } else if (objName === `dossunc`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const rres = getRRES(`dossun`);
-                const startDelayFrames = Math.max(0, gobj.objectArg2 - 240);
-                if (gobj.objectArg1 === 2 && route.points.length >= 3) {
-                    const pairInstances = [createModelInstance(`dossun`), createModelInstance(`dossun`)];
-                    renderer.baseObjects.push(new RoutedDossunPairRenderer(pairInstances, rres, gobj, route, startDelayFrames, Math.max(12, gobj.objectArg3)));
-                } else {
-                    const timeline = createTimeline(
-                        route,
-                        makeMotionMode(route),
-                        () => Math.max(1, gobj.objectArg0),
-                        () => gobj.objectArg1 === 1 ? Math.max(12, gobj.objectArg3) : 0,
-                    );
-                    renderer.baseObjects.push(new RoutedDossunRenderer(createModelInstance(`dossun`), rres, gobj, timeline, startDelayFrames));
-                }
+            const rres = getRRES(`dossun`);
+            const rail = getRail();
+            const pair = rail !== null && gobj.objectArg1 === 2;
+            const instances = pair ? [createModelInstance(`dossun`), createModelInstance(`dossun`)] : [createModelInstance(`dossun`)];
+            renderer.baseObjects.push(new ThwompRenderer(gobj, instances, rres, rail, renderer.routeFloor(arc)));
+        } else if (objName === `K_bomb_car` || objName === `K_bomb_car1`) {
+            spawnHighwayCar('bomb', objName);
+        } else if (objName === 'hanachan' || objName === 'TruckWagon') {
+            const rail = getRail();
+            const rres = getRRES(objName);
+            const floor = renderer.routeFloor(arc);
+            if (rail === null) {
+                spawnSimpleObject(objName);
+            } else if (objName === 'hanachan') {
+                const waitFrames = getRresChr0(rres, 'head_wait2')?.duration ?? 0;
+                spawnGroup(objName, g => new WigglerController(rail, g.objectArg0, floor, waitFrames));
             } else {
-                spawnSimpleObject(`dossun`);
+                const lod = gobj.objectArg3 !== 0;
+                const model = lod && hasModel(rres, 'TruckWagon_LOD') ? 'TruckWagon_LOD' : objName;
+                spawnGroup(objName, g => new MineCartController(rail, gobjSettings(g), floor), model);
             }
-        } else if (objName === `boble`) {
-            spawnSimpleObject(`boble`);
-        } else if (objName === `K_bomb_car`) {
-            const bombInstances = [
-                createModelInstance(`K_bomb_car`, `K_bomb_car-shadow`),
-                createModelInstance(`K_bomb_car`, `K_bomb_car`),
-                createModelInstance(`K_bomb_car`, `K_bomb_tire00`),
-                createModelInstance(`K_bomb_car`, `Kbomneji`),
-            ];
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, 'loop', (fromPoint) => {
-                    const speed = fromPoint.setting2 === 1 ? gobj.objectArg2 : gobj.objectArg1;
-                    return Math.max(1, speed);
-                });
-                const initialFrame = getRouteStartFrame(timeline, route, gobj.objectArg0);
-                renderer.baseObjects.push(new RoutedMultiModelRenderer(bombInstances, gobj, timeline, true, 0, 0, initialFrame));
-            } else {
-                spawnCompositeObject(bombInstances);
-            }
-        //} else if (objName === `hanachan`) {
-        //    spawnObject(`hanachan`);
-            // only shows up as his head
-        } else if (objName === `seagull`) {
-            spawnSimpleObject(`seagull`);
-        } else if (objName === `moray`) {
-            spawnSimpleObject(`moray`);
         } else if (objName === `crab`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
+            const rail = getRail();
+            if (rail !== null) {
                 const rres = getRRES(`crab`);
-                const timeline = createTimeline(route, makeMotionMode(route), () => Math.max(1, gobj.objectArg0), (point) => point.setting1);
-                renderer.baseObjects.push(new RoutedCrabRenderer(createModelInstance(`crab`), rres, gobj, timeline));
+                renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance(`crab`)], rres, (g) => new CrabController(rail, { settings: gobjSettings(g) })));
             } else {
                 spawnSimpleObject(`crab`);
             }
-        } else if (objName === `CarA2`) {
-            spawnSimpleObject(`CarA2`);
-        } else if (objName === `CarA3`) {
-            spawnSimpleObject(`CarA3`);
-        } else if (objName === `Hwanwan`) {
-            const b = spawnSimpleObject(`wanwan`);
-            scaleMatrix(b.modelMatrix, b.modelMatrix, 4);
-            b.modelMatrix[13] += 125;
-            // scales up and out of the ground to look closer to ingame
-        } else if (objName === `Twanwan`) {
-            const b = spawnSimpleObject(`Twanwan`);
-            b.modelMatrix[13] += 150;
-            // offset a bit so he fits into the pipe nicer.
-        } else if (objName === `cruiserR`) {
-            spawnSimpleObject(`cruiser`);
-        } else if (objName === `bird`) {
-            spawnSimpleObject(`bird`);
+        } else if (objName === 'Hwanwan' || objName === 'Twanwan') {
+            const rail = getRail();
+            const floor = renderer.routeFloor(arc);
+            if (!rail)
+                spawnSimpleObject(objName === 'Hwanwan' ? 'wanwan' : objName);
+            else if (objName === 'Hwanwan')
+                spawnGroup('wanwan', g => new HoppingChompController(rail, gobjSettings(g), gobjPosition(g), floor));
+            else
+                renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance(objName)], getRRES(objName),
+                    g => new RollingChompController(rail, gobjSettings(g), gobjPosition(g), gobjBasis(g), g.scaleX, floor)));
         } else if (objName === `dokan_sfc`) {
             spawnSimpleObject(`dokan_sfc`);
         } else if (objName === `castletree1`) {
@@ -5072,9 +4714,10 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `kinokoT1`) {
             spawnSimpleObject(`kinokoT1`);
         } else if (objName === `pylon01`) {
-            const b = spawnSimpleObject(`pylon01`);
+            const model = createModelInstance('pylon01');
             const rres = getRRES(`pylon01`);
-            b.modelInstance.bindCLR0(animFrame(gobj.objectArg0), assertExists(rres.clr0.find((clr0) => clr0.name === `pylon01`)));
+            model.bindCLR0(animFrame(gobj.objectArg0), assertExists(rres.clr0.find((clr0) => clr0.name === `pylon01`)));
+            renderer.baseObjects.push(new PylonRenderer(gobj, [model]));
         } else if (objName === `PalmTree`) {
             spawnSimpleObject(`PalmTree`);
         } else if (objName === `parasol`) {
@@ -5083,8 +4726,6 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`cruiser`);
         } else if (objName === `K_sticklift00`) {
             spawnSimpleObject(`K_sticklift00`);
-        } else if (objName === `heyho2`) {
-            spawnSimpleObject(`heyho2`);
         } else if (objName === `HeyhoTreeGBAc`) {
             spawnSimpleObject(`HeyhoTreeGBA`);
         } else if (objName === `truckChimSmk`) {
@@ -5129,7 +4770,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `windmill`) {
             spawnSimpleObject(`windmill`);
         } else if (objName === `dossun`) {
-            spawnSimpleObject(`dossun`);
+            renderer.baseObjects.push(new ThwompRenderer(gobj, [createModelInstance('dossun')], getRRES('dossun'), null, null));
         } else if (objName === `TownTreeDS`) {
             spawnSimpleObject(`TownTreeDS`);
         } else if (objName === `Ksticketc`) {
@@ -5207,98 +4848,99 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `BGteresaSFC`) {
             spawnSimpleObject(`BGteresaSFC`);
         } else if (objName === `kuribo`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const rres = getRRES(`kuribo`);
-                const timeline = createTimeline(route, makeMotionMode(route), () => Math.max(1, gobj.objectArg1));
-                renderer.baseObjects.push(new RoutedKuriboRenderer(createModelInstance(`kuribo`), rres, gobj, timeline));
+            const rres = getRRES(`kuribo`);
+            const rail = getRail();
+            if (rail !== null) {
+                const walkFrames = getRresChr0(rres, 'walk_l')?.duration ?? 60;
+                const floor = renderer.routeFloor(arc);
+                renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance(`kuribo`)], rres, (g) => new KuriboController(rail, {
+                    settings: gobjSettings(g),
+                    position: gobjPosition(g),
+                    forward: gobjBasis(g)[2],
+                    walkFrames,
+                    floor,
+                })));
             } else {
                 const b = spawnSimpleObject(`kuribo`);
-                const rres = getRRES(`kuribo`);
                 b.modelInstance.bindCHR0(renderer.animationController, assertExists(rres.chr0.find((chr0) => chr0.name === 'walk_l')));
             }
         } else if (objName === `sin_itembox`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, 'restart', () => 1);
-                renderer.baseObjects.push(new RoutedSinItemboxRenderer(createModelInstance(`itembox`), gobj, timeline, Math.max(1, gobj.objectArg0), gobj.objectArg4, 20));
-            } else {
-                const b = spawnSimpleObject(`itembox`);
-                b.modelMatrix[13] += 20;
-            }
+            spawnItembox((rail) => (g) => new ItemboxSinController(rail, gobjSettings(g), gobjPosition(g), obj.collisionRadius));
         } else if (objName === `f_itembox`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const breakPointIndex = route.points.findIndex((point) => point.setting2 === 1);
-                const activeRoute = breakPointIndex >= 1 ? sliceRoute(route, 0, breakPointIndex) : route;
-                const timeline = createTimeline(activeRoute, 'restart', (fromPoint) => Math.max(1, fromPoint.setting1 || gobj.objectArg0));
-                const initialFrame = getRouteStartFrame(timeline, activeRoute, gobj.objectArg4);
-                renderer.baseObjects.push(new RoutedSingleModelRenderer(createModelInstance(`itembox`), gobj, timeline, false, 0, 20, initialFrame));
+            spawnItembox((rail) => (g) => new ItemboxFController(rail, gobjSettings(g), obj.collisionRadius));
+        } else if (objName === `w_itembox` || objName === `w_woodbox`) {
+            const rail = getRail();
+            const kind = objName === 'w_itembox' ? 'itembox' : 'woodbox';
+            if (rail !== null) {
+                const count = Math.max(1, Math.min(64, s16(gobj.objectArg6) || 5));
+                const instances = Array.from({ length: count }, () => createModelInstance(kind));
+                renderer.baseObjects.push(new ConveyorItemboxRenderer(gobj, instances, rail, kind, obj.collisionRadius));
+            } else if (kind === 'woodbox') {
+                spawnSimpleObject(kind);
             } else {
-                const b = spawnSimpleObject(`itembox`);
-                b.modelMatrix[13] += 20;
-            }
-        } else if (objName === `w_itembox`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const count = Math.max(1, Math.min(32, gobj.objectArg6 || 1));
-                const timeline = createTimeline(route, 'restart', (fromPoint) => Math.max(1, fromPoint.setting1 || gobj.objectArg0));
-                const instances = Array.from({ length: count }, () => createModelInstance(`itembox`));
-                renderer.baseObjects.push(new RoutedItemboxGroupRenderer(gobj, timeline, instances, Math.max(1, gobj.objectArg5), 20, gobj.objectArg4));
-            } else {
-                const b = spawnSimpleObject(`itembox`);
-                b.modelMatrix[13] += 20;
+                spawnItembox();
             }
         } else if (objName === `w_itemboxline`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const pressPointIndex = route.points.findIndex((point) => point.setting2 === 1);
-                const itemPointIndex = route.points.findIndex((point) => point.setting2 === 2);
-                const count = Math.max(1, Math.min(32, gobj.objectArg6 || 1));
-                if (pressPointIndex >= 1) {
-                    const blockRoute = sliceRoute(route, 0, pressPointIndex);
-                    const itemRoute = sliceRoute(route, itemPointIndex >= 0 ? itemPointIndex : pressPointIndex, route.points.length - 1);
-                    const blockTimeline = createTimeline(blockRoute, 'restart', (fromPoint) => Math.max(1, fromPoint.setting1 || route.setting1 || gobj.objectArg0));
-                    const itemTimeline = createTimeline(itemRoute, 'restart', (fromPoint) => Math.max(1, fromPoint.setting1 || gobj.objectArg0));
-                    const blockInstances = Array.from({ length: count }, () => createModelInstance(`Block`, `Block`));
-                    const itemInstances = Array.from({ length: count }, () => createModelInstance(`itembox`));
-                    const pressInstance = createModelInstance(`Press`, `Press`);
-                    renderer.baseObjects.push(new RoutedItemboxLineRenderer(gobj, blockTimeline, itemTimeline, blockInstances, itemInstances, pressInstance, Math.max(1, gobj.objectArg5), gobj.objectArg4));
-                } else {
-                    spawnSimpleObject(`Block`, `Block`);
-                }
+            const rail = getRail();
+            if (rail !== null) {
+                const count = Math.max(1, Math.min(64, s16(gobj.objectArg6) || 5));
+                const blockInstances = Array.from({ length: count }, () => createModelInstance(`Block`, `Block`));
+                const itemInstances = Array.from({ length: count }, () => createModelInstance(`itembox`));
+                const pressInstance = createModelInstance(`Press`, `Press`);
+                renderer.baseObjects.push(new PressLineRenderer(gobj, blockInstances, itemInstances, pressInstance, getRRES(`Press`), rail, renderer.routeFloor(arc)));
             } else {
                 spawnSimpleObject(`Block`, `Block`);
             }
-        } else if (objName === `choropu`) {
-            spawnSimpleObject(`choropu`);
-        } else if (objName === `cow`) {
-            spawnSimpleObject(`cow`);
+        } else if (objName === 'choropu' || objName === 'choropu2') {
+            const rail = objName === 'choropu' ? getRail() : null;
+            const rres = getMoleAnimations(getRRES('choropu'));
+            if (objName === 'choropu' && !rail)
+                spawnSimpleObject('choropu');
+            else
+                renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance('choropu')], rres, g =>
+                    new MoleController(rail, gobjSettings(g), gobjPosition(g), gobjBasis({ ...g, rotationY: rail ? 0 : g.rotationY, rotationZ: 0 }), obj.collisionRadius * g.scaleX)));
         } else if (objName === `pakkun_f`) {
             spawnSimpleObject(`pakkun_f`);
         } else if (objName === `WLfirebarGC`) {
             spawnSimpleObject(`WLfirebarGC`);
         } else if (objName === `wanwan`) {
-            spawnSimpleObject(`wanwan`);
+            const floor = renderer.routeFloor(arc);
+            spawnGroup('wanwan', (g, random) => new ChompController(gobjSettings(g), gobjPosition(g), gobjBasis(g), random, floor));
         } else if (objName === `poihana`) {
-            const b = spawnSimpleObject(`poihana`);
-            b.modelMatrix[13] += 25; // pull him out of the ground
-        } else if (objName === `DKrockGC`) {
-            spawnSimpleObject(`DKrockGC`);
+            const rres = getRRES('poihana');
+            const model = createModelInstance('poihana');
+            const color = getRresPat0(rres, 'body_color');
+            if (color)
+                model.bindPAT0(animFrame(gobj.objectArg0), color);
+            const floor = renderer.routeFloor(arc);
+            renderer.baseObjects.push(new RouteCritterRenderer(gobj, [model], rres, (g, random) =>
+                new CataquackController(gobjPosition(g), s16(g.objectArg1) > 0 ? s16(g.objectArg1) : 4000, obj.collisionRadius * g.scaleX, random, floor)));
+        } else if (objName === 'DKrockGC' || objName === 'koopaBall' || objName === 'VolcanoBall1') {
+            const rail = getRail();
+            if (!rail) {
+                spawnSimpleObject(objName);
+            } else if (objName === 'VolcanoBall1') {
+                spawnGroup(objName, g => new VolcanoController(rail, gobjSettings(g)));
+            } else {
+                const floor = renderer.routeFloor(arc);
+                const frames = objName === 'koopaBall' ? getRresChr0(getRRES('bombCore'), 'bombCore')?.duration ?? 0 : undefined;
+                spawnGroup(objName, g => new RollingController(rail, gobjSettings(g), gobjPosition(g), g.scaleX, floor, frames, obj.collisionRadius));
+            }
         } else if (objName === `sanbo`) {
-            const route = getRoute();
-            if (route !== null && route.points.length >= 2) {
-                const timeline = createTimeline(route, makeMotionMode(route), () => Math.max(1, gobj.objectArg0 || route.setting1 || 1));
-                renderer.baseObjects.push(new RoutedSingleModelRenderer(createModelInstance(`sanbo`), gobj, timeline, true));
+            const rail = getRail();
+            if (rail !== null) {
+                const floor = renderer.routeFloor(arc);
+                renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance(`sanbo`)], getRRES(`sanbo`), (g) => new SanboController(rail, {
+                    settings: gobjSettings(g),
+                    position: gobjPosition(g),
+                    forward: gobjBasis(g)[2],
+                    radius: obj.collisionRadius * g.scaleX,
+                    height: obj.collisionHeight * g.scaleY,
+                    floor,
+                })));
             } else {
                 spawnSimpleObject(`sanbo`);
             }
-        } else if (objName === `choropu2`) {
-            spawnSimpleObject(`choropu`);
-        } else if (objName === `TruckWagon`) {
-            spawnSimpleObject(`TruckWagon`);
-        } else if (objName === `heyho`) {
-            spawnSimpleObject(`heyho`);
         } else if (objName === `Press`) {
             spawnSimpleObject(`Press`);
         } else if (objName === `WLfireringGC`) {
@@ -5317,18 +4959,12 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`FireSnake`);
         } else if (objName === `puchi_pakkun`) {
             spawnSimpleObject(`puchi_pakkun`);
-        //} else if (objName === `kinoko_ud`) {
-        //    spawnObject(`kinoko`);
-        } else if (objName === `kinoko_bend`) {
-            if (gobj.objectArg0 === 0) {
-                spawnSimpleObject(`kinoko`, `kinoko_kuki`);
-                spawnSimpleObject(`kinoko`, `kinoko_r`);
-            } else if (gobj.objectArg0 === 1) {
-                spawnSimpleObject(`kinoko`, `kinoko_d_kuki`);
-                spawnSimpleObject(`kinoko`, `kinoko_d_r`);
-            } else {
-                throw "whoops";
-            }
+        } else if (objName === 'kinoko_ud' || objName === 'kinoko_bend') {
+            const prefix = gobj.objectArg0 === 1 ? 'kinoko_d_' : 'kinoko_';
+            renderer.baseObjects.push(new MushroomRenderer(gobj, [
+                createModelInstance('kinoko', prefix + 'kuki'),
+                createModelInstance('kinoko', prefix + 'r'),
+            ]));
         } else if (objName === `VolcanoRock1`) {
             spawnSimpleObject(`VolcanoRock1`);
         } else if (objName === `bulldozer_left`) {
@@ -5356,7 +4992,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `TownBridgeDSc`) {
             spawnSimpleObject(`TownBridgeDS`);
         } else if (objName === `DKship64`) {
-            spawnSimpleObject(`DKship64`);
+            spawnRouteCruiser(`DKship64`, (rail) => (g) => new Ship64Controller(rail, gobjSettings(g)));
         } else if (objName === `DKturibashiGCc`) {
             spawnSimpleObject(`DKturibashiGC`);
         } else if (objName === `aurora`) {
@@ -5376,11 +5012,11 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`ami`);
         } else if (objName === `RM_ring1`) {
             const ringNames = ['RM_ring1', 'RM_ring2', 'RM_ring3'];
-            const ringName = ringNames[gobj.objectArg0 - 1];
-            const b = spawnSimpleObject(`RM_ring1`, ringName);
+            const ringName = ringNames[clampIndex(gobj.objectArg0 - 1, ringNames.length)];
+            const instance = createModelInstance('RM_ring1', ringName);
             const rres = getRRES(`RM_ring1`);
-            b.modelInstance.bindRRESAnimations(renderer.animationController, rres, ringName);
-            b.modelInstance.bindCLR0(null, null);
+            instance.bindRRESAnimations(renderer.animationController, rres, ringName);
+            renderer.baseObjects.push(new RingRenderer(gobj, instance, rres, ringName));
         //} else if (objName === `FlamePole_v`) {
         //    spawnObject(`FlamePole_v`);
         } else if (objName === `InsekiA`) {
@@ -5414,8 +5050,6 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`group_enemy_b`);
         } else if (objName === `group_enemy_c`) {
             spawnSimpleObject(`group_enemy_c`);
-        //} else if (objName === `taimatsu`) {
-        //    spawnObject(`taimatsu`);
         } else if (objName === `truckChimSmkW`) {
             spawnSimpleObject(`truckChimSmkW`);
         } else if (objName === `dkmonitor`) {
@@ -5434,14 +5068,8 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`group_monte_a`);
         } else if (objName === `group_enemy_f`) {
             spawnSimpleObject(`group_enemy_f`);
-        //} else if (objName === `FallBsB`) {
-        //    spawnObject(`FallBsB`);
-        //} else if (objName === `volsmk`) {
-        //    spawnObject(`volsmk`);
         } else if (objName === `ridgemii00`) {
             spawnSimpleObject(`ridgemii00`);
-        } else if (objName === `Flash_L`) {
-            // particle effect; unsupported
         } else if (objName === `MiiSignNoko`) {
             const b = spawnSimpleObject(`MiiSignNoko`);
             const rres = getRRES(`MiiSignNoko`);
@@ -5450,10 +5078,6 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`UtsuboDokan`);
         } else if (objName === `Spot64`) {
             spawnSimpleObject(`Spot64`);
-        //} else if (objName === `Fall_MH`) {
-        //    spawnObject(`Fall_MH`);
-        //} else if (objName === `Fall_Y`) {
-        //    spawnObject(`Fall_Y`);
         } else if (objName === `MiiStatueM2`) {
             spawnSimpleObject(`MiiStatueM2`);
         } else if (objName === `RhMiiKanban`) {
@@ -5468,8 +5092,6 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`MiiStatueBL1`);
         } else if (objName === `MiiStatueBD1`) {
             spawnSimpleObject(`MiiStatueBD1`);
-        //} else if (objName === `Kamifubuki`) {
-        //    spawnSimpleObject(`Kamifubuki`);
         } else if (objName === `Crescent64`) {
             spawnSimpleObject(`Crescent64`);
         } else if (objName === `MiiSighKino`) {
@@ -5486,8 +5108,6 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
             spawnSimpleObject(`mare_a`);
         } else if (objName === `mare_b`) {
             spawnSimpleObject(`mare_b`);
-        //} else if (objName === `DKfalls`) {
-        //    spawnObject(`DKfalls`);
         } else {
             if (!spawnGenericObject())
                 console.warn(`Unimplemented object ${hexzero(gobj.objectId, 4)}`);
@@ -5550,7 +5170,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         await build.yieldNow();
         for (let i = 0; i < kmp.gobj.length; i++) {
             try {
-                this.spawnObjectFromKMP(device, renderer, arc, kmp.gobj[i], kmp.poti);
+                this.spawnObjectFromKMP(device, renderer, arc, kmp.gobj[i], kmp.poti, kmp.gobj);
             } catch (error) {
                 console.warn(`Failed to spawn scene object ${hexzero(kmp.gobj[i].objectId, 4)}`, error);
             }

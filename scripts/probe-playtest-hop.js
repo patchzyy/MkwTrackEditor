@@ -53,15 +53,14 @@ const restartRace = async () => {
 
 // ---------------------------------------------------------------- start a session on a kart
 
-const playtestButton = qa('.topBarCenter button').find((n) => n.textContent.trim() === 'Playtest');
-if (!playtestButton) return { ...report, error: 'no Playtest button' };
-playtestButton.click();
+const settingsButton = q('button[aria-label="Play settings"]');
+const playButton = qa('button').find((n) => n.textContent.trim() === 'Play');
+if (!settingsButton || !playButton) return { ...report, error: 'no Play button' };
+settingsButton.click();
 await sleep(300);
 
-report.controlHints = qa('.playtestMenu .playtestControlsRow').map((n) => n.textContent.trim());
-
 // A kart, not the default bike: only karts get the orange super mini-turbo.
-const vehicleSelect = qa('.playtestMenu select')[1];
+const vehicleSelect = qa('.shellPlayMenuBody select')[1];
 const kartOption = [...(vehicleSelect?.options ?? [])].find((option) => /Wild Wing|Flame Flyer|Standard Kart M/.test(option.textContent));
 if (vehicleSelect && kartOption) {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
@@ -74,18 +73,18 @@ report.vehicle = vehicleSelect ? vehicleSelect.options[vehicleSelect.selectedInd
 // Manual drift, whatever the last session left in localStorage: automatic drift ignores the hop
 // button entirely (`KartState` only reads `DriftInput` when `AutoDrift` is off), so the whole
 // point of this probe would be untestable.
-const manual = qa('.playtestMenu .uiSegment, .playtestMenu button').find((n) => n.textContent.trim() === 'Manual');
+const manual = qa('.shellPlayMenuBody .uiSegment, .shellPlayMenuBody button').find((n) => n.textContent.trim() === 'Manual');
 if (manual) {
   manual.click();
   await sleep(150);
 }
-report.driftMode = qa('.playtestMenu .uiSegment, .playtestMenu button')
+report.driftMode = qa('.shellPlayMenuBody .uiSegment, .shellPlayMenuBody button')
   .filter((n) => /^(Manual|Auto)$/.test(n.textContent.trim()))
   .map((n) => [n.textContent.trim(), n.getAttribute('aria-checked'), n.getAttribute('aria-pressed'), n.className].join(' | '));
 
-const startButton = qa('.playtestMenu button').find((n) => n.textContent.trim() === 'Start');
-if (!startButton) return { ...report, error: 'no Start button' };
-startButton.click();
+settingsButton.click();
+await sleep(200);
+playButton.click();
 
 report.hudAppeared = await waitFor(() => !!q('.playtestHud'), 20000);
 // Sit still through the intro and the countdown; a stand-still mini-turbo needs a standstill.

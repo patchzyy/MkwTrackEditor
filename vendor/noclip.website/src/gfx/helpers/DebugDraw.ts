@@ -32,9 +32,14 @@ export enum DebugDrawFlags {
     /**
      * Editor extension: draw on top of everything. Unlike `DepthTint` (which also ignores the depth
      * test but dims whatever is hidden to 15 %), the geometry is drawn at full strength whether or
-     * not something is in front of it. Used by the Create mode overlay.
+     * not something is in front of it. Used by the selected editor markers.
      */
     NoDepthTest = 1 << 5,
+    /**
+     * Editor extension, with `ScreenSpace`: the vertex's z is its NDC depth instead of the far
+     * plane, so screen-sized editor markers still dim behind the track under `DepthTint`.
+     */
+    ScreenSpaceDepth = 1 << 6,
 
     Default = DepthTint | AutoFlipText,
 };
@@ -122,7 +127,7 @@ void main() {
         vec2 t_ClipPos = (a_Position.xy / u_ScreenSize.xy) * 2.0 - 1.0;
         t_ClipPos.y *= -1.0;
         v_TexCoord.y = 1.0 - v_TexCoord.y;
-        gl_Position = vec4(t_ClipPos, 1.0, 1.0);
+        gl_Position = vec4(t_ClipPos, (t_Flags & ${DebugDrawFlags.ScreenSpaceDepth}u) != 0u ? a_Position.z : 1.0, 1.0);
     }
 
     if (gl_InstanceID >= 1) {
@@ -233,7 +238,7 @@ class BufferPage {
         ];
 
         this.inputLayout = cache.createInputLayout({
-            indexBufferFormat: GfxFormat.U16_R,
+            indexBufferFormat: indexCount === 0 ? null : GfxFormat.U16_R,
             vertexAttributeDescriptors,
             vertexBufferDescriptors,
         });
@@ -242,10 +247,11 @@ class BufferPage {
     public getCurrentVertexID() { return (this.vertexDataOffs / this.vertexStride) >>> 0; }
     private remainVertex() { return this.vertexData.length - this.vertexDataOffs; }
     private remainIndex() { return this.indexData.length - this.indexDataOffs; }
-    public getDrawCount() { return this.indexDataOffs; }
+    public getDrawCount() { return this.indexData.length === 0 ? this.getCurrentVertexID() : this.indexDataOffs; }
 
     public canAllocVertices(vertexCount: number, indexCount: number): boolean {
-        return (vertexCount * this.vertexStride) <= this.remainVertex() && indexCount <= this.remainIndex();
+        return (indexCount === 0) === (this.indexData.length === 0) &&
+            (vertexCount * this.vertexStride) <= this.remainVertex() && indexCount <= this.remainIndex();
     }
 
     public vertexPCF(v: ReadonlyVec3, c: Readonly<Color>, options: DebugDrawOptions): void {
@@ -272,7 +278,8 @@ class BufferPage {
 
     public endFrame(cache: GfxRenderCache, templateRenderInst: GfxRenderInst): void {
         const vertexBuffer = cache.dynamicBufferCache.allocateData(GfxBufferUsage.Vertex, new Uint8Array(this.vertexData.buffer, 0, this.vertexDataOffs * 4));
-        const indexBuffer = cache.dynamicBufferCache.allocateData(GfxBufferUsage.Index, new Uint8Array(this.indexData.buffer, 0, this.indexDataOffs * 2));
+        const indexBuffer = this.indexDataOffs === 0 ? null :
+            cache.dynamicBufferCache.allocateData(GfxBufferUsage.Index, new Uint8Array(this.indexData.buffer, 0, this.indexDataOffs * 2));
 
         this.renderInst.copyFrom(templateRenderInst);
 
@@ -293,7 +300,7 @@ class BufferPage {
         if (isDepthTint || isAlways)
             this.renderInst.setMegaStateFlags({ depthCompare: GfxCompareMode.Always });
 
-        this.renderInst.setDrawCount(this.indexDataOffs);
+        this.renderInst.setDrawCount(this.getDrawCount());
 
         this.vertexDataOffs = 0;
         this.indexDataOffs = 0;
@@ -393,7 +400,7 @@ export class DebugDraw {
             if (!page.canAllocVertices(vertexCount, indexCount))
                 continue;
 
-            if (page.indexDataOffs === 0) {
+            if (page.getDrawCount() === 0) {
                 page.behaviorType = behaviorType;
                 page.fontTexture = fontTexture;
                 return page;
@@ -417,12 +424,12 @@ export class DebugDraw {
      * request into the slack of an earlier page, which draws it *before* geometry submitted earlier
      * -- invisible for opaque debug lines, but it punches wedges out of stacked translucent shapes.
      */
-    private findPageOrdered(behaviorType: BehaviorType, vertexCount: number, indexCount: number): BufferPage {
+    private findPageOrdered(behaviorType: BehaviorType, vertexCount: number): BufferPage {
         for (let i = this.orderedPageCursor; i < this.pages.length; i++) {
             const page = this.pages[i];
-            if (!page.canAllocVertices(vertexCount, indexCount))
+            if (!page.canAllocVertices(vertexCount, 0))
                 continue;
-            if (page.indexDataOffs === 0) {
+            if (page.getDrawCount() === 0) {
                 page.behaviorType = behaviorType;
                 page.fontTexture = null;
             } else if (page.behaviorType !== behaviorType || page.fontTexture !== null) {
@@ -431,7 +438,7 @@ export class DebugDraw {
             this.orderedPageCursor = i;
             return page;
         }
-        const page = new BufferPage(this.renderCache, behaviorType, align(vertexCount, this.defaultPageVertexCount), align(indexCount, this.defaultPageIndexCount), this.lineThickness);
+        const page = new BufferPage(this.renderCache, behaviorType, align(vertexCount, this.defaultPageVertexCount), 0, this.lineThickness);
         this.pages.push(page);
         this.orderedPageCursor = this.pages.length - 1;
         return page;
@@ -681,8 +688,8 @@ export class DebugDraw {
      * Editor extension: a batch of triangles with a colour per vertex, written straight into the
      * page buffers. `data` holds `vertexCount` vertices of seven floats each (x, y, z, r, g, b, a),
      * three vertices per triangle. With `DebugDrawFlags.ScreenSpace` the positions are backbuffer
-     * pixels (origin top-left); that is how the Create mode overlay draws crisp, exactly sized
-     * strokes and discs, and the per-vertex alpha is what feathers their edges.
+     * pixels (origin top-left); that is how the editor overlay draws crisp, exactly sized
+     * strokes and markers.
      */
     public drawTrianglesPC(data: Float32Array, vertexCount: number, options: DebugDrawOptions = defaultOptions): void {
         const flagsOffset = (options.flags ?? DebugDrawFlags.Default) * 2;
@@ -693,8 +700,8 @@ export class DebugDraw {
             const n = count - (count % 3);
             if (n <= 0)
                 break;
-            const page = this.findPageOrdered(this.getBehaviorType(false, false, options), n, n);
-            const baseVertex = page.getCurrentVertexID();
+            // These triangles are already expanded, so draw the uploaded range directly.
+            const page = this.findPageOrdered(this.getBehaviorType(false, false, options), n);
             const vertexData = page.vertexData;
             let dst = page.vertexDataOffs;
             let src = done * 7;
@@ -708,7 +715,6 @@ export class DebugDraw {
                 vertexData[dst + 6] = data[src + 6] + flagsOffset;
                 dst += 7;
                 src += 7;
-                page.index(baseVertex + i);
             }
             page.vertexDataOffs = dst;
             done += n;
@@ -884,6 +890,10 @@ export class DebugDraw {
         let behaviorTypesMask = 0;
         for (let i = 0; i < this.pages.length; i++) {
             const page = this.pages[i];
+            if (page.getDrawCount() === 0) {
+                page.renderInst.setDrawCount(0);
+                continue;
+            }
             page.endFrame(this.renderCache, this.templateRenderInst);
             behaviorTypesMask |= 1 << page.behaviorType;
         }

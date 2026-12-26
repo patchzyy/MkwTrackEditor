@@ -55,7 +55,7 @@ describe('object names', () => {
   });
 
   it('resolves known ids and falls back readably for unknown ones', () => {
-    expect(getKnownObjectName(0x65)).toBe('Item Box');
+    expect(getKnownObjectName(0x65)).toBe('Item box');
     expect(getKnownObjectName(0xfffe)).toBeNull();
     expect(getKnownObjectName(undefined)).toBeNull();
     expect(fallbackObjectName(0xfffe)).toBe('Unknown object 65534');

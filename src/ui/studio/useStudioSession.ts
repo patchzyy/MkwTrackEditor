@@ -1,25 +1,31 @@
 // The Model Studio's session: what is open, what is selected, and every edit made to it.
 //
-// This is the studio's answer to `MaterialMode.tsx` — the same material-document flow, but over a
-// `StudioDocument` instead of a `TrackDocument`, with its own undo stack. The material inspector
-// and the shader graph dock are reused untouched, because both already take a `GxMaterialDoc` and
-// a change callback and know nothing about tracks.
+// Every edit (a material property, a look, a texture replacement, a graph edit, an animation
+// edit) goes on one undo stack, in order. A history entry is a snapshot of everything an edit can
+// touch: the document bytes, the decoded material documents and animations, the shader graphs
+// and which of them drive their material. Only diagnostics are deferred. Finished edits are
+// written before the next selection, export or undo can observe the document.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CompiledShader, GxArchiveMaterials, GxMaterialDoc, GxMaterialRef } from '../../lib/gxMaterial';
+import type { CompiledShader, GxArchiveMaterials, GxMaterialAnimDoc, GxMaterialDoc, GxMaterialRef } from '../../lib/gxMaterial';
 import { buildPublicAssetUrl } from '../../lib/assetPaths';
+import type { RgbaImage } from '../../lib/tex0Codec';
 import type { ToastApi } from '../components/Toast';
 import { autoLayout, countRawStages, type EditorShaderGraph } from '../material/graphModel';
-import { loadStoredGraph, saveStoredGraph, sessionGraphKey } from '../material/graphStore';
-import { ensureLayerCount, materialDocEquals, withChannelLighting } from '../material/materialDoc';
+import { applyLook, detectLook, detectLookFromStages, type MaterialContext, type MaterialEdit } from '../material/looks';
+import { loadStoredGraph, loadStoredParameters, saveStoredGraph, saveStoredParameters, sessionGraphKey } from '../material/graphStore';
+import { applyParameterRecords, parameterRecords } from '../material/parameters';
+import { previewMaterialBytes } from '../material/viewportPreview';
+import type { GraphEditOptions } from '../material/GraphEditor';
+import type { ImportedTexture } from '../material/MaterialInspector';
+import { animationWarning, prepareStudioEdit, shaderChanged } from './studioEdits';
+import { compileMatches, compiledMaterialState, writeMaterialState, animDocEquals } from '../material/materialCommit';
 import { loadMaterialLibrary, type GxMaterialLibrary } from '../material/materialLibrary';
 import { materialRefKey } from '../material/materialOutlinerModel';
 import type { SceneMeshEntry } from '../material/materialScene';
-import {
-  defaultStudioTransport,
-  advanceTransport,
-  type StudioTransport,
-} from './animationTransport';
+import { patchBrresTexture } from '../../lib/tex0Brres';
+import { exportTextureAsPng, readImageFile } from '../visual/textureReplace';
+import { advanceTransport, defaultStudioTransport, syncTransportFrame, type StudioTransport } from './animationTransport';
 import {
   openStudioDocument,
   replaceStudioBrres,
@@ -30,20 +36,21 @@ import {
 } from './studioDocument';
 import {
   activeStudioAnimations,
-  buildStudioTree,
-  defaultExpandedStudioIds,
+  findStudioMaterial,
+  firstVisibleStudioMaterial,
+  isHelperModelName,
   studioTimelineDuration,
   type StudioArchiveSummary,
-  type StudioTreeNode,
 } from './studioOutlinerModel';
 import { findStudioMaterialMeshes, type StudioRendererScene } from './studioScene';
 import { loadStudioRecents, rememberStudioFile, type StudioRecentRecord } from './studioRecent';
+import { copyLookEdit, lookBadge } from './studioLooks';
+import { describeStudioTextures, encodeStudioReplacement, mainTextureOf } from './studioTextures';
 
 const COMPILE_DEBOUNCE_MS = 50;
-const HISTORY_LIMIT = 64;
-const GRAPH_HISTORY_LIMIT = 64;
+const HISTORY_LIMIT = 100;
 
-/** The bundled Funky Kong + Flame Runner archive, so the studio has content with zero setup. */
+/** The bundled Funky Kong and Wario Bike model. */
 export const DEMO_ARCHIVE_NAME = 'PreviewDummies.u8';
 const DEMO_ARCHIVE_URL = 'data/MarioKartWii/Race/PreviewDummies.u8';
 
@@ -56,59 +63,114 @@ export interface StudioTrackBridge {
   commit: (bytes: Uint8Array, status: string) => void;
 }
 
+/** The viewport's one "Lit" menu. */
+export type StudioViewMode = 'lit' | 'unlit' | 'vertexColors' | 'wireframe';
+
 export interface StudioRenderSettings {
-  textures: boolean;
-  vertexColors: boolean;
-  lighting: boolean;
-  wireframe: boolean;
+  viewMode: StudioViewMode;
   grid: boolean;
+  /** The box around the selected and hovered part. */
+  bounds: boolean;
   turntable: boolean;
 }
 
 export const defaultStudioRenderSettings: StudioRenderSettings = {
-  textures: true,
-  vertexColors: true,
-  lighting: true,
-  wireframe: false,
+  viewMode: 'lit',
   grid: true,
+  bounds: true,
   turntable: false,
 };
 
-interface StudioHistoryEntry {
-  doc: StudioDocument;
-  docs: Record<string, GxMaterialDoc>;
+/** Which material to select when a file opens: a track material by name, or the first one shown. */
+export interface StudioOpenFocus {
+  modelName?: string;
+  materialName: string;
 }
+
+export interface StudioTextureRef {
+  archivePath: string;
+  name: string;
+}
+
+interface StudioSnapshot {
+  doc: StudioDocument;
+  materials: Record<string, GxArchiveMaterials>;
+  docs: Record<string, GxMaterialDoc>;
+  anims: Record<string, GxMaterialAnimDoc | null>;
+  graphs: Record<string, EditorShaderGraph>;
+  editedGraphs: ReadonlySet<string>;
+  originalNames: ReadonlyMap<string, string>;
+  selectedTexture: StudioTextureRef | null;
+  selectedRef: GxMaterialRef | null;
+}
+
+interface StudioHistoryEntry extends StudioSnapshot {
+  label: string;
+}
+
+interface UpdateOptions {
+  transient?: boolean;
+  status?: string;
+  /** False when the caller records and publishes the batch as one step. */
+  record?: boolean;
+  /** The material to write; the selected one by default. */
+  ref?: GxMaterialRef;
+  graph?: EditorShaderGraph;
+  newTextures?: ImportedTexture[];
+  previousAnimations?: GxMaterialAnimDoc | null;
+  reset?: boolean;
+}
+
+/** Archive notes that describe how an edit was stored, not anything the user has to act on. */
+const QUIET_WARNINGS = [/no longer fits where it was/, /was given a copy of its own/, /It was already like that, so it was left alone/, /now draws in the (translucent|opaque) pass/];
 
 export interface StudioSession {
   doc: StudioDocument | null;
+  hasUnsavedChanges: boolean;
+  markExported: (snapshot: StudioDocument) => void;
   loading: boolean;
   status: string;
   setStatus: (message: string) => void;
   library: GxMaterialLibrary | null;
 
   archives: StudioArchiveSummary[];
-  tree: StudioTreeNode[];
-  query: string;
-  setQuery: (query: string) => void;
-  expanded: string[];
-  setExpanded: (ids: string[]) => void;
+  materials: Record<string, GxArchiveMaterials>;
 
   selectedRef: GxMaterialRef | null;
   selectMaterial: (ref: GxMaterialRef | null) => void;
+  selectedTexture: StudioTextureRef | null;
+  selectTexture: (ref: StudioTextureRef | null) => void;
   materialDoc: GxMaterialDoc | null;
+  /** The selected material's animations; null when it has none that could be read. */
+  materialAnims: GxMaterialAnimDoc | null;
   materialSummary: GxArchiveMaterials | null;
   selectedMeshes: SceneMeshEntry[];
   hoveredMesh: SceneMeshEntry | null;
   setHoveredMesh: (mesh: SceneMeshEntry | null) => void;
   updateMaterial: (next: GxMaterialDoc, options?: { transient?: boolean; status?: string }) => void;
-  importTexture: (texture: { name: string; format: number; width: number; height: number; mipCount: number; data: Uint8Array }) => boolean;
+  /** A compound edit from the Details panel (a look, a tint splice, an added scroll) as one undo step. */
+  applyEdit: (edit: MaterialEdit) => boolean;
+  /** Puts the selected material back the way it was when the file was opened, as one undo step. */
+  resetMaterial: () => void;
+  /** Gives these materials the selected material's look, as one undo step. */
+  copyLookTo: (targets: readonly GxMaterialRef[]) => void;
+  /** Bumped whenever texture pixels change, so thumbnails redraw. */
+  textureRevision: number;
+  /** Each material's look, by `materialRefKey`; filled in the background after a file opens. */
+  lookBadges: Record<string, string>;
+  /** Re-encodes an image into an existing texture, in place (or at `size`), as one undo step. */
+  replaceTexture: (archivePath: string, textureName: string, image: File | RgbaImage, size?: { width: number; height: number }) => Promise<boolean>;
+  /** The texture drawn on a material: what dropping an image on that part replaces. */
+  replaceMaterialTexture: (ref: GxMaterialRef, file: File) => Promise<boolean>;
+  exportTexturePng: (archivePath: string, textureName: string) => Promise<void>;
+  /** Graph node whose output is temporarily shown on the model instead of the full material. */
+  previewNodeId: string | null;
+  setPreviewNodeId: (id: string | null) => void;
 
   graph: EditorShaderGraph | null;
   compiled: CompiledShader | null;
   graphDrivesMaterial: boolean;
-  graphHistoryState: { undo: number; redo: number };
-  setGraph: (graph: EditorShaderGraph, options?: { record?: boolean; undoFrom?: EditorShaderGraph; edited?: boolean }) => void;
-  stepGraphHistory: (direction: 'undo' | 'redo') => void;
+  setGraph: (graph: EditorShaderGraph, options?: GraphEditOptions & { edited?: boolean }) => void;
   resetGraphFromStages: () => void;
   convertRawStages: () => void;
   rawStagesConvertible: boolean;
@@ -120,19 +182,21 @@ export interface StudioSession {
   timelineDuration: number;
   activeAnimations: Array<{ archivePath: string; kind: string; name: string; duration: number }>;
   toggleAnimation: (archivePath: string, kind: string, name: string, enabled: boolean) => void;
+  /** Plays one skeletal clip from the start. */
+  playClip: (archivePath: string, name: string) => void;
 
   renderSettings: StudioRenderSettings;
   setRenderSettings: (next: StudioRenderSettings) => void;
-  setArchiveVisible: (archivePath: string, visible: boolean) => void;
+  wireframeSupported: boolean;
   setModelVisible: (archivePath: string, modelName: string, visible: boolean) => void;
 
-  historyState: { undo: number; redo: number };
+  historyState: { undo: number; redo: number; undoLabel: string | null; redoLabel: string | null };
   undo: () => void;
   redo: () => void;
 
   recents: StudioRecentRecord[];
   openFile: (file: File) => Promise<void>;
-  openBytes: (fileName: string, bytes: Uint8Array, origin?: StudioOrigin | null, remember?: boolean) => Promise<void>;
+  openBytes: (fileName: string, bytes: Uint8Array, origin?: StudioOrigin | null, remember?: boolean, focus?: StudioOpenFocus | null) => Promise<void>;
   openDemo: () => Promise<void>;
 
   attachScene: (scene: StudioRendererScene | null) => void;
@@ -140,137 +204,208 @@ export interface StudioSession {
   poseSignature: () => number | null;
   /** Bumped when the loaded set changed, so the viewport re-frames. */
   frameRequest: number;
-  /** True once at least one edit has been written into the open document. */
-  edited: boolean;
 }
 
-export function useStudioSession({
-  toast,
-  trackBridge,
-}: {
-  toast: ToastApi;
-  trackBridge: StudioTrackBridge | null;
-}): StudioSession {
+function sceneFlags(mode: StudioViewMode): { textures: boolean; lighting: boolean; vertexColors: boolean; wireframe: boolean } {
+  switch (mode) {
+    case 'lit':
+      return { textures: true, lighting: true, vertexColors: true, wireframe: false };
+    case 'unlit':
+      return { textures: true, lighting: false, vertexColors: true, wireframe: false };
+    case 'vertexColors':
+      return { textures: false, lighting: false, vertexColors: true, wireframe: false };
+    case 'wireframe':
+      return { textures: true, lighting: true, vertexColors: true, wireframe: true };
+  }
+}
+
+export function useStudioSession({ toast, trackBridge }: { toast: ToastApi; trackBridge: StudioTrackBridge | null }): StudioSession {
   const [library, setLibrary] = useState<GxMaterialLibrary | null>(null);
   const [doc, setDoc] = useState<StudioDocument | null>(null);
+  const [savedDoc, setSavedDoc] = useState<StudioDocument | null>(null);
   const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState('Open a model, or start with the demo character.');
+  const [status, setStatus] = useState('Ready.');
   const [materials, setMaterials] = useState<Record<string, GxArchiveMaterials>>({});
   const [sceneEpoch, setSceneEpoch] = useState(0);
-  const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState<string[]>([]);
   const [selectedRef, setSelectedRef] = useState<GxMaterialRef | null>(null);
+  const [selectedTexture, setSelectedTexture] = useState<StudioTextureRef | null>(null);
   const [hoveredMesh, setHoveredMesh] = useState<SceneMeshEntry | null>(null);
   const [docs, setDocs] = useState<Record<string, GxMaterialDoc>>({});
+  /** Each material's animations, decoded with its document; null when they could not be read. */
+  const [anims, setAnims] = useState<Record<string, GxMaterialAnimDoc | null>>({});
   const [graphs, setGraphs] = useState<Record<string, EditorShaderGraph>>({});
-  const [compiled, setCompiled] = useState<CompiledShader | null>(null);
+  /** A compile is only trusted for the exact graph object it was made from. */
+  const [compiledState, setCompiledState] = useState<{ graph: EditorShaderGraph; shader: CompiledShader } | null>(null);
   const [transport, setTransportState] = useState<StudioTransport>(defaultStudioTransport);
   const [renderSettings, setRenderSettingsState] = useState<StudioRenderSettings>(defaultStudioRenderSettings);
   const [frameRequest, setFrameRequest] = useState(0);
   const [recents, setRecents] = useState<StudioRecentRecord[]>([]);
   const [undoStack, setUndoStack] = useState<StudioHistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<StudioHistoryEntry[]>([]);
+  const [draft, setDraft] = useState<{ ref: GxMaterialRef; doc?: GxMaterialDoc; graph?: EditorShaderGraph } | null>(null);
+  const [textureRevision, setTextureRevision] = useState(0);
+  const [lookBadges, setLookBadges] = useState<Record<string, string>>({});
 
   const sceneRef = useRef<StudioRendererScene | null>(null);
-  const graphHistoryRef = useRef(new Map<string, { undo: EditorShaderGraph[]; redo: EditorShaderGraph[] }>());
   const editedGraphsRef = useRef(new Set<string>());
-  const pendingGraphStatusRef = useRef<string | null>(null);
+  const originalNamesRef = useRef<ReadonlyMap<string, string>>(new Map());
   const warnedRef = useRef(new Set<string>());
+  /** Every archive's bytes as opened, for "Reset to original". */
+  const originalBytesRef = useRef(new Map<string, Uint8Array>());
+  const badgeCacheRef = useRef(new Map<string, { doc: GxMaterialDoc | null; graph: EditorShaderGraph | null; badge: string }>());
   const trackBridgeRef = useRef(trackBridge);
   trackBridgeRef.current = trackBridge;
+
+  // The latest state, for callbacks that must not go stale between renders (undo, the dev hook).
+  const latestRef = useRef({ doc, docs, anims, graphs, selectedRef, selectedTexture, materials, library, undoStack, redoStack });
+  latestRef.current = { doc, docs, anims, graphs, selectedRef, selectedTexture, materials, library, undoStack, redoStack };
 
   // ------------------------------------------------------------------ library and recents
 
   useEffect(() => {
     let cancelled = false;
     void loadMaterialLibrary().then(
-      (module) => { if (!cancelled) setLibrary(module); },
+      (module) => {
+        if (!cancelled) setLibrary(module);
+      },
       (error: unknown) => {
         if (cancelled) return;
         toast.showToast({ tone: 'error', title: 'The material library could not be loaded', detail: error instanceof Error ? error.message : String(error) });
       },
     );
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [toast]);
 
   useEffect(() => {
     let cancelled = false;
-    void loadStudioRecents().then((entries) => { if (!cancelled) setRecents(entries); });
-    return () => { cancelled = true; };
+    void loadStudioRecents().then((entries) => {
+      if (!cancelled) setRecents(entries);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  // ------------------------------------------------------------------ scene
+
+  const applySceneSettings = useCallback((scene: StudioRendererScene, settings: StudioRenderSettings) => {
+    const flags = sceneFlags(settings.viewMode);
+    scene.setEditorTexturesEnabled?.(flags.textures);
+    scene.setEditorVertexColorsEnabled?.(flags.vertexColors);
+    scene.setEditorLightingEnabled?.(flags.lighting);
+    scene.setEditorWireframe?.(flags.wireframe);
+    scene.setStudioGridVisible?.(settings.grid);
+  }, []);
+
+  const loadDocIntoScene = useCallback(
+    (scene: StudioRendererScene, next: StudioDocument) => {
+      for (const archive of scene.listStudioArchives?.() ?? []) scene.unloadStudioArchive?.(archive.archivePath);
+      for (const file of next.brresFiles) {
+        try {
+          scene.loadStudioArchive?.(file.path, file.bytes);
+        } catch (error) {
+          toast.showToast({ tone: 'warning', title: `${file.label} could not be drawn`, detail: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    },
+    [toast],
+  );
+
+  const renderSettingsRef = useRef(renderSettings);
+  renderSettingsRef.current = renderSettings;
+
+  const attachScene = useCallback(
+    (scene: StudioRendererScene | null) => {
+      sceneRef.current = scene;
+      if (scene) {
+        applySceneSettings(scene, renderSettingsRef.current);
+        // The file may have opened before the viewport finished starting.
+        const current = latestRef.current.doc;
+        if (current && (scene.listStudioArchives?.() ?? []).length === 0) {
+          loadDocIntoScene(scene, current);
+          setFrameRequest((value) => value + 1);
+        }
+      }
+      setSceneEpoch((value) => value + 1);
+    },
+    [applySceneSettings, loadDocIntoScene],
+  );
 
   // ------------------------------------------------------------------ opening
 
-  const attachScene = useCallback((scene: StudioRendererScene | null) => {
-    sceneRef.current = scene;
-    setSceneEpoch((value) => value + 1);
-  }, []);
-
-  const loadIntoScene = useCallback(
-    (next: StudioDocument, materialLibrary: GxMaterialLibrary | null) => {
-      const scene = sceneRef.current;
-      if (scene) {
-        for (const archive of scene.listStudioArchives?.() ?? []) scene.unloadStudioArchive?.(archive.archivePath);
-        for (const file of next.brresFiles) {
-          try {
-            scene.loadStudioArchive?.(file.path, file.bytes);
-          } catch (error) {
-            toast.showToast({
-              tone: 'warning',
-              title: `${file.label} could not be drawn`,
-              detail: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-      }
-
+  const listArchives = useCallback(
+    (next: StudioDocument, materialLibrary: GxMaterialLibrary): Record<string, GxArchiveMaterials> => {
       const listed: Record<string, GxArchiveMaterials> = {};
-      if (materialLibrary) {
-        for (const file of next.brresFiles) {
-          try {
-            listed[file.path] = materialLibrary.listArchiveMaterials(file.path, file.bytes);
-          } catch (error) {
-            toast.showToast({
-              tone: 'warning',
-              title: `${file.label} could not be read`,
-              detail: error instanceof Error ? error.message : String(error),
-            });
-          }
+      for (const file of next.brresFiles) {
+        try {
+          listed[file.path] = materialLibrary.listArchiveMaterials(file.path, file.bytes);
+        } catch (error) {
+          toast.showToast({ tone: 'warning', title: `${file.label} could not be read`, detail: error instanceof Error ? error.message : String(error) });
         }
       }
-      setMaterials(listed);
-      setSceneEpoch((value) => value + 1);
-      setFrameRequest((value) => value + 1);
+      return listed;
     },
     [toast],
   );
 
   const openBytes = useCallback(
-    async (fileName: string, bytes: Uint8Array, origin: StudioOrigin | null = null, remember = true) => {
+    async (fileName: string, bytes: Uint8Array, origin: StudioOrigin | null = null, remember = true, focus: StudioOpenFocus | null = null) => {
       setLoading(true);
       try {
-        const materialLibrary = library ?? (await loadMaterialLibrary());
-        if (library === null) setLibrary(materialLibrary);
+        const materialLibrary = latestRef.current.library ?? (await loadMaterialLibrary());
+        if (latestRef.current.library === null) setLibrary(materialLibrary);
         const next = openStudioDocument(fileName, bytes, origin);
+        // The viewport may attach its scene before this render lands; it loads whatever is here.
+        latestRef.current = { ...latestRef.current, doc: next };
+        const scene = sceneRef.current;
+        if (scene) loadDocIntoScene(scene, next);
+        const listed = listArchives(next, materialLibrary);
+
+        // Pick what Details shows straight away, so it is never empty.
+        const sceneModels = scene?.listStudioArchives?.() ?? [];
+        const summaries: StudioArchiveSummary[] = next.brresFiles.map((file) => {
+          const sceneArchive = sceneModels.find((entry) => entry.archivePath === file.path);
+          const models = sceneArchive?.models.map((model) => ({ ...model })) ??
+            (listed[file.path]?.models ?? []).map((model) => ({
+              modelName: model.modelName,
+              visible: !isHelperModelName(model.modelName),
+              materialCount: model.materials.length,
+              shapeCount: 0,
+              nodeCount: 0,
+            }));
+          return { archivePath: file.path, label: file.label, visible: true, models, materials: listed[file.path] ?? null, animations: [] };
+        });
+        const initial = (focus ? findStudioMaterial(summaries, focus) : null) ?? firstVisibleStudioMaterial(summaries);
+
         setDoc(next);
+        setSavedDoc(next);
+        setMaterials(listed);
         setDocs({});
+        setAnims({});
         setGraphs({});
-        setSelectedRef(null);
-        setCompiled(null);
+        setSelectedRef(initial);
+        setSelectedTexture(null);
+        setCompiledState(null);
         setUndoStack([]);
         setRedoStack([]);
-        setQuery('');
-        // Cleared so the "expand the archives and their models" effect runs for the new document.
-        setExpanded([]);
-        graphHistoryRef.current = new Map();
         editedGraphsRef.current = new Set();
+        setDraft(null);
+        setHoveredMesh(null);
+        scene?.setEditorSceneTimeFrames?.(0);
         warnedRef.current = new Set();
+        originalNamesRef.current = new Map();
+        originalBytesRef.current = new Map(next.brresFiles.map((file) => [file.path, file.bytes]));
+        badgeCacheRef.current = new Map();
+        setLookBadges({});
         setTransportState(defaultStudioTransport);
-        loadIntoScene(next, materialLibrary);
+        setSceneEpoch((value) => value + 1);
+        setFrameRequest((value) => value + 1);
         setStatus(
           origin === null
-            ? `Opened ${next.fileName} — ${next.brresFiles.length} model file${next.brresFiles.length === 1 ? '' : 's'}.`
-            : `Opened ${studioBrresLabel(origin.archivePath)} from ${origin.trackName}. Edits go straight back into the track.`,
+            ? `Opened ${next.fileName}.`
+            : `Opened ${focus?.materialName ?? studioBrresLabel(origin.archivePath)} from ${origin.trackName}. Edits go straight back into the track.`,
         );
         if (remember && origin === null) {
           const record = await rememberStudioFile(fileName, bytes);
@@ -284,7 +419,7 @@ export function useStudioSession({
         setLoading(false);
       }
     },
-    [library, loadIntoScene, toast],
+    [listArchives, loadDocIntoScene, toast],
   );
 
   const openFile = useCallback(
@@ -302,7 +437,7 @@ export function useStudioSession({
       if (!response.ok) throw new Error(`The bundled demo character could not be fetched (${response.status}).`);
       const bytes = new Uint8Array(await response.arrayBuffer());
       await openBytes(DEMO_ARCHIVE_NAME, bytes, null, false);
-      setStatus('Opened the demo character: Funky Kong on a Flame Runner.');
+      setStatus('Opened Funky Kong on the Wario Bike.');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setStatus(message);
@@ -312,7 +447,7 @@ export function useStudioSession({
     }
   }, [openBytes, toast]);
 
-  // ------------------------------------------------------------------ the outliner model
+  // ------------------------------------------------------------------ what is open
 
   const sceneArchives = useMemo(() => {
     void sceneEpoch;
@@ -324,19 +459,28 @@ export function useStudioSession({
     if (doc === null) return [];
     return doc.brresFiles.map((file) => {
       const sceneArchive = sceneArchives.find((entry) => entry.archivePath === file.path) ?? null;
-      const models = sceneArchive?.models ?? [];
-      return {
-        archivePath: file.path,
-        label: file.label,
-        visible: models.length === 0 || models.some((model) => model.visible),
-        models: models.map((model) => ({
+      const listing = materials[file.path] ?? null;
+      const models =
+        sceneArchive?.models.map((model) => ({
           modelName: model.modelName,
           visible: model.visible,
           materialCount: model.materialCount,
           shapeCount: model.shapeCount,
           nodeCount: model.nodeCount,
-        })),
-        materials: materials[file.path] ?? null,
+        })) ??
+        (listing?.models ?? []).map((model) => ({
+          modelName: model.modelName,
+          visible: !isHelperModelName(model.modelName),
+          materialCount: model.materials.length,
+          shapeCount: 0,
+          nodeCount: 0,
+        }));
+      return {
+        archivePath: file.path,
+        label: file.label,
+        visible: models.length === 0 || models.some((model) => model.visible),
+        models,
+        materials: listing,
         animations: (sceneArchive?.animations ?? []).map((animation) => ({
           kind: animation.kind,
           name: animation.name,
@@ -348,62 +492,83 @@ export function useStudioSession({
     });
   }, [doc, materials, sceneArchives]);
 
-  useEffect(() => {
-    if (archives.length === 0) return;
-    setExpanded((current) => (current.length > 0 ? current : defaultExpandedStudioIds(archives)));
-  }, [archives]);
-
-  const tree = useMemo(() => buildStudioTree(archives, query), [archives, query]);
   const timelineDuration = useMemo(() => studioTimelineDuration(archives), [archives]);
   const activeAnimations = useMemo(() => activeStudioAnimations(archives), [archives]);
 
   // ------------------------------------------------------------------ material selection
 
   const selectedKey = selectedRef ? materialRefKey(selectedRef) : null;
-  const materialDoc = selectedKey ? docs[selectedKey] ?? null : null;
+  const activeDraft = draft?.ref === selectedRef ? draft : null;
+  const materialDoc = activeDraft?.doc ?? (selectedKey ? docs[selectedKey] ?? null : null);
+  /** Undefined until decoded; null when they could not be. */
+  const materialAnims = selectedKey && selectedKey in anims ? anims[selectedKey] : undefined;
   const materialSummary = selectedRef ? materials[selectedRef.archivePath] ?? null : null;
-  const graph = selectedRef ? graphs[sessionGraphKey(selectedRef)] ?? null : null;
+  const graphKey = selectedRef ? sessionGraphKey(selectedRef) : null;
+  const graph = activeDraft?.graph ?? (graphKey ? graphs[graphKey] ?? null : null);
+  const compiled = compiledState?.graph === graph ? compiledState.shader : null;
 
   const archiveBytes = useCallback(
-    (archivePath: string): Uint8Array | null => doc?.brresFiles.find((file) => file.path === archivePath)?.bytes ?? null,
-    [doc],
+    (archivePath: string): Uint8Array | null => latestRef.current.doc?.brresFiles.find((file) => file.path === archivePath)?.bytes ?? null,
+    [],
   );
 
   useEffect(() => {
-    if (!selectedRef || !library) return;
+    if (!selectedRef || !library || !doc) return;
     const key = materialRefKey(selectedRef);
     if (docs[key]) return;
-    const bytes = archiveBytes(selectedRef.archivePath);
+    const bytes = doc.brresFiles.find((file) => file.path === selectedRef.archivePath)?.bytes;
     if (!bytes) return;
     try {
       const decoded = library.decodeMaterial(bytes, selectedRef.modelName, selectedRef.materialName);
+      let decodedAnims: GxMaterialAnimDoc | null = null;
+      try {
+        decodedAnims = library.decodeMaterialAnimations(bytes, selectedRef.modelName, selectedRef.materialName);
+      } catch {
+        setStatus(`The animations of ${selectedRef.materialName} could not be read, so they are left as they are.`);
+      }
+      setAnims((current) => ({ ...current, [key]: decodedAnims }));
       setDocs((current) => ({ ...current, [key]: decoded }));
-    } catch (error) {
+    } catch {
       setStatus(`${selectedRef.materialName} could not be read, so it cannot be edited.`);
     }
-  }, [archiveBytes, docs, library, selectedRef]);
+  }, [doc, docs, library, selectedRef]);
 
   useEffect(() => {
-    if (!selectedRef || !library || !materialDoc) return;
+    if (!selectedRef || !library || !materialDoc || materialAnims === undefined) return;
     const key = sessionGraphKey(selectedRef);
     if (graphs[key]) return;
     let cancelled = false;
-    const fallback = autoLayout(library.decompileShader(materialDoc));
-    void loadStoredGraph(selectedRef, materialDoc.tevStages).then((stored) => {
+    const fallback = autoLayout(library.decompileShader(materialDoc, materialAnims ?? undefined));
+    void Promise.all([loadStoredGraph(selectedRef, materialDoc, materialAnims), loadStoredParameters(selectedRef)]).then(([stored, names]) => {
       if (cancelled) return;
       // A graph stored before this build learned a node still holds read-only "Special step"
       // cards for steps it can now draw properly; prefer the fresh read and lose only the layout.
-      const chosen = stored && countRawStages(stored) <= countRawStages(fallback) ? stored : fallback;
+      const chosen = applyParameterRecords(stored && countRawStages(stored) <= countRawStages(fallback) ? stored : fallback, names);
       setGraphs((current) => (current[key] ? current : { ...current, [key]: chosen }));
     });
-    return () => { cancelled = true; };
-  }, [graphs, library, materialDoc, selectedRef]);
+    return () => {
+      cancelled = true;
+    };
+  }, [graphs, library, materialAnims, materialDoc, selectedRef]);
+
+  /** The archive's animation files, so a new scroll can join a length the model already plays. */
+  const timebase = useMemo(() => {
+    if (!library || !selectedRef || !doc) return undefined;
+    const bytes = doc.brresFiles.find((file) => file.path === selectedRef.archivePath)?.bytes;
+    if (!bytes) return undefined;
+    try {
+      return library.describeAnimationTimebase(bytes, selectedRef.archivePath);
+    } catch {
+      return undefined;
+    }
+  }, [doc, library, selectedRef]);
 
   useEffect(() => {
-    if (!library || !graph || !materialDoc) return;
-    const timer = window.setTimeout(() => setCompiled(library.compileShaderGraph(graph, materialDoc)), COMPILE_DEBOUNCE_MS);
+    if (!library || !graph || !materialDoc || materialAnims === undefined) return;
+    const context = materialAnims ? { animations: materialAnims, timebase } : undefined;
+    const timer = window.setTimeout(() => setCompiledState({ graph, shader: library.compileShaderGraph(graph, materialDoc, context) }), COMPILE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [graph, library, materialDoc]);
+  }, [graph, library, materialAnims, materialDoc, timebase]);
 
   const selectedMeshes = useMemo<SceneMeshEntry[]>(() => {
     void sceneEpoch;
@@ -414,6 +579,10 @@ export function useStudioSession({
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
+    if (!renderSettings.bounds) {
+      scene.setEditorMeshHighlight?.([]);
+      return;
+    }
     const highlights = [
       ...selectedMeshes.map((mesh) => ({ target: mesh, selected: true })),
       ...(hoveredMesh && !selectedMeshes.some((mesh) => mesh.drawOpIndex === hoveredMesh.drawOpIndex && mesh.modelName === hoveredMesh.modelName)
@@ -421,220 +590,582 @@ export function useStudioSession({
         : []),
     ];
     scene.setEditorMeshHighlight?.(highlights);
-  }, [hoveredMesh, selectedMeshes]);
+  }, [hoveredMesh, renderSettings.bounds, selectedMeshes]);
 
   const selectMaterial = useCallback((ref: GxMaterialRef | null) => {
+    setDraft(null);
     setSelectedRef(ref);
-    if (ref) setStatus(`Selected ${ref.materialName}.`);
+    setSelectedTexture(null);
   }, []);
 
-  // ------------------------------------------------------------------ editing
+  const selectTexture = useCallback((ref: StudioTextureRef | null) => {
+    setDraft(null);
+    setSelectedTexture(ref);
+  }, []);
+
+  // ------------------------------------------------------------------ history
 
   const surfaceWarnings = useCallback(
     (warnings: readonly string[]) => {
       for (const message of warnings) {
-        if (warnedRef.current.has(message)) continue;
-        warnedRef.current.add(message);
+        const note = animationWarning(message);
+        if (QUIET_WARNINGS.some((pattern) => pattern.test(message)) || warnedRef.current.has(note ?? message)) continue;
+        warnedRef.current.add(note ?? message);
+        if (note) {
+          setStatus(note);
+          continue;
+        }
         toast.showToast({ tone: 'warning', title: 'Model Studio', detail: message });
       }
     },
     [toast],
   );
 
-  const pushHistory = useCallback((entry: StudioHistoryEntry) => {
-    setUndoStack((current) => [...current.slice(-(HISTORY_LIMIT - 1)), entry]);
-    setRedoStack([]);
+  const snapshot = useCallback((): StudioSnapshot | null => {
+    const latest = latestRef.current;
+    if (!latest.doc) return null;
+    return {
+      doc: latest.doc,
+      materials: latest.materials,
+      docs: latest.docs,
+      anims: latest.anims,
+      graphs: latest.graphs,
+      editedGraphs: new Set(editedGraphsRef.current),
+      selectedRef: latest.selectedRef,
+      selectedTexture: latest.selectedTexture,
+      originalNames: originalNamesRef.current,
+    };
   }, []);
 
-  const updateMaterial = useCallback(
-    (next: GxMaterialDoc, options: { transient?: boolean; status?: string } = {}) => {
-      const ref = selectedRef;
-      if (!ref || !doc) return;
-      const key = materialRefKey(ref);
-      const nextDocs = { ...docs, [key]: next };
-      setDocs(nextDocs);
-      if (options.transient || !library) return;
-
-      const bytes = archiveBytes(ref.archivePath);
-      if (!bytes) return;
-      try {
-        const result = library.applyMaterial(bytes, ref.modelName, ref.materialName, next);
-        pushHistory({ doc, docs });
-        const nextDoc = replaceStudioBrres(doc, ref.archivePath, result.brres);
-        setDoc(nextDoc);
-        surfaceWarnings(result.warnings);
-        const live = sceneRef.current?.reloadEditorMaterial?.(ref.archivePath, ref.modelName, ref.materialName, result.brres) ?? false;
-        setSceneEpoch((value) => value + 1);
-        const bridge = trackBridgeRef.current;
-        if (bridge && bridge.origin.archivePath === nextDoc.origin?.archivePath) {
-          bridge.commit(result.brres, options.status ?? `Edited ${ref.materialName}.`);
-        }
-        if (options.status) {
-          setStatus(live ? options.status : `${options.status} The studio viewport could not show it live.`);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setStatus(`${ref.materialName} could not be saved, so nothing was changed.`);
-        toast.showToast({ tone: 'error', title: `${ref.materialName} could not be saved`, detail: message });
-      }
+  const pushHistory = useCallback(
+    (label: string, entry = snapshot()) => {
+      if (!entry) return;
+      const undoStack = [...latestRef.current.undoStack.slice(-(HISTORY_LIMIT - 1)), { ...entry, label }];
+      latestRef.current = { ...latestRef.current, undoStack, redoStack: [] };
+      setUndoStack(undoStack);
+      setRedoStack([]);
     },
-    [archiveBytes, doc, docs, library, pushHistory, selectedRef, surfaceWarnings, toast],
+    [snapshot],
   );
 
-  const importTexture = useCallback(
-    (texture: { name: string; format: number; width: number; height: number; mipCount: number; data: Uint8Array }): boolean => {
-      const ref = selectedRef;
-      if (!ref || !doc || !library) return false;
+  /** A batch publishes its final bytes to the track once. */
+  const commitArchive = useCallback(
+    (archivePath: string, bytes: Uint8Array, message: string, publish = true) => {
+      const latest = latestRef.current;
+      if (!latest.doc) return null;
+      const nextDoc = replaceStudioBrres(latest.doc, archivePath, bytes);
+      latestRef.current = { ...latest, doc: nextDoc };
+      setDoc(nextDoc);
+      const bridge = trackBridgeRef.current;
+      if (publish && bridge && bridge.origin.archivePath === nextDoc.origin?.archivePath) bridge.commit(bytes, message);
+      return nextDoc;
+    },
+    [],
+  );
+
+  // ------------------------------------------------------------------ editing
+
+  const refreshListing = useCallback((archivePath: string, listing: GxArchiveMaterials) => {
+    const materials = { ...latestRef.current.materials, [archivePath]: listing };
+    latestRef.current = { ...latestRef.current, materials };
+    setMaterials(materials);
+  }, []);
+
+  const updateMaterialState = useCallback(
+    (next: GxMaterialDoc, nextAnims: GxMaterialAnimDoc | null, options: UpdateOptions = {}): boolean => {
+      const latest = latestRef.current;
+      const ref = options.ref ?? latest.selectedRef;
+      if (!ref || !latest.doc || !latest.library) return false;
+      const key = materialRefKey(ref);
+      if (options.transient) {
+        setDraft({ ref, doc: next });
+        return true;
+      }
+      setDraft(null);
       const bytes = archiveBytes(ref.archivePath);
       if (!bytes) return false;
-      const nextBytes = library.addTexture(bytes, {
-        name: texture.name,
-        format: texture.format as never,
-        width: texture.width,
-        height: texture.height,
-        mipCount: texture.mipCount,
-        data: texture.data,
-      });
-      pushHistory({ doc, docs });
-      const nextDoc = replaceStudioBrres(doc, ref.archivePath, nextBytes);
-      setDoc(nextDoc);
+      let result: ReturnType<typeof prepareStudioEdit>;
       try {
-        setMaterials((current) => ({ ...current, [ref.archivePath]: library.listArchiveMaterials(ref.archivePath, nextBytes) }));
-      } catch {
-        // The listing is a convenience; the bytes are already written.
+        result = prepareStudioEdit(latest.library, bytes, ref, latest.docs[key], options.previousAnimations ?? latest.anims[key] ?? null, next, nextAnims, options.newTextures);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setStatus(`${ref.materialName} could not be saved. ${message}`);
+        toast.showToast({ tone: 'error', title: `${ref.materialName} could not be saved`, detail: message });
+        return false;
       }
-      const live = sceneRef.current?.addEditorTexture?.(texture.name, texture) ?? false;
-      const bridge = trackBridgeRef.current;
-      if (bridge && bridge.origin.archivePath === nextDoc.origin?.archivePath) bridge.commit(nextBytes, `Imported ${texture.name}.`);
+
+      const message = options.status ?? `Edited ${ref.materialName}.`;
+      if (options.record !== false) pushHistory(message.replace(/\.$/, ''));
+      const renamed = ref.materialName !== next.name;
+      const target = renamed ? { ...ref, materialName: next.name } : ref;
+      const targetKey = materialRefKey(target);
+      const nextDocs = { ...latest.docs, [targetKey]: next };
+      const nextAnimsByKey = { ...latest.anims, [targetKey]: nextAnims };
+      const nextGraphs = { ...latest.graphs };
+      if (renamed) {
+        delete nextDocs[key];
+        delete nextAnimsByKey[key];
+        if (nextGraphs[key]) nextGraphs[targetKey] = nextGraphs[key];
+        delete nextGraphs[key];
+        if (editedGraphsRef.current.delete(key)) editedGraphsRef.current.add(targetKey);
+        const names = new Map(originalNamesRef.current);
+        names.set(targetKey, names.get(key) ?? ref.materialName);
+        names.delete(key);
+        originalNamesRef.current = names;
+        badgeCacheRef.current.delete(key);
+        setSelectedRef(target);
+      }
+      if (options.graph) {
+        nextGraphs[targetKey] = options.graph;
+        if (options.reset) editedGraphsRef.current.delete(targetKey);
+        else editedGraphsRef.current.add(targetKey);
+      }
+      latestRef.current = {
+        ...latestRef.current, docs: nextDocs, anims: nextAnimsByKey, graphs: nextGraphs,
+        selectedRef: renamed ? target : latest.selectedRef,
+      };
+      setDocs(nextDocs);
+      setAnims(nextAnimsByKey);
+      setGraphs(nextGraphs);
+      commitArchive(ref.archivePath, result.brres, message, options.record !== false);
+      if (result.listing) refreshListing(ref.archivePath, result.listing);
+      if (options.newTextures?.length) setTextureRevision((value) => value + 1);
+      setStatus(message);
+      surfaceWarnings(result.warnings);
+      const scene = sceneRef.current;
+      try {
+        const materialLive = !renamed && !options.newTextures?.length && scene?.reloadEditorMaterial?.(ref.archivePath, ref.modelName, ref.materialName, result.brres);
+        const animationsLive = !result.animationsMoved || (materialLive && scene?.reloadEditorAnimations?.(ref.archivePath, result.brres));
+        if (!(materialLive && animationsLive)) scene?.loadStudioArchive?.(ref.archivePath, result.brres);
+      } catch (error) {
+        toast.showToast({ tone: 'warning', title: 'The edit was saved, but the preview could not refresh', detail: error instanceof Error ? error.message : String(error) });
+      }
       setSceneEpoch((value) => value + 1);
-      setStatus(live ? `Imported ${texture.name}.` : `Imported ${texture.name}, but the viewport could not upload it.`);
       return true;
     },
-    [archiveBytes, doc, docs, library, pushHistory, selectedRef],
+    [archiveBytes, commitArchive, pushHistory, refreshListing, surfaceWarnings, toast],
+  );
+
+  /** An edit to the material alone (the Details panel's): its animations stay as they are. */
+  const updateMaterial = useCallback(
+    (next: GxMaterialDoc, options: UpdateOptions = {}) => {
+      const latest = latestRef.current;
+      const key = latest.selectedRef ? materialRefKey(latest.selectedRef) : null;
+      updateMaterialState(next, key ? latest.anims[key] ?? null : null, options);
+    },
+    [updateMaterialState],
+  );
+
+  const replaceTexture = useCallback(
+    async (archivePath: string, textureName: string, image: File | RgbaImage, size?: { width: number; height: number }): Promise<boolean> => {
+      try {
+        const opened = originalBytesRef.current;
+        const rgba = image instanceof File ? await readImageFile(image) : image;
+        if (opened !== originalBytesRef.current) return false;
+        const latest = latestRef.current;
+        const bytes = archiveBytes(archivePath);
+        if (!bytes || !latest.library) return false;
+        const info = describeStudioTextures(bytes, latest.materials[archivePath] ?? null).get(textureName);
+        if (!info) throw new Error(`${textureName} is not in this file.`);
+        const replacement = encodeStudioReplacement(rgba, info, size);
+        const nextBytes = patchBrresTexture(bytes, textureName, { ...replacement, pixelData: replacement.data });
+        const listing = latest.library.listArchiveMaterials(archivePath, nextBytes);
+        pushHistory(`Replace ${textureName}`);
+        commitArchive(archivePath, nextBytes, `Replaced ${textureName}.`);
+        refreshListing(archivePath, listing);
+        const scene = sceneRef.current;
+        try {
+          const live = scene?.reloadEditorTexture?.(textureName, replacement, archivePath);
+          if (!live) scene?.loadStudioArchive?.(archivePath, nextBytes);
+        } catch (error) {
+          toast.showToast({ tone: 'warning', title: 'The image was replaced, but the preview could not refresh', detail: error instanceof Error ? error.message : String(error) });
+        }
+        setSceneEpoch((value) => value + 1);
+        setTextureRevision((value) => value + 1);
+        setStatus(`Replaced ${textureName} (${replacement.width}×${replacement.height}).`);
+        return true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setStatus(`${textureName} was not replaced: ${message}`);
+        toast.showToast({ tone: 'error', title: `${textureName} was not replaced`, detail: message });
+        return false;
+      }
+    },
+    [archiveBytes, commitArchive, pushHistory, refreshListing, toast],
+  );
+
+  const replaceMaterialTexture = useCallback(
+    async (ref: GxMaterialRef, file: File): Promise<boolean> => {
+      const latest = latestRef.current;
+      const texture = mainTextureOf(ref, latest.materials[ref.archivePath] ?? null, latest.docs[materialRefKey(ref)] ?? null);
+      if (!texture) {
+        setStatus(`${ref.materialName} has no texture to replace.`);
+        return false;
+      }
+      return replaceTexture(ref.archivePath, texture, file);
+    },
+    [replaceTexture],
+  );
+
+  const exportTexturePng = useCallback(
+    async (archivePath: string, textureName: string) => {
+      const bytes = archiveBytes(archivePath);
+      const info = describeStudioTextures(bytes, latestRef.current.materials[archivePath] ?? null).get(textureName);
+      if (!bytes || !info) return;
+      try {
+        await exportTextureAsPng(bytes, info);
+        setStatus(`Saved ${textureName}.png.`);
+      } catch (error) {
+        toast.showToast({ tone: 'error', title: `${textureName} could not be saved`, detail: error instanceof Error ? error.message : String(error) });
+      }
+    },
+    [archiveBytes, toast],
   );
 
   // ------------------------------------------------------------------ graph
 
   const setGraph = useCallback(
-    (next: EditorShaderGraph, options: { record?: boolean; undoFrom?: EditorShaderGraph; edited?: boolean } = {}) => {
-      const ref = selectedRef;
-      if (!ref) return;
+    (next: EditorShaderGraph, options: GraphEditOptions & { edited?: boolean } = {}) => {
+      const latest = latestRef.current;
+      const ref = latest.selectedRef;
+      if (!ref || !latest.library || ref !== selectedRef) return;
       const key = sessionGraphKey(ref);
-      if (options.record !== false) {
-        const entry = graphHistoryRef.current.get(key) ?? { undo: [], redo: [] };
-        const before = options.undoFrom ?? graphs[key];
-        if (before) {
-          entry.undo = [...entry.undo.slice(-(GRAPH_HISTORY_LIMIT - 1)), before];
-          entry.redo = [];
-          graphHistoryRef.current.set(key, entry);
+      if (options.newTextures?.length && latest.graphs[key] !== graph) return;
+      const current = latest.docs[key];
+      if (!current) return;
+      if (options.record === false) {
+        setDraft({ ref, graph: next });
+        return;
+      }
+      setDraft(null);
+      const before = latest.graphs[key];
+      const compound = !!options.doc || !!options.newTextures?.length;
+      const changed = options.edited !== false && (compound || shaderChanged(before, next));
+      if (changed) {
+        const doc = options.doc ?? current;
+        const animations = latest.anims[key] ?? null;
+        const shader = latest.library.compileShaderGraph(next, doc, { animations: animations ?? latest.library.createEmptyMaterialAnimDoc(), timebase });
+        const error = shader.ok ? null : shader.diagnostics.find((entry) => entry.severity === 'error')?.message ?? 'The shader could not compile.';
+        if (error && compound) {
+          setStatus(error);
+          return;
         }
+        setCompiledState({ graph: next, shader });
+        const state = compiledMaterialState(doc, animations, shader);
+        if (state || compound) {
+          updateMaterialState(state?.doc ?? doc, state?.animations ?? animations, {
+            graph: next, newTextures: options.newTextures, status: options.status ?? `Updated the shader for ${doc.name}.`,
+          });
+          return;
+        }
+        setStatus(error ?? options.status ?? 'Edited the shader graph.');
       }
+      pushHistory('Edit the shader graph');
       if (options.edited === false) editedGraphsRef.current.delete(key);
-      else if (options.record !== false) editedGraphsRef.current.add(key);
-      setGraphs((current) => ({ ...current, [key]: next }));
+      else if (changed) editedGraphsRef.current.add(key);
+      const nextGraphs = { ...latest.graphs, [key]: next };
+      latestRef.current = { ...latestRef.current, graphs: nextGraphs };
+      setGraphs(nextGraphs);
     },
-    [graphs, selectedRef],
+    [graph, pushHistory, selectedRef, timebase, updateMaterialState],
   );
 
-  const stepGraphHistory = useCallback(
-    (direction: 'undo' | 'redo') => {
-      const ref = selectedRef;
-      if (!ref) return;
-      const key = sessionGraphKey(ref);
-      const entry = graphHistoryRef.current.get(key);
-      const current = graphs[key];
-      if (!entry || !current) return;
-      const stack = direction === 'undo' ? entry.undo : entry.redo;
-      const snapshot = stack.at(-1);
-      if (!snapshot) return;
-      if (direction === 'undo') {
-        entry.undo = entry.undo.slice(0, -1);
-        entry.redo = [...entry.redo.slice(-(GRAPH_HISTORY_LIMIT - 1)), current];
-      } else {
-        entry.redo = entry.redo.slice(0, -1);
-        entry.undo = [...entry.undo.slice(-(GRAPH_HISTORY_LIMIT - 1)), current];
-      }
-      graphHistoryRef.current.set(key, entry);
-      setGraphs((currentGraphs) => ({ ...currentGraphs, [key]: snapshot }));
-      setStatus(direction === 'undo' ? 'Undid the last change to the shader graph.' : 'Redid the last change to the shader graph.');
-    },
-    [graphs, selectedRef],
-  );
-
-  const graphHistoryState = useMemo(() => {
-    const entry = selectedRef ? graphHistoryRef.current.get(sessionGraphKey(selectedRef)) : undefined;
-    return { undo: entry?.undo.length ?? 0, redo: entry?.redo.length ?? 0 };
-  }, [graphs, selectedRef]);
-
-  const lastAppliedRef = useRef('');
+  // Only ever store a graph that really compiles to the material as it is.
   useEffect(() => {
-    if (!materialDoc || !compiled?.ok || !selectedRef) return;
-    if (!editedGraphsRef.current.has(sessionGraphKey(selectedRef))) return;
-    const fingerprint = JSON.stringify(compiled.tevStages);
-    if (fingerprint === JSON.stringify(materialDoc.tevStages)) {
-      lastAppliedRef.current = fingerprint;
-      return;
-    }
-    if (fingerprint === lastAppliedRef.current) return;
-    lastAppliedRef.current = fingerprint;
-    const next = { ...materialDoc, tevStages: compiled.tevStages.map((stage) => ({ ...stage })) };
-    if (materialDocEquals(next, materialDoc)) return;
-    const message = pendingGraphStatusRef.current ?? `Updated ${materialDoc.name} to match the shader graph.`;
-    pendingGraphStatusRef.current = null;
-    updateMaterial(next, { status: message });
-  }, [compiled, materialDoc, selectedRef, updateMaterial]);
-
-  // Only ever store a graph that really compiles to the material's current stages: the key is
-  // those stages, so filing an edited graph under the pre-edit key would show it again for a
-  // material it no longer describes.
-  useEffect(() => {
-    if (!selectedRef || !graph || !materialDoc) return;
-    if (!compiled?.ok || JSON.stringify(compiled.tevStages) !== JSON.stringify(materialDoc.tevStages)) return;
-    const timer = window.setTimeout(() => void saveStoredGraph(selectedRef, materialDoc.tevStages, graph), 600);
+    if (!selectedRef || !graph || !materialDoc || materialAnims === undefined) return;
+    if (activeDraft || compiledState?.graph !== graph || !compileMatches(materialDoc, materialAnims, compiled)) return;
+    const timer = window.setTimeout(() => void saveStoredGraph(selectedRef, materialDoc, materialAnims, graph), 600);
     return () => window.clearTimeout(timer);
-  }, [compiled, graph, materialDoc, selectedRef]);
+  }, [activeDraft, compiled, compiledState, graph, materialAnims, materialDoc, selectedRef]);
+
+  // Parameter names are filed per material without the stage hash, so they outlive the graph.
+  const savedNamesRef = useRef('');
+  useEffect(() => {
+    if (!selectedRef || !graph || activeDraft) return;
+    const records = parameterRecords(graph);
+    const key = `${sessionGraphKey(selectedRef)}#${JSON.stringify(records)}`;
+    if (key === savedNamesRef.current) return;
+    const timer = window.setTimeout(() => {
+      savedNamesRef.current = key;
+      void saveStoredParameters(selectedRef, records);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [activeDraft, graph, selectedRef]);
+
+  // "Preview this node": the viewport shows the material as if that node fed the Material node.
+  // Only the renderer sees it; the real bytes go back when the preview stops.
+  const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
+  const previewedRef = useRef<GxMaterialRef | null>(null);
+  useEffect(() => setPreviewNodeId(null), [selectedRef]);
+
+  // A paused drag may update the preview, but never the archive or history.
+  useEffect(() => {
+    if (!activeDraft || previewNodeId || !library || !materialDoc || !selectedRef) return;
+    if (activeDraft.graph && (!compiled?.ok || !shaderChanged(graphs[materialRefKey(selectedRef)], activeDraft.graph))) return;
+    const timer = window.setTimeout(() => {
+      const bytes = archiveBytes(selectedRef.archivePath);
+      if (!bytes) return;
+      const animations = materialAnims ?? null;
+      const state = activeDraft.graph ? compiledMaterialState(materialDoc, animations, compiled) : null;
+      const nextAnims = state?.animations ?? animations;
+      try {
+        const result = writeMaterialState(library, bytes, selectedRef, state?.doc ?? materialDoc, nextAnims, !animDocEquals(animations, nextAnims));
+        previewedRef.current = selectedRef;
+        sceneRef.current?.reloadEditorMaterial?.(selectedRef.archivePath, selectedRef.modelName, selectedRef.materialName, result.brres);
+        if (result.animationsMoved) sceneRef.current?.reloadEditorAnimations?.(selectedRef.archivePath, result.brres);
+      } catch {
+        // Intermediate field values can be invalid. The final write reports any error.
+      }
+    }, COMPILE_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeDraft, archiveBytes, compiled, graphs, library, materialAnims, materialDoc, previewNodeId, selectedRef]);
+  useEffect(() => {
+    if (!previewNodeId || !library || !materialDoc || !graph || !selectedRef) return;
+    const timer = window.setTimeout(() => {
+      const bytes = archiveBytes(selectedRef.archivePath);
+      if (!bytes) return;
+      const result = previewMaterialBytes(library, graph, materialDoc, materialAnims ? { animations: materialAnims, timebase } : undefined, previewNodeId, selectedRef, bytes);
+      if (!result.ok) {
+        setStatus(result.reason);
+        setPreviewNodeId(null);
+        return;
+      }
+      previewedRef.current = selectedRef;
+      sceneRef.current?.reloadEditorMaterial?.(selectedRef.archivePath, selectedRef.modelName, selectedRef.materialName, result.bytes);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [archiveBytes, graph, library, materialAnims, materialDoc, previewNodeId, selectedRef, timebase]);
+  useEffect(() => {
+    if (previewNodeId || activeDraft) return;
+    const ref = previewedRef.current;
+    if (!ref) return;
+    previewedRef.current = null;
+    const bytes = archiveBytes(ref.archivePath);
+    if (bytes) {
+      sceneRef.current?.reloadEditorMaterial?.(ref.archivePath, ref.modelName, ref.materialName, bytes);
+      sceneRef.current?.reloadEditorAnimations?.(ref.archivePath, bytes);
+    }
+  }, [activeDraft, archiveBytes, previewNodeId]);
 
   const resetGraphFromStages = useCallback(() => {
     if (!library || !materialDoc) return;
-    setGraph(autoLayout(library.decompileShader(materialDoc)), { edited: false });
+    setGraph(autoLayout(library.decompileShader(materialDoc, materialAnims ?? undefined)), { edited: false });
     setStatus(`Rebuilt the graph from ${materialDoc.name} as it is now.`);
-  }, [library, materialDoc, setGraph]);
+  }, [library, materialAnims, materialDoc, setGraph]);
 
   /** What a fresh read of this material's steps would still leave as read-only cards. */
   const freshRawStages = useMemo(
-    () => (library && materialDoc ? countRawStages(library.decompileShader(materialDoc)) : 0),
-    [library, materialDoc],
+    () => (library && materialDoc ? countRawStages(library.decompileShader(materialDoc, materialAnims ?? undefined)) : 0),
+    [library, materialAnims, materialDoc],
   );
   const rawStagesConvertible = countRawStages(graph) > freshRawStages;
 
   const convertRawStages = useCallback(() => {
     if (!library || !materialDoc) return;
-    setGraph(autoLayout(library.decompileShader(materialDoc)), { edited: false });
+    setGraph(autoLayout(library.decompileShader(materialDoc, materialAnims ?? undefined)), { edited: false });
     setStatus(
       freshRawStages === 0
-        ? 'Rebuilt the graph — every step of this material is drawn as nodes now.'
-        : `Rebuilt the graph. ${freshRawStages} step${freshRawStages === 1 ? '' : 's'} still cannot be drawn as nodes; the Stages tab shows ${freshRawStages === 1 ? 'it' : 'them'} in full.`,
+        ? 'Rebuilt the graph: every step of this material is drawn as nodes now.'
+        : `Rebuilt the graph. ${freshRawStages} step${freshRawStages === 1 ? '' : 's'} still cannot be drawn as nodes.`,
     );
-  }, [freshRawStages, library, materialDoc, setGraph]);
+  }, [freshRawStages, library, materialAnims, materialDoc, setGraph]);
 
+  /** Decoded document and animations of any material, decoding (and keeping) it when needed. */
+  const materialState = useCallback((ref: GxMaterialRef): { doc: GxMaterialDoc; anims: GxMaterialAnimDoc | null } | null => {
+    const latest = latestRef.current;
+    const key = materialRefKey(ref);
+    const known = latest.docs[key];
+    if (known) return { doc: known, anims: latest.anims[key] ?? null };
+    const bytes = archiveBytes(ref.archivePath);
+    if (!bytes || !latest.library) return null;
+    try {
+      const decoded = latest.library.decodeMaterial(bytes, ref.modelName, ref.materialName);
+      let decodedAnims: GxMaterialAnimDoc | null = null;
+      try {
+        decodedAnims = latest.library.decodeMaterialAnimations(bytes, ref.modelName, ref.materialName);
+      } catch {
+        // Left as they are.
+      }
+      return { doc: decoded, anims: decodedAnims };
+    } catch {
+      return null;
+    }
+  }, [archiveBytes]);
+
+  /** A material's context for the look helpers. */
+  const materialContext = useCallback(
+    (ref: GxMaterialRef, state: { doc: GxMaterialDoc; anims: GxMaterialAnimDoc | null }): MaterialContext | null => {
+      const latest = latestRef.current;
+      const materialLibrary = latest.library;
+      const bytes = archiveBytes(ref.archivePath);
+      if (!materialLibrary || !bytes) return null;
+      let tb: ReturnType<GxMaterialLibrary['describeAnimationTimebase']> | undefined;
+      try {
+        tb = materialLibrary.describeAnimationTimebase(bytes, ref.archivePath);
+      } catch {
+        tb = undefined;
+      }
+      const graphOf = latest.graphs[sessionGraphKey(ref)] ?? autoLayout(materialLibrary.decompileShader(state.doc, state.anims ?? undefined));
+      return {
+        doc: state.doc,
+        graph: graphOf,
+        animations: state.anims,
+        ...(tb ? { timebase: tb } : {}),
+        textures: latest.materials[ref.archivePath]?.textures ?? [],
+      };
+    },
+    [archiveBytes],
+  );
+
+  const writeEdit = useCallback(
+    (ref: GxMaterialRef, edit: MaterialEdit, record = true) => {
+      const state = materialState(ref);
+      if (!state) return false;
+      return updateMaterialState(edit.doc, edit.animations ?? state.anims, {
+        ref, graph: edit.graph, previousAnimations: state.anims, newTextures: edit.newTextures, status: edit.status, record,
+      });
+    },
+    [materialState, updateMaterialState],
+  );
+
+  const applyEdit = useCallback(
+    (edit: MaterialEdit) => {
+      const ref = latestRef.current.selectedRef;
+      if (!ref || ref !== selectedRef || (edit.newTextures?.length && latestRef.current.docs[materialRefKey(ref)] !== materialDoc)) return false;
+      return writeEdit(ref, edit);
+    },
+    [materialDoc, selectedRef, writeEdit],
+  );
+
+  /** A look picked from the graph's Looks menu: the same edit the Details gallery makes. */
   const applyPreset = useCallback(
     (presetId: string) => {
-      if (!library || !materialDoc) return;
-      const preset = library.SHADER_GRAPH_PRESETS.find((entry) => entry.id === presetId);
-      if (!preset) return;
-      pendingGraphStatusRef.current = `Applied the "${preset.title}" shader.`;
-      setGraph(preset.graph);
-      const fallbackTexture = materialDoc.samplers[0]?.texture ?? materialSummary?.textures[0]?.name ?? '';
-      let next = ensureLayerCount(materialDoc, preset.samplerCount, fallbackTexture);
-      if (library.PRESET_WANTS_LIGHTING.has(preset.id)) next = withChannelLighting(next);
-      if (materialDocEquals(next, materialDoc)) {
-        setStatus(`Applied the "${preset.title}" shader.`);
+      const ref = latestRef.current.selectedRef;
+      const preset = library?.SHADER_GRAPH_PRESETS.find((entry) => entry.id === presetId);
+      const state = ref ? materialState(ref) : null;
+      const ctx = ref && state ? materialContext(ref, state) : null;
+      if (!library || !preset || !ctx) return;
+      const result = applyLook(library, ctx, preset);
+      if (!result.ok) {
+        setStatus(result.reason);
         return;
       }
-      updateMaterial(next, { status: `Applied the "${preset.title}" shader.` });
+      if (!applyEdit(result.edit)) return;
+      toast.showToast({ tone: 'info', title: `Applied the ${preset.title} look`, detail: 'Ctrl+Z puts it back.' });
     },
-    [library, materialDoc, materialSummary, setGraph, updateMaterial],
+    [applyEdit, library, materialContext, materialState, toast],
   );
+
+  const resetMaterial = useCallback(() => {
+    const latest = latestRef.current;
+    const ref = latest.selectedRef;
+    const original = ref ? originalBytesRef.current.get(ref.archivePath) : undefined;
+    if (!ref || !original || !latest.library) return;
+    const originalName = originalNamesRef.current.get(materialRefKey(ref)) ?? ref.materialName;
+    let doc0: GxMaterialDoc;
+    let anims0: GxMaterialAnimDoc | null = null;
+    try {
+      doc0 = latest.library.decodeMaterial(original, ref.modelName, originalName);
+    } catch {
+      setStatus(`${ref.materialName} is not in the file as it was opened, so there is nothing to reset to.`);
+      return;
+    }
+    try {
+      anims0 = latest.library.decodeMaterialAnimations(original, ref.modelName, originalName);
+    } catch {
+      anims0 = latest.anims[materialRefKey(ref)] ?? null;
+    }
+    const message = `Reset ${ref.materialName} to how it was opened.`;
+    updateMaterialState(doc0, anims0, { status: message, graph: autoLayout(latest.library.decompileShader(doc0, anims0 ?? undefined)), reset: true, ref });
+  }, [updateMaterialState]);
+
+  const copyLookTo = useCallback(
+    (targets: readonly GxMaterialRef[]) => {
+      const latest = latestRef.current;
+      const source = latest.selectedRef;
+      const materialLibrary = latest.library;
+      const sourceState = source ? materialState(source) : null;
+      const sourceCtx = source && sourceState ? materialContext(source, sourceState) : null;
+      if (!source || !materialLibrary || !sourceState || !sourceCtx?.graph || targets.length === 0) return;
+      const presets = materialLibrary.SHADER_GRAPH_PRESETS;
+      const look = detectLook(sourceCtx.graph, sourceState.doc, presets) ?? detectLookFromStages(materialLibrary, sourceCtx, presets);
+      const edits: Array<{ ref: GxMaterialRef; edit: MaterialEdit }> = [];
+      const failed: string[] = [];
+      for (const target of targets) {
+        const state = materialState(target);
+        const ctx = state ? materialContext(target, state) : null;
+        const result = ctx ? copyLookEdit(materialLibrary, { doc: sourceState.doc, graph: sourceCtx.graph, look }, ctx) : null;
+        if (result?.ok) edits.push({ ref: target, edit: result.edit });
+        else failed.push(target.materialName);
+      }
+      if (edits.length === 0) {
+        setStatus(`The look of ${source.materialName} does not fit ${failed.join(', ')}.`);
+        return;
+      }
+      const before = snapshot();
+      let applied = 0;
+      for (const { ref, edit } of edits) {
+        if (writeEdit(ref, edit, false)) applied++;
+        else failed.push(ref.materialName);
+      }
+      if (!applied || !before) return;
+      const label = `Copy the look of ${source.materialName}`;
+      pushHistory(label, before);
+      const bridge = trackBridgeRef.current;
+      const updated = latestRef.current.doc;
+      if (bridge && updated?.origin?.archivePath === bridge.origin.archivePath) bridge.commit(updated.brresFiles[0].bytes, label);
+      setStatus(
+        `Gave ${applied} material${applied === 1 ? '' : 's'} the look of ${source.materialName}.` +
+          (failed.length > 0 ? ` ${failed.join(', ')} could not take it.` : ''),
+      );
+    },
+    [materialContext, materialState, pushHistory, snapshot, writeEdit],
+  );
+
+  // The look badge of every material row, worked out a few at a time so opening stays quick. Only
+  // materials whose document or graph changed are looked at again.
+  useEffect(() => {
+    if (!library || !doc) return;
+    const presets = library.SHADER_GRAPH_PRESETS;
+    const jobs: GxMaterialRef[] = [];
+    for (const [archivePath, listing] of Object.entries(materials))
+      for (const model of listing.models) for (const material of model.materials) jobs.push({ archivePath, modelName: model.modelName, materialName: material.materialName });
+    let index = 0;
+    let handle = 0;
+    let cancelled = false;
+    const step = () => {
+      if (cancelled) return;
+      const started = performance.now();
+      let changed = false;
+      while (index < jobs.length && performance.now() - started < 12) {
+        const ref = jobs[index++];
+        const key = materialRefKey(ref);
+        const latest = latestRef.current;
+        const knownDoc = latest.docs[key] ?? null;
+        const knownGraph = latest.graphs[sessionGraphKey(ref)] ?? null;
+        const cached = badgeCacheRef.current.get(key);
+        if (cached && cached.doc === knownDoc && cached.graph === knownGraph) continue;
+        const state = materialState(ref);
+        const ctx = state ? materialContext(ref, state) : null;
+        if (!state || !ctx) continue;
+        let badge = '';
+        try {
+          badge = lookBadge(detectLook(ctx.graph, state.doc, presets) ?? detectLookFromStages(library, ctx, presets));
+        } catch {
+          // No badge.
+        }
+        badgeCacheRef.current.set(key, { doc: knownDoc, graph: knownGraph, badge });
+        changed = true;
+      }
+      if (changed) setLookBadges(Object.fromEntries([...badgeCacheRef.current].map(([key, entry]) => [key, entry.badge])));
+      if (index < jobs.length) handle = window.setTimeout(step, 0);
+    };
+    handle = window.setTimeout(step, 30);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(handle);
+    };
+  }, [doc, docs, graphs, library, materialContext, materials, materialState]);
 
   const runAutoLayout = useCallback(() => {
     if (!graph) return;
@@ -642,13 +1173,73 @@ export function useStudioSession({
     setStatus('Laid the shader graph out left to right.');
   }, [graph, setGraph]);
 
+  // ------------------------------------------------------------------ undo
+
+  const restore = useCallback(
+    (entry: StudioSnapshot, direction: 'undo' | 'redo', label: string) => {
+      const previous = latestRef.current.doc;
+      setDoc(entry.doc);
+      setMaterials(entry.materials);
+      setDocs(entry.docs);
+      setAnims(entry.anims);
+      setGraphs(entry.graphs);
+      editedGraphsRef.current = new Set(entry.editedGraphs);
+      originalNamesRef.current = entry.originalNames;
+      setDraft(null);
+      setPreviewNodeId(null);
+      setSelectedTexture(entry.selectedTexture);
+      setSelectedRef(entry.selectedRef);
+      latestRef.current = { ...latestRef.current, doc: entry.doc, materials: entry.materials, docs: entry.docs, anims: entry.anims, graphs: entry.graphs, selectedRef: entry.selectedRef, selectedTexture: entry.selectedTexture };
+
+      const scene = sceneRef.current;
+      const changed = entry.doc.brresFiles.filter((file) => previous?.brresFiles.find((candidate) => candidate.path === file.path)?.bytes !== file.bytes);
+      for (const file of changed) {
+        try {
+          scene?.loadStudioArchive?.(file.path, file.bytes);
+        } catch (error) {
+          toast.showToast({ tone: 'warning', title: 'The preview could not refresh', detail: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (changed.length > 0) setTextureRevision((value) => value + 1);
+      const bridge = trackBridgeRef.current;
+      if (changed.length && bridge && entry.doc.origin?.archivePath === bridge.origin.archivePath) {
+        const file = entry.doc.brresFiles[0];
+        if (file) bridge.commit(file.bytes, direction === 'undo' ? `Undid: ${label}.` : `Redid: ${label}.`);
+      }
+      setSceneEpoch((value) => value + 1);
+      setStatus(direction === 'undo' ? `Undid: ${label}.` : `Redid: ${label}.`);
+    },
+    [toast],
+  );
+
+  const moveHistory = useCallback((direction: 'undo' | 'redo') => {
+    const latest = latestRef.current;
+    const undoing = direction === 'undo';
+    const from = undoing ? latest.undoStack : latest.redoStack;
+    const to = undoing ? latest.redoStack : latest.undoStack;
+    const entry = from.at(-1);
+    const current = snapshot();
+    if (!entry || !current) return;
+    const remaining = from.slice(0, -1);
+    const appended = [...to.slice(-(HISTORY_LIMIT - 1)), { ...current, label: entry.label }];
+    const undoStack = undoing ? remaining : appended;
+    const redoStack = undoing ? appended : remaining;
+    latestRef.current = { ...latest, undoStack, redoStack };
+    setUndoStack(undoStack);
+    setRedoStack(redoStack);
+    restore(entry, direction, entry.label);
+  }, [restore, snapshot]);
+
+  const undo = useCallback(() => moveHistory('undo'), [moveHistory]);
+  const redo = useCallback(() => moveHistory('redo'), [moveHistory]);
+
   // ------------------------------------------------------------------ transport and toggles
 
   const setTransport = useCallback((next: StudioTransport) => {
     setTransportState(next);
     const scene = sceneRef.current;
     scene?.setStudioTransport?.({ playing: next.playing, speed: next.speed, loop: next.loop });
-    if (!next.playing) scene?.setEditorSceneTimeFrames?.(next.frame);
+    if (!next.playing || next.frame === 0) scene?.setEditorSceneTimeFrames?.(next.frame);
   }, []);
 
   useEffect(() => {
@@ -658,7 +1249,7 @@ export function useStudioSession({
 
   // While it is playing the scene owns the clock; the UI mirrors it so the readout ticks.
   useEffect(() => {
-    if (!transport.playing) return;
+    if (!transport.playing || timelineDuration <= 0) return;
     let handle = 0;
     let last = performance.now();
     const tick = () => {
@@ -666,9 +1257,8 @@ export function useStudioSession({
       const delta = now - last;
       last = now;
       setTransportState((current) => {
-        const scene = sceneRef.current;
-        const frame = scene?.getEditorSceneTimeFrames?.();
-        if (frame !== undefined) return current.frame === frame ? current : { ...current, frame };
+        const frame = sceneRef.current?.getEditorSceneTimeFrames?.();
+        if (frame !== undefined) return syncTransportFrame(current, frame, timelineDuration);
         return advanceTransport(current, delta, timelineDuration);
       });
       handle = requestAnimationFrame(tick);
@@ -678,119 +1268,78 @@ export function useStudioSession({
   }, [timelineDuration, transport.playing]);
 
   const toggleAnimation = useCallback((archivePath: string, kind: string, name: string, enabled: boolean) => {
-    sceneRef.current?.setEditorAnimationEnabled?.(archivePath, kind, name, enabled);
+    if (!sceneRef.current?.setEditorAnimationEnabled?.(archivePath, kind, name, enabled)) return;
     setSceneEpoch((value) => value + 1);
     setStatus(enabled ? `Playing ${name}.` : `Stopped ${name}.`);
   }, []);
 
-  const setRenderSettings = useCallback((next: StudioRenderSettings) => {
-    setRenderSettingsState(next);
-    const scene = sceneRef.current;
-    scene?.setEditorTexturesEnabled?.(next.textures);
-    scene?.setEditorVertexColorsEnabled?.(next.vertexColors);
-    scene?.setEditorLightingEnabled?.(next.lighting);
-    scene?.setEditorWireframe?.(next.wireframe);
-    scene?.setStudioGridVisible?.(next.grid);
-  }, []);
+  const latestTransportRef = useRef(transport);
+  latestTransportRef.current = transport;
 
-  const setArchiveVisible = useCallback((archivePath: string, visible: boolean) => {
-    sceneRef.current?.setEditorSceneModelVisible?.(archivePath, visible);
-    setSceneEpoch((value) => value + 1);
-  }, []);
+  const playClip = useCallback(
+    (archivePath: string, name: string) => {
+      const scene = sceneRef.current;
+      if (!scene?.setEditorAnimationEnabled?.(archivePath, 'chr0', name, true)) return;
+      setSceneEpoch((value) => value + 1);
+      setTransport({ ...latestTransportRef.current, playing: true, frame: 0 });
+      setStatus(`Playing ${name}.`);
+    },
+    [setTransport],
+  );
+  const setRenderSettings = useCallback(
+    (next: StudioRenderSettings) => {
+      setRenderSettingsState(next);
+      const scene = sceneRef.current;
+      if (scene) applySceneSettings(scene, next);
+    },
+    [applySceneSettings],
+  );
+
+  const wireframeSupported = useMemo(() => {
+    void sceneEpoch;
+    return sceneRef.current?.isEditorWireframeSupported?.() ?? false;
+  }, [sceneEpoch]);
 
   const setModelVisible = useCallback((archivePath: string, modelName: string, visible: boolean) => {
     sceneRef.current?.setStudioModelVisible?.(archivePath, modelName, visible);
     setSceneEpoch((value) => value + 1);
   }, []);
 
-  // ------------------------------------------------------------------ undo
-
-  const restore = useCallback(
-    (entry: StudioHistoryEntry, direction: 'undo' | 'redo') => {
-      const previous = doc;
-      setDoc(entry.doc);
-      setDocs(entry.docs);
-      // An edited graph *drives* its material: left in place, it would compile straight back over
-      // the stages just restored and undo would seem to do nothing. So a material the step changed
-      // drops its edited graph, which is then re-read for the restored stages — the stored layout
-      // when there is one, exactly as when the material is first opened.
-      const staleGraphs = [...new Set([...Object.keys(docs), ...Object.keys(entry.docs)])].filter(
-        (key) => docs[key] !== entry.docs[key] && editedGraphsRef.current.has(key),
-      );
-      if (staleGraphs.length > 0) {
-        for (const key of staleGraphs) {
-          editedGraphsRef.current.delete(key);
-          graphHistoryRef.current.delete(key);
-        }
-        setGraphs((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !staleGraphs.includes(key))));
-      }
-      const scene = sceneRef.current;
-      if (scene && previous) {
-        for (const file of entry.doc.brresFiles) {
-          const before = previous.brresFiles.find((candidate) => candidate.path === file.path);
-          if (before && before.bytes === file.bytes) continue;
-          // Bytes changed: put them back in the viewport by reloading just that archive.
-          try {
-            scene.loadStudioArchive?.(file.path, file.bytes);
-          } catch {
-            // Handled by the status line below.
-          }
-        }
-      }
-      const bridge = trackBridgeRef.current;
-      if (bridge && entry.doc.origin?.archivePath === bridge.origin.archivePath) {
-        const file = entry.doc.brresFiles[0];
-        if (file) bridge.commit(file.bytes, direction === 'undo' ? 'Undid the studio edit.' : 'Redid the studio edit.');
-      }
-      setSceneEpoch((value) => value + 1);
-      setStatus(direction === 'undo' ? 'Undid the last edit.' : 'Redid the last edit.');
-    },
-    [doc, docs],
-  );
-
-  const undo = useCallback(() => {
-    const entry = undoStack.at(-1);
-    if (!entry || !doc) return;
-    setUndoStack((current) => current.slice(0, -1));
-    setRedoStack((current) => [...current.slice(-(HISTORY_LIMIT - 1)), { doc, docs }]);
-    restore(entry, 'undo');
-  }, [doc, docs, restore, undoStack]);
-
-  const redo = useCallback(() => {
-    const entry = redoStack.at(-1);
-    if (!entry || !doc) return;
-    setRedoStack((current) => current.slice(0, -1));
-    setUndoStack((current) => [...current.slice(-(HISTORY_LIMIT - 1)), { doc, docs }]);
-    restore(entry, 'redo');
-  }, [doc, docs, redoStack, restore]);
-
   return {
     doc,
+    hasUnsavedChanges: doc !== null && doc.origin === null && doc !== savedDoc,
+    markExported: setSavedDoc,
     loading,
     status,
     setStatus,
     library,
     archives,
-    tree,
-    query,
-    setQuery,
-    expanded,
-    setExpanded,
+    materials,
     selectedRef,
     selectMaterial,
+    selectedTexture,
+    selectTexture,
     materialDoc,
+    materialAnims: materialAnims ?? null,
     materialSummary,
     selectedMeshes,
     hoveredMesh,
     setHoveredMesh,
     updateMaterial,
-    importTexture,
+    applyEdit,
+    resetMaterial,
+    copyLookTo,
+    textureRevision,
+    lookBadges,
+    replaceTexture,
+    replaceMaterialTexture,
+    exportTexturePng,
+    previewNodeId,
+    setPreviewNodeId,
     graph,
     compiled,
-    graphDrivesMaterial: selectedRef !== null && editedGraphsRef.current.has(sessionGraphKey(selectedRef)),
-    graphHistoryState,
+    graphDrivesMaterial: graphKey !== null && editedGraphsRef.current.has(graphKey),
     setGraph,
-    stepGraphHistory,
     resetGraphFromStages,
     convertRawStages,
     rawStagesConvertible,
@@ -801,11 +1350,17 @@ export function useStudioSession({
     timelineDuration,
     activeAnimations,
     toggleAnimation,
+    playClip,
     renderSettings,
     setRenderSettings,
-    setArchiveVisible,
+    wireframeSupported,
     setModelVisible,
-    historyState: { undo: undoStack.length, redo: redoStack.length },
+    historyState: {
+      undo: undoStack.length,
+      redo: redoStack.length,
+      undoLabel: undoStack.at(-1)?.label ?? null,
+      redoLabel: redoStack.at(-1)?.label ?? null,
+    },
     undo,
     redo,
     recents,
@@ -815,6 +1370,5 @@ export function useStudioSession({
     attachScene,
     poseSignature: () => sceneRef.current?.getStudioPoseSignature?.() ?? null,
     frameRequest,
-    edited: doc?.dirty ?? false,
   };
 }

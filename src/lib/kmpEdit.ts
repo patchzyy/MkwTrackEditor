@@ -15,6 +15,8 @@ import {
   patchKmpCannonField,
   patchKmpCheckpointEndpoint,
   patchKmpCheckpointField,
+  patchKmpCheckpointMusic,
+  patchKmpCheckpointGate,
   patchKmpEntityPosition,
   patchKmpEntityRotation,
   patchKmpEntityRouteIndex,
@@ -118,13 +120,15 @@ export function previewMovedEntity(track: TrackDocument, entityId: string, posit
     if (entity.section === 'CKPT' && entity.checkpoint) {
       const dx = position.x - entity.position.x;
       const dz = position.z - entity.position.z;
+      // 3D checkpoints (they carry `up`) move with their heights; vanilla ones stay flat.
+      const dy = entity.checkpoint.up ? position.y - entity.position.y : 0;
       return {
         ...entity,
         position,
         checkpoint: {
           ...entity.checkpoint,
-          left: { ...entity.checkpoint.left, x: entity.checkpoint.left.x + dx, z: entity.checkpoint.left.z + dz },
-          right: { ...entity.checkpoint.right, x: entity.checkpoint.right.x + dx, z: entity.checkpoint.right.z + dz },
+          left: { x: entity.checkpoint.left.x + dx, y: entity.checkpoint.left.y + dy, z: entity.checkpoint.left.z + dz },
+          right: { x: entity.checkpoint.right.x + dx, y: entity.checkpoint.right.y + dy, z: entity.checkpoint.right.z + dz },
         },
       };
     }
@@ -187,7 +191,8 @@ export function materializeViewportInteractionTrack(baseTrack: TrackDocument | n
     }
   }
 
-  return replaceCourseKmp(baseTrack, workingBytes);
+  // Everything else the preview carries (mesh edits, placed models, other files) is kept.
+  return replaceCourseKmp(previewTrack, workingBytes);
 }
 export function appendCopiedEntity(document: KmpDocument, entity: KmpEntity, position: Vec3): { bytes: Uint8Array; selectedId: string } {
   if (entity.routePoint) return appendCopiedPotiPoint(document, entity, position);
@@ -294,9 +299,18 @@ export function patchCopiedEntity(bytes: Uint8Array, selectedId: string, source:
     out = patchKmpCheckpointEndpoint(target.targetDoc, target.targetEntity, 'left', offsetCheckpointPoint(source.checkpoint.left, source.position, position));
     target = getTarget();
     out = patchKmpCheckpointEndpoint(target.targetDoc, target.targetEntity, 'right', offsetCheckpointPoint(source.checkpoint.right, source.position, position));
-    for (const field of ['respawnIndex', 'type', 'prev', 'next'] as const) {
+    // prev/next stay as the append linked them: the source's links point at its own neighbours.
+    for (const field of ['respawnIndex', 'type'] as const) {
       target = getTarget();
       out = patchKmpCheckpointField(target.targetDoc, target.targetEntity, field, source.checkpoint[field]);
+    }
+    if (source.checkpoint.music) {
+      target = getTarget();
+      out = patchKmpCheckpointMusic(target.targetDoc, [target.targetEntity.index], 'byte', source.checkpoint.music);
+    }
+    if (source.checkpoint.up && source.checkpoint.heightAbove !== undefined && source.checkpoint.heightBelow !== undefined) {
+      target = getTarget();
+      out = patchKmpCheckpointGate(target.targetDoc, target.targetEntity, { up: cloneVec3(source.checkpoint.up), heightAbove: source.checkpoint.heightAbove, heightBelow: source.checkpoint.heightBelow });
     }
   }
   if (source.pointSettings) {
@@ -325,6 +339,9 @@ export function patchCopiedEntity(bytes: Uint8Array, selectedId: string, source:
     if (source.presenceFlags !== undefined) {
       target = getTarget();
       out = patchKmpGobjPresenceFlags(target.targetDoc, target.targetEntity, source.presenceFlags);
+      if (source.extendedPresence !== undefined && target.targetEntity.section === 'GOBJ') {
+        new DataView(out.buffer, out.byteOffset).setUint16(target.targetEntity.rawOffset + 2, source.extendedPresence, false);
+      }
     }
   }
   if (source.area) {
@@ -425,14 +442,6 @@ export function encodeWrappedSpin(speed: number, direction: number): number {
   return direction === 0 ? (0x10000 - clampedSpeed) & 0xffff : clampedSpeed;
 }
 
-export function decodeSigned16(value: number): number {
-  return value >= 0x8000 ? value - 0x10000 : value;
-}
-
-export function encodeSigned16(value: number): number {
-  const clamped = Math.max(-0x8000, Math.min(0x7fff, Math.trunc(value)));
-  return clamped < 0 ? clamped + 0x10000 : clamped;
-}
 export function toSigned16(value: number): number {
   return value & 0x8000 ? value - 0x10000 : value;
 }
