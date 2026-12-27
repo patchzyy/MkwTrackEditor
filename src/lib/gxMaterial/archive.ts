@@ -534,7 +534,7 @@ function alignUp(value: number, alignment: number): number {
 const TEX0_HEADER_SIZE = 0x40;
 const TEX0_VERSION = 3;
 
-function buildTex0(options: AddTextureOptions): Uint8Array {
+export function buildTex0(options: AddTextureOptions): Uint8Array {
   const data = new Uint8Array(TEX0_HEADER_SIZE + options.data.length);
   const view = viewOf(data);
   data.set(new TextEncoder().encode('TEX0'), 0);

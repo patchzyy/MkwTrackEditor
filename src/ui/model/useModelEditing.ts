@@ -33,6 +33,10 @@ import type { useEditorHistory } from '../state/useEditorHistory';
 import type { EditorSelection } from '../state/useSelection';
 import { meshDisplayName } from '../outliner/outlinerModel';
 
+function placedId() {
+  return `placed-${Date.now().toString(36)}-${Math.floor(Math.random() * 0x10000).toString(36)}`;
+}
+
 export interface ModelEditingContext {
   track: TrackDocument | null;
   trackRef: MutableRefObject<TrackDocument | null>;
@@ -80,7 +84,7 @@ export interface ModelEditing {
 
   /** Merges a model into the course geometry at `position`, or near the selection / start line. */
   placeObject: (asset: { sourcePath: string; label: string; data: Uint8Array }, position?: { x: number; y: number; z: number }) => void;
-  updatePlaced: (id: string, patch: Partial<Omit<ImportedMesh, 'id'>>) => void;
+  updatePlaced: (id: string, patch: Partial<Omit<ImportedMesh, 'id'>>, copy?: boolean) => void;
   removePlaced: (id: string) => void;
 
   resolveImportSource: (sourcePath: string) => Uint8Array | null;
@@ -330,6 +334,10 @@ export function useModelEditing(ctx: ModelEditingContext): ModelEditing {
     (asset: { sourcePath: string; label: string; data: Uint8Array }, position?: { x: number; y: number; z: number }) => {
       const current = ctx.trackRef.current ?? track;
       if (!current) return;
+      if (!findCourseModel(current)) {
+        setStatus('Import a track model before placing scenery so it can be exported.');
+        return;
+      }
       // A viewport drop says exactly where; otherwise drop it on whatever is selected, so it
       // lands somewhere the user is looking.
       const anchor =
@@ -337,7 +345,7 @@ export function useModelEditing(ctx: ModelEditingContext): ModelEditing {
         (activeTarget && courseModel ? courseMeshCenter(courseModel, activeTarget.drawOpIndex) : null) ??
         firstStartPosition(current) ?? { x: 0, y: 0, z: 0 };
       const mesh: ImportedMesh = {
-        id: `placed-${Date.now().toString(36)}-${Math.floor(Math.random() * 0x10000).toString(36)}`,
+        id: placedId(),
         sourcePath: asset.sourcePath,
         modelName: '',
         label: asset.label,
@@ -353,14 +361,22 @@ export function useModelEditing(ctx: ModelEditingContext): ModelEditing {
         { ids: [], primary: null, meshes: [], placedIds: [mesh.id] },
       );
     },
-    [activeTarget, commit, courseModel, ctx.trackRef, track],
+    [activeTarget, commit, courseModel, ctx.trackRef, setStatus, track],
   );
 
   const updatePlaced = useCallback(
-    (id: string, patch: Partial<Omit<ImportedMesh, 'id'>>) => {
+    (id: string, patch: Partial<Omit<ImportedMesh, 'id'>>, copy = false) => {
       const current = ctx.trackRef.current ?? track;
       if (!current) return;
-      commit({ importedMeshes: updateImportedMesh(current.importedMeshes ?? [], id, patch) }, 'Updated placed object.');
+      const meshes = current.importedMeshes ?? [];
+      if (copy) {
+        const original = meshes.find(mesh => mesh.id === id);
+        if (!original) return;
+        const duplicate = { ...original, ...patch, id: placedId(), label: (original.label ?? original.sourcePath) + ' copy' };
+        commit({ importedMeshes: addImportedMesh(meshes, duplicate) }, 'Copied placed object.', {
+          ids: [], primary: null, meshes: [], placedIds: [duplicate.id],
+        });
+      } else commit({ importedMeshes: updateImportedMesh(meshes, id, patch) }, 'Updated placed object.');
     },
     [commit, ctx.trackRef, track],
   );

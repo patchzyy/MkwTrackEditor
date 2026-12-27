@@ -200,7 +200,9 @@ public:
     }
 
     void read(EGG::Stream &stream) {
-        stream.jump(offsetof(Data, info));
+        // older clips have no user data pointer
+        const u32 version = parse<u32>(m_rawData->revision);
+        stream.jump(offsetof(Data, info) - (version < 5 ? 4 : 0));
         m_infoData.read(stream);
     }
 

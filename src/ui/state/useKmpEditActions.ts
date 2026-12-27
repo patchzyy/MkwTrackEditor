@@ -133,8 +133,8 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     });
   }
 
-  function moveEntity(entity: KmpEntity, position: Vec3) {
-    patchSelectedEntity({ field: 'position', value: position }, entity.id);
+  function moveEntity(entity: KmpEntity, position: Vec3, rotation?: Vec3) {
+    patchSelectedEntity({ field: 'position', value: position, rotation }, entity.id);
   }
 
   function moveCheckpointEndpoint(entity: KmpEntity, side: 'left' | 'right', position: Vec3) {
@@ -224,7 +224,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
   }
 
   function patchSelectedEntity(
-    patch: ((kmp: KmpDocument, entity: KmpEntity) => Uint8Array) | { field: 'position' | 'rotation' | 'scale'; value: Vec3 },
+    patch: ((kmp: KmpDocument, entity: KmpEntity) => Uint8Array) | { field: 'position' | 'rotation' | 'scale'; value: Vec3; rotation?: Vec3 },
     primaryId = selection.selectedIdRef.current,
     enableFile?: RrConditionFile,
   ) {
@@ -251,6 +251,7 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
           : patch.field === 'rotation'
             ? previewRotatedEntity(nextTrack, entity.id, value)
             : previewScaledEntity(nextTrack, entity.id, value);
+        if (patch.rotation && entity.id === primary.id) nextTrack = previewRotatedEntity(nextTrack, entity.id, patch.rotation);
       } else if (entity.section === primary.section) {
         current = { ...current, original: patch(current, entity) };
       }
@@ -344,14 +345,15 @@ export function useKmpEditActions(context: KmpEditActionsContext) {
     setStatus(count ? 'Snapped and aligned ' + count + (count === 1 ? ' object.' : ' objects.') : 'No collision surface found for these objects.');
   }
 
-  function addObject(objectId: number, position: Vec3, align = false, normal?: Vec3) {
+  function addObject(objectId: number, position: Vec3, align = false, normal?: Vec3, source?: KmpEntity) {
+    const track = trackRef.current;
     if (!track?.kmp) return;
     try {
       const hit = align && !normal && track.kcl ? nearestSurface(track.kcl, position) : null;
       const up = normal ?? hit?.triangle.normal;
-      const rotation = align && up ? alignedRotation({ x: 0, y: 0, z: 0 }, up) : undefined;
+      const rotation = align && up ? alignedRotation(source?.rotation ?? { x: 0, y: 0, z: 0 }, up) : source?.rotation;
       position = hit?.position ?? position;
-      const nextKmp = appendKmpGobj(track.kmp, objectId, position, rotation);
+      const nextKmp = appendKmpGobj(track.kmp, objectId, position, rotation, source);
       const nextTrack = replaceCourseKmp(track, nextKmp);
       const newSelectedId = `GOBJ-${(nextTrack.kmp?.sections.find((section) => section.name === 'GOBJ')?.count ?? 1) - 1}`;
       applyEditorChange(nextTrack, newSelectedId, true, [newSelectedId]);

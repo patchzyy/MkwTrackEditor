@@ -8,6 +8,11 @@ function key(value: string, modifiers: Partial<ShortcutKeyEvent> = {}): Shortcut
 const idle = { cameraLook: false };
 
 describe('resolveEditorShortcut', () => {
+  it('drops the selection with Y outside camera look', () => {
+    expect(resolveEditorShortcut(key('y'), idle)).toBe('dropToSurface');
+    expect(resolveEditorShortcut(key('y'), { cameraLook: true })).toBeNull();
+  });
+
   it('maps the Ctrl shortcuts', () => {
     expect(resolveEditorShortcut(key('k', { ctrlKey: true }), idle)).toBe('commands');
     expect(resolveEditorShortcut(key('P', { metaKey: true, shiftKey: true }), idle)).toBe('commands');

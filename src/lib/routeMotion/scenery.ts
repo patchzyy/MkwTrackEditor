@@ -1,11 +1,104 @@
 import { FLOOR, VEHICLE_COLLIDABLE } from './floor';
-import { basisTangentTo, identityBasis, rotateAxisAngle, type AnimState, type Basis, type FloorProbe, type MotionKart, type RoutedPose } from './objects';
+import type { MotionRandom } from './flocks';
+import { basisTangentTo, identityBasis, orthonormalBasis, rotateAxisAngle, type AnimState, type Basis, type FloorProbe, type MotionKart, type RoutedPose } from './objects';
 import { createRailInterpolator, RailStatus, s16, v3, type Rail, type RailInterpolator, type V3 } from './rail';
 
 const up: V3 = [0, 1, 0];
 const xAxis: V3 = [1, 0, 0];
 const forward: V3 = [0, 0, 1];
 const deg = Math.PI / 180;
+
+// pal 80773c5c and 80773dac. spectators can turn before they start clapping.
+export class MonteController implements RoutedPose {
+  visible = true;
+  anim: AnimState = { name: 'wait', frame: 0 };
+  private readonly home: V3;
+  private watching = false;
+
+  constructor(readonly pos: V3, public basis: Basis, private readonly settings: number[]) {
+    this.home = basis[2];
+  }
+
+  step(kart?: MotionKart): void {
+    this.anim.frame++;
+    if (this.settings[1] !== 1 || !kart) return;
+    const delta = v3.sub(kart.pos, this.pos);
+    const distance = v3.length(delta);
+    const watch = distance < s16(this.settings[2]);
+    const clap = distance < s16(this.settings[3]);
+    let target = this.home;
+    if (!this.watching) {
+      this.watching = watch;
+    } else {
+      target = v3.normalize([delta[0], 0, delta[2]]);
+      if (clap && this.anim.name === 'wait')
+        this.anim = { name: 'clapping', frame: 0 };
+      else if (!clap && this.anim.name === 'clapping')
+        this.anim = { name: 'wait', frame: 0 };
+      else if (!watch && !clap)
+        this.watching = false;
+    }
+    this.basis = orthonormalBasis(v3.normalize(v3.add(this.basis[2], v3.scale(target, 0.2))));
+  }
+}
+
+// pal 80751d60, 80751ee4 and 807527ec. each appearance uses a new drift vector.
+export class BackgroundBooController {
+  pos: V3;
+  alpha = 0;
+  private phase: 'hidden' | 'in' | 'float' | 'out' = 'hidden';
+  private readonly delay: number;
+  private timer: number;
+  private center: V3;
+  private drift: V3 = [0, 0, 0];
+  private angle = 0;
+  private pulse = 0;
+  private speed = 0;
+
+  constructor(private readonly home: V3, private readonly random: MotionRandom) {
+    this.pos = this.center = home;
+    this.timer = this.delay = random.integer(180);
+    random.integer(2); // texture orientation
+  }
+
+  private offset(): V3 {
+    return [this.random.float(2000) - 1000, this.random.float(2000) - 1000, this.random.float(2000) - 1000];
+  }
+
+  step(): void {
+    if (this.phase === 'hidden') {
+      if (--this.timer <= 0) {
+        this.phase = 'in';
+        this.center = v3.add(this.home, this.offset());
+        this.drift = this.offset();
+        this.timer = 180 + this.random.integer(240);
+      }
+      return;
+    }
+    if (this.phase === 'in') {
+      this.alpha += 5;
+      if (this.alpha === 255) {
+        this.phase = 'float';
+        this.pulse = 0;
+        this.speed = 1 + this.random.float(2);
+      }
+    } else if (this.phase === 'float') {
+      this.pulse += this.speed;
+      if (this.pulse > 360) this.pulse = 0;
+      this.alpha = Math.floor(191 + 64 * Math.cos(this.pulse * deg));
+    } else {
+      this.alpha -= 5;
+      if (this.alpha < 5) {
+        this.alpha = 0;
+        this.phase = 'hidden';
+        this.timer = this.delay;
+      }
+    }
+    this.angle = (this.angle + 1) % 361;
+    this.pos = v3.add(this.center, v3.scale(this.drift, Math.cos(this.angle * deg)));
+    if (this.phase !== 'hidden' && --this.timer === 0) this.phase = 'out';
+  }
+}
 
 export function rotated(basis: Basis, axis: V3, angle: number): Basis {
   return basis.map(col => rotateAxisAngle(angle, axis, col)) as Basis;

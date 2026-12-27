@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronRight, Filter, FolderOpen, LayoutGrid, Library, Search, Star, Upload, X } from 'lucide-react';
+import { modelFiles } from '../model/modelPort';
 import {
   useEffect,
   useLayoutEffect,
@@ -94,7 +95,8 @@ export interface ContentBrowserActions {
   exportTrackAsset: (path: string, modelName: string | null) => void;
   /** Copies a track archive, or one of its models, into My Assets. */
   saveTrackAssetToLibrary: (path: string, modelName: string | null) => void;
-  /** Places an object at the centre of the view (double-click, Enter, "Place"). */
+  // single click chooses the brush, double click places at the requested point
+  chooseObject?: (objectId: number) => void;
   placeObject?: (objectId: number) => void;
   /** Adds a track marker (start position, checkpoint, ...) at the centre of the view. */
   placeMarker?: (section: AppendableKmpSection) => void;
@@ -407,7 +409,10 @@ export function ContentBrowser(props: ContentBrowserProps) {
               id: `variant-${variant.objectId}`,
               label: variant.label,
               checked: variant.objectId === current,
-              onSelect: () => setChosenVariants((map) => new Map(map).set(entry.family, variant.objectId)),
+              onSelect: () => {
+                setChosenVariants((map) => new Map(map).set(entry.family, variant.objectId));
+                actions?.chooseObject?.(variant.objectId);
+              },
             })),
           });
         }
@@ -563,6 +568,7 @@ export function ContentBrowser(props: ContentBrowserProps) {
   function handleFileDrop(event: ReactDragEvent<HTMLElement>) {
     if (!actions || !dragHasFiles(event)) return;
     event.preventDefault();
+    event.stopPropagation();
     setDropping(false);
     const files = Array.from(event.dataTransfer.files);
     if (files.length > 0) actions.importLibraryFiles(files);
@@ -592,7 +598,10 @@ export function ContentBrowser(props: ContentBrowserProps) {
         tabIndex={selected || ((!selectedId || !entriesById.has(selectedId)) && entry === entries[0]) ? 0 : -1}
         draggable={drag !== null && renamingId !== entry.id}
         onFocus={() => setSelectedId(entry.id)}
-        onClick={() => setSelectedId(entry.id)}
+        onClick={() => {
+          setSelectedId(entry.id);
+          if (variantId !== undefined) actions?.chooseObject?.(variantId);
+        }}
         onDoubleClick={() => activate(entry)}
         onContextMenu={(event: ReactMouseEvent) => {
           event.preventDefault();
@@ -606,6 +615,10 @@ export function ContentBrowser(props: ContentBrowserProps) {
           hideTooltip();
           if (!drag) return;
           event.dataTransfer.setData(drag.type, drag.value);
+          if (variantId !== undefined) {
+            actions?.chooseObject?.(variantId);
+            event.dataTransfer.setData('application/mkw-preview-' + variantId, String(variantId));
+          }
           event.dataTransfer.effectAllowed = 'copy';
           rememberUse(entry);
         }}
@@ -678,10 +691,10 @@ export function ContentBrowser(props: ContentBrowserProps) {
         <input
           ref={fileInputRef}
           type="file"
-          accept=".brres"
+          accept={'.brres,' + modelFiles}
           multiple
           hidden
-          aria-label="Import .brres files"
+          aria-label="Import models"
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = '';
@@ -692,7 +705,7 @@ export function ContentBrowser(props: ContentBrowserProps) {
       {dropping && (
         <div className="cbDropOverlay" aria-hidden="true">
           <Upload size={22} />
-          <strong>Drop .brres files to add them to My Assets</strong>
+          <strong>Drop models and their textures to import</strong>
         </div>
       )}
 
@@ -711,7 +724,7 @@ export function ContentBrowser(props: ContentBrowserProps) {
       <div className="cbMain">
         <div className="cbBar">
           {actions && (
-            <Button size="sm" className="cbImport" aria-label="Import" icon={<Upload size={14} />} onClick={() => fileInputRef.current?.click()} tooltip="Import .brres models into My Assets" tooltipSide="top">
+            <Button size="sm" className="cbImport" aria-label="Import" icon={<Upload size={14} />} onClick={() => fileInputRef.current?.click()} tooltip="Import GLB, glTF, OBJ, FBX or BRRES. Include textures and companion files." tooltipSide="top">
               Import
             </Button>
           )}
@@ -814,11 +827,11 @@ export function ContentBrowser(props: ContentBrowserProps) {
                 size="sm"
                 icon={<Library size={18} />}
                 title="No models of your own yet"
-                description="Drop .brres files here. They stay in this browser, ready for any track."
+                description="Drop GLB, glTF, OBJ, FBX or BRRES here with their textures. Models stay in this browser."
                 action={
                   actions ? (
                     <Button size="sm" icon={<Upload size={14} />} onClick={() => fileInputRef.current?.click()}>
-                      Import .brres
+                      Import models
                     </Button>
                   ) : undefined
                 }
@@ -854,6 +867,9 @@ export function ContentBrowser(props: ContentBrowserProps) {
             {entries.length.toLocaleString()} {entries.length === 1 ? 'item' : 'items'}
             {selectedId && entriesById.has(selectedId) ? ' (1 selected)' : ''}
           </span>
+          {actions?.chooseObject && activeFolderId.startsWith('objects') && (
+            <span className="cbFooterBusy">Drag onto the track or select and Alt-click to place</span>
+          )}
           {wantsTrackAssets && archivesLoading && <span className="cbFooterBusy">Reading track files…</span>}
           <label className="cbTileSize" title="Tile size (double-click to reset)">
             <LayoutGrid size={13} aria-hidden="true" />
@@ -889,7 +905,10 @@ export function ContentBrowser(props: ContentBrowserProps) {
                 id: String(variant.objectId),
                 label: variant.label,
                 checked: variant.objectId === chosenObjectId(variantEntry, chosenVariants),
-                onSelect: () => setChosenVariants((map) => new Map(map).set(variantEntry.family, variant.objectId)),
+                onSelect: () => {
+                  setChosenVariants((map) => new Map(map).set(variantEntry.family, variant.objectId));
+                  actions?.chooseObject?.(variant.objectId);
+                },
               })),
             },
           ]}

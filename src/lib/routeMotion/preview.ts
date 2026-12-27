@@ -48,7 +48,7 @@ export class MotionTimeline<T extends MotionController> extends FrameStepper<T> 
     if (raceFrame !== null)
       return this.advanceTo(raceFrame, kart);
     if (lockedFrame !== null) {
-      this.editorOrigin ??= 0;
+      this.editorOrigin = 0;
       return this.advanceTo(lockedFrame);
     }
     if (this.editorOrigin === null || timeMs < this.editorOrigin) this.editorOrigin = timeMs;

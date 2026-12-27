@@ -22,6 +22,16 @@ public:
     void loadAnims() override;
     void calcCollisionTransform() override;
 
+    [[nodiscard]] bool playingAttack() const {
+        return m_state == State::Attack && m_attackFrames > 60;
+    }
+
+    [[nodiscard]] f32 animationFrame() const {
+        return static_cast<f32>(m_animationFrame);
+    }
+
+    [[nodiscard]] EGG::Matrix34f drawTransform() const;
+
     /// @addr{0x80775458}
     [[nodiscard]] f32 getCollisionRadius() const override {
         return 1000.0f;
@@ -38,13 +48,17 @@ private:
     void enterAttack();
 
     State m_state;
+    bool m_race = false;
+    f32 m_attackYaw = 0.0f;
+    u32 m_animationFrame = 0;
+    s32 m_attackLength = 40;
     s32 m_waitFrames;      ///< How long until the piranha starts chomping
     s32 m_attackFrames;    ///< How long until the piranha stops chomping
     u32 m_currAttackFrame; /// How long the piranhas has been attacking for
 
     /// Total time the piranha will be idle for. Not in the base game, but this prevents
     /// having to dereference m_mapObj multiple times.
-    const u32 m_waitDuration;
+    const s32 m_waitDuration;
 };
 
 } // namespace Kinoko::Field

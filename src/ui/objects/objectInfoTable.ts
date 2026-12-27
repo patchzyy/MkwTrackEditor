@@ -252,7 +252,7 @@ export const objectInfoRows: readonly ObjectInfoRow[] = [
   o(0x19f, 'Post', 'Unused', 'Wooden post model; no retail track places it.'),
   o(0x1a0, 'Monty Mole hole', 'Unused', 'Ground hole a Monty Mole pops out of; no retail track places it on its own.', { family: 'monty-mole', variant: 'Hole' }),
   o(0x1a1, 'Fire ring', 'Hazards', 'Ring of fireballs that circles a point, as on Bowser\'s Castle and GCN Waluigi Stadium.', { family: 'fire-bar', variant: 'Ring' }),
-  o(0x1a2, 'Piranha Plant pipe', 'Enemies', 'Piranha Plant in a pipe that bites at passing racers, from GCN Mario Circuit.', { family: 'piranha', variant: 'In a pipe' }),
+  o(0x1a2, 'Piranha Plant pipe', 'Enemies', 'Static pipe from GCN Mario Circuit. Place the standard Piranha Plant separately for its attack.', { family: 'piranha', variant: 'Pipe only' }),
   o(0x1a3, 'Topman', 'Enemies', 'Spinning top enemy that bumps racers around in the Galaxy Colosseum mission.'),
   o(0x1a4, 'Fire Snake', 'Enemies', 'Hopping flame that bounces along the road, from DS Desert Hills.', { family: 'fire-snake', variant: 'Hopping' }),
   o(0x1a5, 'Fire bar (Bowser\'s Castle)', 'Hazards', 'Long rotating bar of fireballs, from Bowser\'s Castle.', { family: 'fire-bar', variant: 'Bowser\'s Castle' }),
@@ -260,7 +260,7 @@ export const objectInfoRows: readonly ObjectInfoRow[] = [
   o(0x1a7, 'Pillar crumble', 'Unused', 'Pillar debris from Dry Dry Ruins; no retail track places it on its own.'),
   o(0x1a8, 'Fire Snake (from lava)', 'Enemies', 'Fire Snake that leaps out of the lava, from Grumble Volcano.', { family: 'fire-snake', variant: 'From lava' }),
   o(0x1a9, 'Bone ball', 'Unused', 'Rolling skull ball; no retail track places it.'),
-  o(0x1aa, 'Nipper Plant', 'Enemies', 'Small Piranha Plant that hops on the road, from N64 Mario Raceway.', { family: 'piranha', variant: 'Nipper' }),
+  o(0x1aa, 'Nipper Plant', 'Enemies', 'Small animated plant from N64 Mario Raceway with a fixed collision shape.', { family: 'piranha', variant: 'Nipper' }),
   o(0x1ab, 'Giant Pokey', 'Unused', 'Larger Pokey; no retail track places it.', { family: 'pokey', variant: 'Giant' }),
   o(0x1ac, 'Giant Pokey 2', 'Unused', 'Second giant Pokey entry; no retail track places it.', { family: 'pokey', variant: 'Giant 2' }),
 

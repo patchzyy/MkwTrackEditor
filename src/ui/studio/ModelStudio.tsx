@@ -27,6 +27,8 @@ import { describeStudioTextures, isImageFile, isModelFile } from './studioTextur
 import { readStudioLayout, storeStudioLayout, clampStudioSize, STUDIO_LAYOUT_LIMITS } from './studioLayout';
 import { DEMO_ARCHIVE_NAME, useStudioSession, type StudioOpenFocus, type StudioTrackBridge } from './useStudioSession';
 import './studio.css';
+import { ModelPortDialog } from '../model/ModelPortDialog';
+import { isPortFile, modelFiles, type PortRequest } from '../model/modelPort';
 
 export interface ModelStudioProps {
   /** Closes the studio and returns to the track editor with its state untouched. */
@@ -58,6 +60,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
   const [imageOverViewport, setImageOverViewport] = useState(false);
   const [materialDrag, setMaterialDrag] = useState(false);
   const [importing, setImporting] = useState<StudioImportChoice | null>(null);
+  const [port, setPort] = useState<(PortRequest & { merge: boolean }) | null>(null);
   const [tool, setTool] = useState<'uv' | 'keys' | 'bones' | null>(null);
   const importInput = useRef<HTMLInputElement | null>(null);
   /** "Copy look to other materials": the materials ticked in the dialog, or null when it is closed. */
@@ -248,6 +251,10 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
   const openFiles = useCallback(
     (files: FileList | File[] | null) => {
       const list = Array.from(files ?? []);
+      if (list.some(isPortFile)) {
+        setPort({ files: list, mode: 'studio', merge: false });
+        return;
+      }
       const model = list.find(isModelFile) ?? list[0];
       if (!model) return;
       beforeLeaving(() => void session.openFile(model));
@@ -299,7 +306,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
       const target = event.target as HTMLElement | null;
       const typing = target instanceof HTMLElement && (target.isContentEditable || target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLInputElement && ['text', 'search', 'number', 'url', 'email', 'password'].includes(target.type)));
-      if (copyTargets || pendingAction || importing) return;
+      if (copyTargets || pendingAction || importing || port) return;
       const ctrl = event.ctrlKey || event.metaKey;
       if (ctrl && event.key.toLowerCase() === 's') {
         event.preventDefault();
@@ -333,7 +340,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [animates, copyTargets, exportDocument, frameSelection, importing, pendingAction, session]);
+  }, [animates, copyTargets, exportDocument, frameSelection, importing, pendingAction, port, session]);
 
   // ------------------------------------------------------------------ dev hook
 
@@ -492,6 +499,10 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
     setDragKind(null);
     setImageOverViewport(false);
     const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.some(isPortFile)) {
+      setPort({ files, mode: 'studio', merge: !!linkedTrack });
+      return;
+    }
     const model = files.find(isModelFile);
     if (model) {
       void openFiles([model]);
@@ -622,7 +633,7 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         setDragKind(null);
         setImageOverViewport(false);
         session.setHoveredMesh(null);
-        if (Array.from(event.dataTransfer.files).some(isModelFile)) handleRootDrop(event);
+        if (Array.from(event.dataTransfer.files).some(file => isModelFile(file) || isPortFile(file))) handleRootDrop(event);
       }}
       onDragOver={(event) => {
         if (!dragHasFiles(event)) return;
@@ -671,15 +682,18 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
           </Button>
           <StudioMenuButton variant="primary" menuLabel="Export options" tooltip="More ways to export" sections={exportSections} align="end" minWidth={260} disabled={session.doc === null} className="studioSplitArrow" />
         </span>
-        <input ref={importInput} type="file" accept=".brres,.szs,.u8,.arc" className="studioFileInput" aria-label="Import geometry"
+        <input ref={importInput} type="file" multiple accept={'.brres,.szs,.u8,.arc,' + modelFiles} className="studioFileInput" aria-label="Import geometry"
           onChange={event => {
-            void importFile(event.currentTarget.files?.[0]);
+            const files = Array.from(event.currentTarget.files ?? []);
+            if (files.some(isPortFile)) setPort({ files, mode: 'studio', merge: true });
+            else void importFile(files[0]);
             event.currentTarget.value = '';
           }} />
         <input
           ref={fileInputRef}
           type="file"
-          accept=".brres,.szs,.u8"
+          multiple
+          accept={'.brres,.szs,.u8,.arc,' + modelFiles}
           className="studioFileInput"
           aria-label="Open a model file"
           onChange={(event) => {
@@ -921,6 +935,10 @@ export function ModelStudio({ onClose, trackBridge, onSaveToAssets, initialOpen 
         {linkedTrack && <span className="studioStatusHint">Edits go into {linkedTrack.origin.trackName}</span>}
       </div>
 
+      {port && <ModelPortDialog request={port} close={() => setPort(null)} apply={async ({ name, bytes }) => {
+        if (port.merge) await importFile(new File([bytes.slice()], name));
+        else beforeLeaving(() => void session.openBytes(name, bytes));
+      }} />}
       {importing && <StudioImport models={importing} session={session} close={() => setImporting(null)} />}
       {pendingAction && (
         <ConfirmDialog

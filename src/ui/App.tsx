@@ -47,6 +47,9 @@ import { buildFillBetweenPositions, getFillBetweenSelection } from './fillBetwee
 import { FillBetweenPanel } from './inspector/FillBetweenPanel';
 import { SelectedEntityInspector } from './inspector/SelectedEntityInspector';
 import { IssuesList } from './inspector/TrackProblems';
+import { raycastDown } from '../lib/kcl';
+import { nearestSurface } from '../lib/racingLine';
+import { ObjectMotion } from './kmp/ObjectMotion';
 import { KmpInspector } from './kmp/KmpInspector';
 import { KMP_VISIBILITY_KEYS, type KmpVisibilityKey, type KmpVisibilityState } from './kmp/kmpSections';
 import { MaterialQuickPanel } from './material/MaterialQuickPanel';
@@ -112,6 +115,8 @@ import { useTrackDataTools } from './state/useTrackDataTools';
 import { useTrackDocument } from './state/useTrackDocument';
 import { hasTrackChanges, useTrackExport } from './state/useTrackExport';
 import { ModelStudio } from './studio/ModelStudio';
+import { ModelPortDialog } from './model/ModelPortDialog';
+import { applyCoursePort, isPortFile, modelFiles, type PortRequest, type ModelPort } from './model/modelPort';
 import type { StudioLaunchRequest } from './studio/studioLaunch';
 import type { StudioTrackBridge } from './studio/useStudioSession';
 import { clearRecentTracks, readRecentTracks, rememberRecentTrack, type RecentTrack } from './topbar/recentFiles';
@@ -186,6 +191,8 @@ export function App() {
   const [trackTool, setTrackTool] = useState<TrackTool | null>(null);
   const [startSmooth, setStartSmooth] = useState(false);
   const [alignObjects, setAlignObjects] = useState(false);
+  const [surfaceSnap, setSurfaceSnap] = useState(true);
+  const [placementObject, setPlacementObject] = useState<number | null>(null);
   const placeModelAt = useRef<Vec3 | null>(null);
   const placeObjectAt = useRef<Vec3 | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -346,6 +353,7 @@ export function App() {
   const openTrackPicker = useCallback(() => openTrackInputRef.current?.click(), []);
   const commonInputRef = useRef<HTMLInputElement | null>(null);
   const meshInputRef = useRef<HTMLInputElement | null>(null);
+  const [portRequest, setPortRequest] = useState<PortRequest | null>(null);
   const studioInputRef = useRef<HTMLInputElement | null>(null);
 
   /**
@@ -573,10 +581,14 @@ export function App() {
   }, [fillBetweenSelection]);
 
   // A new track starts in the Select tool, with what was hidden in it earlier this session.
+  useEffect(() => {
+    if (selected?.section === 'GOBJ') setPlacementObject(selected.objectId ?? null);
+  }, [selectedId, selected?.objectId]);
   const sessionTrackKey = track?.sourceId ?? track?.fileName ?? null;
   useEffect(() => {
     setTool('select');
     setGameView(false);
+    setPlacementObject(null);
     setPreviewLap(0);
     setPreviewPercent(0);
     setPreviewRegion(undefined);
@@ -850,6 +862,10 @@ export function App() {
   function openTrackFiles(files: FileList | null) {
     const file = files?.[0];
     if (!file || studio.open || playtest.active) return;
+    if (files && Array.from(files).some(isPortFile)) {
+      setPortRequest({ files: Array.from(files), mode: track ? 'place' : 'library' });
+      return;
+    }
     if (!/\.szs$/i.test(file.name)) {
       setStatus('Open an .szs track here. Drop models into the Content Browser or images onto a texture.');
       return;
@@ -1030,6 +1046,10 @@ export function App() {
   const browserActions = useMemo<ContentBrowserActions>(
     () => ({
       importLibraryFiles: (files) => {
+        if (files.some(isPortFile)) {
+          setPortRequest({ files, mode: 'library' });
+          return;
+        }
         void library.importFiles(files).then((added) => {
           if (added.length > 0) setStatus(`Added ${added.length === 1 ? added[0].name : `${added.length} models`} to My Assets.`);
         });
@@ -1053,7 +1073,14 @@ export function App() {
           if (record) setStatus(`Saved ${record.name} to My Assets.`);
         });
       },
+      chooseObject: (objectId) => {
+        if (selection.selectedIdRef.current && !selection.selectedIdRef.current.startsWith('GOBJ-')) clearAllSelection();
+        setTool('select');
+        setPlacementObject(objectId);
+        setStatus('Alt-click the track to place this object. Alt-drag an object to copy it.');
+      },
       placeObject: (objectId) => {
+        setPlacementObject(objectId);
         const point = placeObjectAt.current;
         placeObjectAt.current = null;
         if (point) editActions.addObject(objectId, point, alignObjects);
@@ -1094,7 +1121,7 @@ export function App() {
         openModelStudio({ trackArchivePath: archivePath });
       },
     }),
-    [addAtViewCentre, alignObjects, duplicateMaterial, editActions, editing, library, material, openModelStudio, selection, trackAssetBytes, trackRef],
+    [addAtViewCentre, alignObjects, clearAllSelection, duplicateMaterial, editActions, editing, library, material, openModelStudio, selection, trackAssetBytes, trackRef],
   );
 
   const placeableAssets = useMemo(() => (placePanelOpen ? collectPlaceableModels(commonArchive) : []), [commonArchive, placePanelOpen]);
@@ -1103,6 +1130,10 @@ export function App() {
     (files: FileList | null) => {
       const file = files?.[0];
       if (!file) return;
+      if (files && Array.from(files).some(isPortFile)) {
+        setPortRequest({ files: Array.from(files), mode: trackRef.current ? 'place' : 'library' });
+        return;
+      }
       void file.arrayBuffer().then(async (buffer) => {
         const record = await library.importBytes(file.name, new Uint8Array(buffer));
         if (!record) return;
@@ -1110,8 +1141,34 @@ export function App() {
         editing.placeObject({ sourcePath: libraryAssetSourcePath(record), label: record.name, data: record.bytes }, point);
       });
     },
-    [cam.viewportApiRef, editing, library],
+    [cam.viewportApiRef, editing, library, trackRef],
   );
+
+  async function applyModelPort(port: ModelPort) {
+    material.flush();
+    if (port.mode === 'place' || port.mode === 'library') {
+      const record = await library.importBytes(port.name, port.bytes);
+      if (!record) throw new Error('Could not save this model in My Assets.');
+      if (port.mode === 'place') {
+        editing.placeObject({ sourcePath: libraryAssetSourcePath(record), label: record.name, data: record.bytes },
+          cam.viewportApiRef.current?.pickCenterPoint() ?? undefined);
+      } else {
+        shell.showDrawerTab('content');
+        setBrowserFolderRequest(current => ({ folderId: 'library', token: (current?.token ?? 0) + 1 }));
+      }
+      setStatus('Added ' + record.name + ' to My Assets.');
+      return;
+    }
+    const current = trackRef.current;
+    if (!current) throw new Error('Open the destination track first.');
+    const next = await applyCoursePort(current, port);
+    if (trackRef.current !== current) throw new Error('Track changed during conversion. Check the destination and try again.');
+    history.applyArchiveChange(next, refreshTrack, []);
+    clearAllSelection();
+    refreshTrack();
+    setStatus((port.mode === 'merge' ? 'Merged ' : 'Replaced track model with ') + port.name +
+      (port.collision ? ' and updated collision.' : '. Collision is unchanged.'));
+  }
 
   const canEditTrack = track?.kmp != null;
   const addItem = (id: string, label: string, icon: ReactElement, run: () => void, disabledReason?: string): MenuItem => ({
@@ -1123,18 +1180,20 @@ export function App() {
     onSelect: run,
   });
   /** The Add list; `at` places things there (a right-click) instead of at the view centre. */
+  function chooseObjectAt(at: Vec3 | null) {
+    placeObjectAt.current = at;
+    shell.showDrawerTab('content');
+    setBrowserFolderRequest((current) => ({ folderId: 'objects', token: (current?.token ?? 0) + 1 }));
+    setStatus(at ? 'Double-click an object to place it at the chosen point.' : 'Drag an object onto the track or pick one and Alt-click to place it.');
+  }
+
   const buildAddSections = (at: Vec3 | null): MenuSection[] => {
     const place = (add: (position: Vec3) => void) => (at ? add(at) : addAtViewCentre(add));
     return [
       {
         id: 'objects',
         items: [
-          addItem('object', 'Object…', <Shapes size={14} />, () => {
-            placeObjectAt.current = at;
-            shell.showDrawerTab('content');
-            setBrowserFolderRequest((current) => ({ folderId: 'objects', token: (current?.token ?? 0) + 1 }));
-            setStatus(at ? 'Double-click an object to place it at the chosen point.' : 'Drag an object from the Content Browser onto the track.');
-          }),
+          addItem('object', 'Object…', <Shapes size={14} />, () => chooseObjectAt(at)),
         ],
       },
       {
@@ -1216,7 +1275,7 @@ export function App() {
           },
         },
         ...routeTools,
-        { id: 'align-new', label: 'Align new objects to the surface', checked: alignObjects, disabled: !track?.kcl, onSelect: () => setAlignObjects(value => !value) },
+        { id: 'align-new', label: 'Align objects to the surface when placing or dragging', checked: alignObjects, disabled: !track?.kcl, onSelect: () => setAlignObjects(value => !value) },
         snapObjects,
       ],
     },
@@ -1334,7 +1393,7 @@ export function App() {
     if (entity.section === 'GOBJ') specific.push(snapObjects, replaceObjects);
     if (data.context.checkpoint) specific.push({ id: 'respawn-here', label: 'Create a respawn point here', onSelect: data.inspectorProps.onCreateRespawnHere });
     if (entity.section !== 'STGI' && entity.section !== 'CAME' && track?.kcl) {
-      specific.push({ id: 'snap', label: 'Drop onto the track surface', onSelect: data.inspectorProps.onSnapToCollision });
+      specific.push({ id: 'snap', label: 'Drop onto the track surface', shortcut: 'Y', onSelect: data.inspectorProps.onSnapToCollision });
     }
     if (specific.length > 0) sections.push({ id: 'specific', items: specific });
     return sections;
@@ -1433,6 +1492,7 @@ export function App() {
           id: 'open',
           items: [
             { id: 'open', label: 'Open track…', icon: <FolderOpen size={14} />, shortcut: 'Ctrl+O', onSelect: openTrackPicker },
+            { id: 'import-model', label: 'Import model…', icon: <FileUp size={14} />, onSelect: () => meshInputRef.current?.click() },
             { id: 'recover', label: 'Recover autosaved edits…', disabled: playtest.active || !!trackDocument.loadProgress, onSelect: recovery.show },
             { id: 'common', label: 'Use my own Common.szs…', onSelect: () => commonInputRef.current?.click() },
           ],
@@ -1595,6 +1655,18 @@ export function App() {
     copy: () => (!hasMeshSelection && clipboard.canCopySelection() ? clipboard.copySelectedEntity() : false),
     paste: clipboard.pasteClipboardEntity,
     duplicate: duplicateSelection,
+    dropToSurface: () => {
+      if (!track?.kcl) return false;
+      if (placedTransform && editing.activePlaced && !editing.activePlaced.sourceShape) {
+        const p = placedTransform.position;
+        const translation = raycastDown(track.kcl, p.x, p.z, p.y + 0.1) ?? nearestSurface(track.kcl, p)?.position;
+        if (translation) editing.updatePlaced(placedTransform.id, { transform: { ...editing.activePlaced.transform, translation } });
+        else setStatus('No collision under this model.');
+        return;
+      }
+      if (!hasEntitySelection) return false;
+      data.inspectorProps.onSnapToCollision();
+    },
     fillBetween: () => {
       if (!fillBetweenSelection) {
         setStatus('Fill between needs two objects of the same kind selected.');
@@ -1641,7 +1713,7 @@ export function App() {
     unhideAll,
     narrowMesh: () => (hasMeshSelection ? editing.narrow() : false),
     widenMesh: () => (hasMeshSelection ? editing.widen() : false),
-  }, !studio.open && !playtest.active && !shortcutsOpen && !commandsOpen && !recovery.open);
+  }, !studio.open && !portRequest && !playtest.active && !shortcutsOpen && !commandsOpen && !recovery.open);
 
   useSmokeHarness({
     smokeMode: trackDocument.smokeMode,
@@ -1795,6 +1867,10 @@ export function App() {
       entities={selectedEntities}
       selectedInspector={
         <>
+          {selected?.section === 'GOBJ' && selectedIds.length === 1 && (
+            <ObjectMotion key={selected.id} scene={sceneRef.current} index={selected.index} plant={selected.objectId === 0x194}
+              playing={look.animationsPlaying} frame={look.animationFrame} scrub={look.scrubAnimations} setStatus={setStatus} />
+          )}
           {selectedInspector}
           {selectedIds.length === 1 && look.surface?.kind === 'object' && look.surface.objectEntityId === selectedId ? surfaceDetails : null}
         </>
@@ -2147,7 +2223,8 @@ export function App() {
           ref={meshInputRef}
           hidden
           type="file"
-          accept=".brres"
+          multiple
+          accept={'.brres,' + modelFiles}
           aria-hidden="true"
           tabIndex={-1}
           onChange={(event) => {
@@ -2246,9 +2323,15 @@ export function App() {
                 onRotateTransformSelection={(target, rotation) => editActions.updateViewportTransformSelection(target, { rotation })}
                 onScaleTransformSelection={(target, scale) => editActions.updateViewportTransformSelection(target, { scale })}
                 onMoveCheckpointEndpoint={editActions.moveCheckpointEndpoint}
-                onAddObject={(id, point, normal) => {
+                surfaceSnap={surfaceSnap && Boolean(track?.kcl)}
+                onChangeSurfaceSnap={track?.kcl ? setSurfaceSnap : undefined}
+                alignObjects={alignObjects}
+                placementObjectId={placementObject}
+                onPickPlacementObject={chooseObjectAt}
+                onAddObject={(id, point, normal, source) => {
+                  setPlacementObject(id);
                   placeObjectAt.current = null;
-                  editActions.addObject(id, point, alignObjects, normal);
+                  editActions.addObject(id, point, alignObjects && (!source || surfaceSnap), normal, source);
                 }}
                 onPlaceLibraryAsset={(assetId, position) => {
                   const asset = library.get(assetId);
@@ -2301,7 +2384,7 @@ export function App() {
                   } else selectMeshTargets(targets, options?.additive);
                 }}
                 onTransformMesh={(target, transform) => editing.setMeshTransform(target, transform)}
-                onTransformPlaced={(id, transform) => editing.updatePlaced(id, { transform })}
+                onTransformPlaced={(id, transform, copy) => editing.updatePlaced(id, { transform }, copy)}
                 onChangeMeshGranularity={editing.setGranularity}
                 onVisualSceneChange={onVisualSceneChange}
                 surfacePicking={drawCheckpoints ? null : {
@@ -2455,6 +2538,7 @@ export function App() {
           <ContextMenu x={contextMenu.x} y={contextMenu.y} sections={contextSections(contextMenu.hit)}
             onClose={() => setContextMenu((current) => current === contextMenu ? null : current)} />
         )}
+        {portRequest && <ModelPortDialog request={portRequest} track={track} close={() => setPortRequest(null)} apply={applyModelPort} />}
         {studio.open && (
           <ModelStudio
             onClose={closeModelStudio}

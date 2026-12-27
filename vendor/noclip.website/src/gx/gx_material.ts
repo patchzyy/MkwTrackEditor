@@ -290,6 +290,7 @@ export interface LightingFudgeParams {
 type LightingFudgeGenerator = (p: LightingFudgeParams) => string;
 
 export interface GXMaterialHacks {
+    editorPlacement?: boolean;
     lightingFudge?: LightingFudgeGenerator;
     disableTextures?: boolean;
     disableVertexColors?: boolean;
@@ -1482,6 +1483,7 @@ ${this.generateTevStagesLastMinuteFixup()}
 ${this.generateAlphaTest()}
 ${this.generateFog()}
 ${this.generateDstAlpha()}
+${this.hacks?.editorPlacement ? '    t_PixelOut = vec4(mix(t_PixelOut.rgb, vec3(0.25, 0.76, 1.0), 0.30), 0.48);' : ''}
 
     return t_PixelOut;
 }

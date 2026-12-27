@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Box, Check, Eye, Grid3x3, MousePointer2, Move3D, RotateCw, Scale3D, Sun, Video } from 'lucide-react';
+import { Box, Check, Eye, Magnet, Grid3x3, MousePointer2, Move3D, RotateCw, Scale3D, Sun, Video } from 'lucide-react';
 import { Popover, ToolButton, Toolbar, ToolbarGroup, ToolbarSeparator } from '../components';
 import type { NavigationPreset } from './blenderNavigation';
 import {
@@ -49,6 +49,8 @@ export interface ViewportToolbarProps {
   onChangeTool: (tool: TransformTool) => void;
   snapEnabled: boolean;
   onChangeSnapEnabled: (enabled: boolean) => void;
+  surfaceSnap?: boolean;
+  onChangeSurfaceSnap?: (value: boolean) => void;
   snapGrid: number;
   onChangeSnapGrid: (size: number) => void;
   cameraSpeed: number;
@@ -279,6 +281,15 @@ export function ViewportToolbar(props: ViewportToolbarProps) {
         </ToolbarGroup>
         <ToolbarSeparator />
         <ToolbarGroup>
+          <ToolButton
+            icon={<Magnet size={14} />}
+            label="KCL"
+            active={props.surfaceSnap}
+            disabled={!props.onChangeSurfaceSnap}
+            tooltip="Surface snap"
+            tooltipDescription="Drag an object to follow collision. Turn off to keep its height. Axis handles stay free. Y drops the selection onto the track."
+            onClick={() => props.onChangeSurfaceSnap?.(!props.surfaceSnap)}
+          />
           <ToolButton
             icon={<Grid3x3 size={14} />}
             tooltip={props.snapEnabled ? 'Grid snapping on' : 'Grid snapping off'}

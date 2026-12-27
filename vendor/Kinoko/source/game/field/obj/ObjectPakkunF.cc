@@ -1,11 +1,16 @@
 #include "ObjectPakkunF.hh"
 
+#include "game/kart/KartObjectManager.hh"
+#include "game/system/RaceConfig.hh"
+
+#include <egg/math/Math.hh>
+
 namespace Kinoko::Field {
 
 /// @addr{0x807743A4}
 ObjectPakkunF::ObjectPakkunF(const System::MapdataGeoObj &params)
     : ObjectCollidable(params), m_attackFrames(0), m_currAttackFrame(0),
-      m_waitDuration(static_cast<s32>(m_mapObj->setting(0))) {}
+      m_waitDuration(static_cast<s16>(m_mapObj->setting(0))) {}
 
 /// @addr{0x807754FC}
 ObjectPakkunF::~ObjectPakkunF() = default;
@@ -14,12 +19,18 @@ ObjectPakkunF::~ObjectPakkunF() = default;
 void ObjectPakkunF::init() {
     m_state = State::Wait;
     m_waitFrames = m_waitDuration;
+    const auto &player = System::RaceConfig::Instance()->raceScenario().players[0];
+    m_race = player.type == System::RaceConfig::Player::Type::Local;
+    m_attackYaw = 0.0f;
+    m_currAttackFrame = 0;
+    m_animationFrame = 0;
 
     calcTransform();
 }
 
 /// @addr{0x80774754}
 void ObjectPakkunF::calc() {
+    ++m_animationFrame;
     switch (m_state) {
     case State::Wait:
         calcWait();
@@ -36,19 +47,14 @@ void ObjectPakkunF::calc() {
 
 /// @addr{0x80775464}
 void ObjectPakkunF::loadAnims() {
-    std::array<const char *, 3> names = {{
-            "attack",
-            "damage",
-            "wait",
-    }};
-
-    std::array<Render::AnmType, 3> types = {{
-            Render::AnmType::Chr,
-            Render::AnmType::Chr,
-            Render::AnmType::Chr,
-    }};
-
-    linkAnims(names, types);
+    if (m_resFile) {
+        if (const void *clip = m_resFile->findAnmChr("attack")) {
+            const auto length = Abstract::g3d::ResAnmChr(clip).frameCount();
+            if (length > 0) {
+                m_attackLength = length;
+            }
+        }
+    }
 }
 
 /// @addr{0x80775108}
@@ -81,19 +87,34 @@ void ObjectPakkunF::calcCollisionTransform() {
     EGG::Matrix34f rotMat;
     rotMat.makeR(rot());
 
-    // Probably always evaluates to the identity matrix in time trials
-    EGG::Matrix34f damageRotMat = EGG::Matrix34f::ident;
-    damageRotMat.setAxisRotation(0.0f, EGG::Vector3f::ey);
+    EGG::Matrix34f aim = EGG::Matrix34f::ident;
+    aim.setAxisRotation(m_attackYaw, EGG::Vector3f::ey);
 
     EGG::Matrix34f transformMat;
-    transformMat.makeT(pos() + rotMat.multiplyTo(damageRotMat).ps_multVector(posOffset));
+    transformMat.makeT(pos() + rotMat.multiplyTo(aim).ps_multVector(posOffset));
 
     m_collision->transform(transformMat, scale());
 }
 
 /// @addr{0x80774A00}
 void ObjectPakkunF::calcWait() {
-    if (--m_waitFrames == 0) {
+    if (m_race) {
+        const auto &kart = *Kart::KartObjectManager::Instance()->object(0);
+        if ((kart.pos() - pos()).length() >= 2000.0f) {
+            return;
+        }
+        const auto target = kart.pos() + kart.velocity() * 20.0f;
+        auto delta = target - pos();
+        delta.y = 0.0f;
+        delta.normalise2();
+        const auto forward = transform().base(2);
+        m_attackYaw = EGG::Mathf::abs(EGG::Mathf::atan2(delta.cross(forward).length(),
+                delta.dot(forward)));
+        if (CheckPointAgainstLineSegment(target, pos(), pos() + forward) > 0.0f) {
+            m_attackYaw = -m_attackYaw;
+        }
+        enterAttack();
+    } else if (m_waitFrames > 0 && --m_waitFrames == 0) {
         enterAttack();
     }
 }
@@ -102,7 +123,9 @@ void ObjectPakkunF::calcWait() {
 void ObjectPakkunF::calcAttack() {
     ++m_currAttackFrame;
 
-    if (--m_attackFrames == 0) {
+    if (--m_attackFrames == 60) {
+        m_animationFrame = 0;
+    } else if (m_attackFrames == 0) {
         m_state = State::Wait;
         m_waitFrames = m_waitDuration;
     }
@@ -113,11 +136,21 @@ void ObjectPakkunF::enterAttack() {
     constexpr s32 LINGERING_FRAMES = 60; ///< Additional frames before switching back to idle state
 
     m_state = State::Attack;
-    auto *anmMgr = m_drawMdl->anmMgr();
-    anmMgr->playAnim(0.0f, 1.0f, 0);
+    m_animationFrame = 0;
     m_currAttackFrame = 0;
-    auto *attackAnm = anmMgr->activeAnim(Render::AnmType::Chr);
-    m_attackFrames = static_cast<s32>(attackAnm->frameCount()) + LINGERING_FRAMES;
+    m_attackFrames = m_attackLength + LINGERING_FRAMES;
+}
+
+EGG::Matrix34f ObjectPakkunF::drawTransform() const {
+    auto mat = editorTransform();
+    if (m_state == State::Attack && m_currAttackFrame < 40) {
+        const u32 t = m_currAttackFrame;
+        const f32 weight = static_cast<f32>(t < 5 ? t : t <= 35 ? 4 : 40 - t) * 0.2f;
+        EGG::Matrix34f aim = EGG::Matrix34f::ident;
+        aim.setAxisRotation(m_attackYaw * weight, EGG::Vector3f::ey);
+        mat = mat.multiplyTo(aim);
+    }
+    return mat;
 }
 
 } // namespace Kinoko::Field

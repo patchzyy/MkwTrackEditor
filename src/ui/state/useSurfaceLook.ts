@@ -32,7 +32,11 @@ const SKYBOX_SCENE_PATH = './vrcorn_model.brres';
 
 const stripDot = (path: string) => path.replace(/^\.\//, '');
 
-export type LookScene = VisualRendererScene & SurfaceRendererScene;
+export type LookScene = VisualRendererScene & SurfaceRendererScene & {
+  getEditorMotionFrame?: () => number;
+  previewEditorAttack?: (index: number) => boolean;
+  setEditorAttackBounds?: (index: number | null) => void;
+};
 
 export interface SurfaceLookContext {
   track: TrackDocument | null;
@@ -92,6 +96,13 @@ export function useSurfaceLook(ctx: SurfaceLookContext) {
   const onSceneLoaded = useCallback(() => {
     appliedPostEffectsRef.current = new Map(postEffectFilesRef.current.map((file) => [file.path, file.data]));
   }, []);
+
+  // keep a newly loaded scene on the selected preview frame
+  useEffect(() => {
+    if (animationsPlaying) return;
+    sceneRef.current?.setEditorAnimationsPlaying?.(false);
+    if (animationFrame !== null) sceneRef.current?.setEditorSceneTimeFrames?.(animationFrame);
+  }, [sceneRef, sceneVersion, animationsPlaying, animationFrame]);
 
   const sceneModels = useMemo<VisualSceneModel[]>(
     () => sceneRef.current?.listEditorSceneModels?.() ?? [],

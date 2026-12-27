@@ -37,8 +37,9 @@ import {
     type OverlayRgba,
 } from './EditorOverlayStyle.js';
 import AnimationController from '../AnimationController.js';
-import { fillSceneParamsDataOnTemplate, GXRenderHelperGfx } from '../gx/gx_render.js';
-import { GfxDevice, GfxFrontFaceMode } from '../gfx/platform/GfxPlatform.js';
+import { ColorKind, fillSceneParamsDataOnTemplate, GXRenderHelperGfx } from '../gx/gx_render.js';
+import { setAttachmentStateSimple } from '../gfx/helpers/GfxMegaStateDescriptorHelpers.js';
+import { GfxDevice, GfxFrontFaceMode, GfxBlendMode, GfxBlendFactor } from '../gfx/platform/GfxPlatform.js';
 import { computeModelMatrixSRT, computeModelMatrixS, MathConstants } from '../MathHelpers.js';
 import { SceneContext, GraphObjBase, SceneLoadProgress } from '../SceneBase.js';
 import { EggLightManager, parseBLIGHT } from '../rres/Egg.js';
@@ -53,6 +54,7 @@ import { Cyan, Green, Magenta, Red, White, Yellow, colorNewFromRGBA, type Color 
 import { DebugDrawFlags } from '../gfx/helpers/DebugDraw.js';
 import { PlaytestKartRenderer } from './PlaytestKart.js';
 import { ObjectEffects } from './ObjectEffects.js';
+import { pickRay } from '../../../../src/lib/pickRay.js';
 import { parseKcl } from '../../../../src/lib/kcl.js';
 import { yieldToHost } from '../../../../src/lib/trackLoadProgress.js';
 import {
@@ -66,6 +68,7 @@ import choropuClips from '../../../../src/lib/routeMotion/choropu.brres?url&inli
 import type { PlaytestKartState, PlaytestObjectPose, PlaytestRuntime } from '../../../../src/lib/playtest/types.js';
 import { createKclFloorProbe, MotionTimeline, poseMatrix, railFromRoute } from '../../../../src/lib/routeMotion/preview.js';
 import { motionKart } from '../../../../src/lib/routeMotion/kart.js';
+import { PAKKUN_RANGE, PAKKUN_RECOVERY, pakkunClip, pakkunHead } from '../../../../src/lib/routeMotion/pakkun.js';
 import { MushroomController } from '../../../../src/lib/routeMotion/mushroom.js';
 import { auroraHeight, fireballCount, FireSnakeController, RotorController } from '../../../../src/lib/routeMotion/factory.js';
 import { PressController } from '../../../../src/lib/routeMotion/press.js';
@@ -74,7 +77,7 @@ import { placePreviewBikePart } from '../../../../src/lib/playtest/previewBike.j
 import { MineCartController, WigglerController, wigglerModels, type MovingGroup } from '../../../../src/lib/routeMotion/groups.js';
 import { BatController, FlockController, HerdController, LiftController, MotionRandom } from '../../../../src/lib/routeMotion/flocks.js';
 import { HoppingChompController, RollingChompController, RollingController, VolcanoController } from '../../../../src/lib/routeMotion/hazards.js';
-import { CruiserController, MoleController, RingController, SkierController, SunController, SwimController } from '../../../../src/lib/routeMotion/scenery.js';
+import { BackgroundBooController, CruiserController, MoleController, MonteController, RingController, SkierController, SunController, SwimController } from '../../../../src/lib/routeMotion/scenery.js';
 import { s16, v3 as routeVec, type Rail, type V3 as RouteV3 } from '../../../../src/lib/routeMotion/rail.js';
 import type { PlaytestKartPose } from '../../../../src/lib/playtest/kartAnimation.js';
 import { AABB } from '../Geometry.js';
@@ -413,8 +416,6 @@ const editorOutlineMaxLines = 40000;
 /** Maximum length of the drawn camera frustum, in scene units (the scene renders at 0.1x game units). */
 const editorCameraFrustumLength = 700;
 const editorCameraFrustumMinLength = 120;
-/** NDC depths probed when unprojecting a pick ray; covers normal and reversed-Z projections. */
-const editorPickRayDepthSamples = [0.5, 0.25, 0.75, 0.1, 0.9, 0.0, 1.0];
 
 function getCollisionOverlayColor(typeIndex: number, solid: boolean): Color {
     const alphaScale = solid ? 5.0 : 1.0;
@@ -672,6 +673,7 @@ class MarioKartWiiRenderer {
     private editorPlaytestCameraWorld = mat4.create();
     private raceFrame: number | null = null;
     private motionClock: MotionTimeline<MotionController> | null = null;
+    private attackBoundsIndex: number | null = null;
     public setupRandom = new MotionRandom();
     private get editorPlaytestActive(): boolean { return this.raceFrame !== null; }
     private editorViewMode: EditorViewMode = 'normal';
@@ -709,9 +711,8 @@ class MarioKartWiiRenderer {
     private editorOverlayProjected: ProjectedPoint = { x: 0, y: 0, z: 0, distance: 0 };
     private editorOutlineInverse = mat4.create();
     private editorOutlineScratch = vec3.create();
-    private editorMeshPickScratchOrigin = vec3.create();
-    private editorMeshPickScratchDirection = vec3.create();
-    private editorMeshPickScratchPoint = vec4.create();
+
+
     private editorMeshIncludeSkybox = false;
 
     constructor(context: SceneContext, public commonCache: CommonCache, public courseArc: U8.U8Archive, useFallbackLighting: boolean) {
@@ -739,6 +740,12 @@ class MarioKartWiiRenderer {
         let updated = false;
         for (const object of this.baseObjects) {
             if (object instanceof GobjPreviewRenderer && object.gobj.editorIndex === index) {
+                const g = object.gobj;
+                const rad = MathConstants.DEG_TO_RAD;
+                if (!updated && g.translationX === translation.x && g.translationY === translation.y && g.translationZ === translation.z &&
+                    g.rotationX === rotation.x * rad && g.rotationY === rotation.y * rad && g.rotationZ === rotation.z * rad &&
+                    g.scaleX === scale.x && g.scaleY === scale.y && g.scaleZ === scale.z)
+                    return true;
                 object.setEditorTransform(translation, rotation, scale);
                 if (object instanceof HeyhoBallRenderer)
                     object.ball?.setTarget(gobjPosition(object.gobj));
@@ -768,6 +775,22 @@ class MarioKartWiiRenderer {
                 return true;
         }
         return false;
+    }
+
+    public previewEditorAttack(objectIndex: number): boolean {
+        if (this.editorPlaytestActive) return false;
+        const plant = this.baseObjects.find(object => object instanceof PakkunRenderer && object.gobj.editorIndex === objectIndex);
+        if (!(plant instanceof PakkunRenderer) || !plant.visible || !plant.hasAttack) return false;
+        plant.previewStart = this.editorOverlayTimeMs;
+        return true;
+    }
+
+    public setEditorAttackBounds(objectIndex: number | null): void {
+        this.attackBoundsIndex = objectIndex;
+    }
+
+    public getEditorMotionFrame(): number {
+        return this.motionClock?.frameIndex ?? 0;
     }
 
     /**
@@ -1066,6 +1089,7 @@ class MarioKartWiiRenderer {
     private editorPlayback = new Map<string, ArchivePlayback>();
     private editorAnimationsPlaying = true;
     private editorLockedSceneTimeFrames: number | null = null;
+    private editorResumeFrame: number | null = null;
     private editorAnimationPausedAtMs: number | null = null;
     private editorAnimationPauseOffsetMs = 0;
 
@@ -1077,6 +1101,11 @@ class MarioKartWiiRenderer {
     private calcEditorAnimationTimeMs(wallTimeMs: number): number {
         if (this.editorLockedSceneTimeFrames !== null)
             return this.editorLockedSceneTimeFrames * (1000 / 60);
+        if (this.editorResumeFrame !== null) {
+            this.editorAnimationPausedAtMs = null;
+            this.editorAnimationPauseOffsetMs = wallTimeMs - this.editorResumeFrame * (1000 / 60);
+            this.editorResumeFrame = null;
+        }
         if (this.editorAnimationsPlaying) {
             if (this.editorAnimationPausedAtMs !== null) {
                 this.editorAnimationPauseOffsetMs += wallTimeMs - this.editorAnimationPausedAtMs;
@@ -1099,6 +1128,10 @@ class MarioKartWiiRenderer {
 
     /** Pins the scene clock to an exact frame (60 fps). `null` hands it back to the wall clock. */
     public setEditorSceneTimeFrames(frames: number | null): void {
+        if (frames === null && this.editorLockedSceneTimeFrames !== null)
+            this.editorResumeFrame = this.editorLockedSceneTimeFrames;
+        for (const object of this.baseObjects)
+            if (object instanceof PakkunRenderer) object.previewStart = null;
         this.editorLockedSceneTimeFrames = frames;
         if (frames !== null)
             this.animationController.setTimeInFrames(frames);
@@ -1179,10 +1212,14 @@ class MarioKartWiiRenderer {
     }
 
     private applyEditorGobjVisibility(): void {
-        for (const object of this.baseObjects)
+        const editing = this.editorHelpersVisible && !this.editorPlaytestActive;
+        for (const object of this.baseObjects) {
+            if (object instanceof BackgroundBooRenderer)
+                object.showWhenHidden = editing;
             if (object instanceof GobjPreviewRenderer)
                 object.visible = object.conditionActive && this.editorObjectPreviewsVisible && !this.editorHiddenGobjs.has(object.gobj.editorIndex)
-                    && ((this.editorHelpersVisible && !this.editorPlaytestActive) || (object.gobj.presenceFlags & 1) !== 0);
+                    && (editing || (object.gobj.presenceFlags & 1) !== 0);
+        }
     }
 
     public getEditorObjectPreviewsVisible(): boolean {
@@ -1698,45 +1735,8 @@ class MarioKartWiiRenderer {
     }
 
     /** Builds a world-space ray from normalized (0..1) viewport coordinates. */
-    private buildEditorPickRay(normalizedX: number, normalizedY: number): { origin: vec3; direction: vec3 } | null {
-        if (!Number.isFinite(normalizedX) || !Number.isFinite(normalizedY))
-            return null;
-        const ndcX = normalizedX * 2 - 1;
-        const ndcY = 1 - normalizedY * 2;
-
-        const unproject = (dst: vec3, ndcZ: number): boolean => {
-            vec4.set(this.editorMeshPickScratchPoint, ndcX, ndcY, ndcZ, 1);
-            vec4.transformMat4(this.editorMeshPickScratchPoint, this.editorMeshPickScratchPoint, this.editorWorldFromClipMatrix);
-            const w = this.editorMeshPickScratchPoint[3];
-            if (!Number.isFinite(w) || Math.abs(w) < 1e-9)
-                return false;
-            vec3.set(dst, this.editorMeshPickScratchPoint[0] / w, this.editorMeshPickScratchPoint[1] / w, this.editorMeshPickScratchPoint[2] / w);
-            return true;
-        };
-
-        // Depth conventions differ (reversed Z, infinite far plane), so probe a few NDC
-        // depths and keep the sample furthest from the camera.
-        const origin = vec3.clone(this.editorCameraWorldPosition);
-        let bestDistance = -1;
-        let found = false;
-        for (const ndcZ of editorPickRayDepthSamples) {
-            if (!unproject(this.editorMeshPickScratchOrigin, ndcZ))
-                continue;
-            const distance = vec3.squaredDistance(origin, this.editorMeshPickScratchOrigin);
-            if (!Number.isFinite(distance) || distance <= bestDistance)
-                continue;
-            bestDistance = distance;
-            vec3.copy(this.editorMeshPickScratchDirection, this.editorMeshPickScratchOrigin);
-            found = true;
-        }
-        if (!found || bestDistance <= 1e-12)
-            return null;
-
-        const direction = vec3.sub(vec3.create(), this.editorMeshPickScratchDirection, origin);
-        if (vec3.squaredLength(direction) < 1e-12)
-            return null;
-        vec3.normalize(direction, direction);
-        return { origin, direction };
+    private buildEditorPickRay(normalizedX: number, normalizedY: number) {
+        return pickRay(this.editorWorldFromClipMatrix, normalizedX, normalizedY);
     }
 
     /** The scene-space pick ray for normalized viewport coordinates. Diagnostics only. */
@@ -2256,6 +2256,64 @@ class MarioKartWiiRenderer {
         return [renderHacksPanel];
     }
 
+    private placementId: number | null = null;
+    private placementModel: MDL0ModelInstance | null = null;
+    private placementPoint: EditorOverlayVec | null = null;
+
+    private createPlacementModel(id: number): MDL0ModelInstance | null {
+        const flow = this.commonCache.objFlow.objects[id];
+        if (!flow) return null;
+        const placed = this.baseObjects.find(obj => obj instanceof GobjPreviewRenderer && obj.gobj.objectId === id);
+        let model = placed && getModelInstances(placed)[0]?.mdl0Model;
+        const key = model && this.modelCache.modelArchivePath.get(model);
+        let archive = key ? this.modelCache.rresCache.get(key) : undefined;
+        if (!model) {
+            for (const name of getObjFlowResourceNames(flow)) {
+                if (!/\.brres$/i.test(name)) continue;
+                const path = './' + name;
+                const data = this.courseArc.findFileData(path) ?? this.commonCache.findFileData(path);
+                if (!data) continue;
+                archive = this.modelCache.ensureRRES(this.renderHelper.device, this, path, data);
+                const models = this.modelCache.modelsByRRES.get(archive);
+                model = models?.get(flow.name) ?? models?.get(name.slice(0, -6)) ?? models?.values().next().value;
+                if (model) break;
+            }
+        }
+        if (!model) return null;
+        const instance = new MDL0ModelInstance(this.textureHolder, model, model.mdl0.name);
+        if (archive) instance.bindRRESAnimations(this.animationController, archive, null);
+        instance.setSortKeyLayer(GfxRendererLayer.TRANSLUCENT);
+        for (const material of instance.materialInstances) {
+            material.setMaterialHacks({ editorPlacement: true });
+            const flags = material.materialHelper.megaStateFlags;
+            setAttachmentStateSimple(flags, { blendMode: GfxBlendMode.Add, blendSrcFactor: GfxBlendFactor.SrcAlpha, blendDstFactor: GfxBlendFactor.OneMinusSrcAlpha });
+            flags.depthWrite = false;
+        }
+        return instance;
+    }
+
+    public setEditorPlacement(id: number | null, point?: EditorOverlayVec, rotation?: EditorOverlayVec, scale?: EditorOverlayVec): void {
+        this.placementPoint = point ?? null;
+        if (id === null || !point) return;
+        if (this.placementId !== id) {
+            this.placementId = id;
+            this.placementModel?.releaseMorphBuffers(this.renderHelper.device);
+            this.placementModel = null;
+            try {
+                this.placementModel = this.createPlacementModel(id);
+            } catch (error) {
+                console.warn('Could not preview object', id, error);
+            }
+        }
+        const model = this.placementModel;
+        if (!model) return;
+        const s = id === 0x65 ? 0.9 : 1;
+        const rad = MathConstants.DEG_TO_RAD;
+        computeModelMatrixSRT(model.modelMatrix, (scale?.x ?? 1) * s, (scale?.y ?? 1) * s, (scale?.z ?? 1) * s,
+            (rotation?.x ?? 0) * rad, (rotation?.y ?? 0) * rad, (rotation?.z ?? 0) * rad, point.x, point.y, point.z);
+        mat4.mul(model.modelMatrix, posMtx, model.modelMatrix);
+    }
+
     private drawPlaytestItems(device: GfxDevice, viewerInput: Viewer.ViewerRenderInput) {
         const state = this.itemState;
         if (!state || this.raceFrame === null) return;
@@ -2340,9 +2398,26 @@ class MarioKartWiiRenderer {
         if (this.editorViewMode !== 'dev') {
             this.sampleMotion(sceneTimeMs, this.raceFrame);
             this.drawPlaytestItems(device, viewerInput);
+            if (this.placementPoint && this.editorHelpersVisible && !this.editorPlaytestActive) {
+                if (this.placementModel) this.placementModel.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
+                else this.renderHelper.debugDraw.drawSphereLine(this.toScenePosition(this.editorOverlayScratchA, this.placementPoint),
+                    60 * scaleFactor, colorNewFromRGBA(0.25, 0.76, 1, 0.8), 12, editorOverlayLineOptions);
+            }
             this.objectEffects.begin(this.animationController.getTimeInFrames(), this.raceFrame, viewerInput.camera.worldMatrix);
             for (const object of this.baseObjects) {
                 object.prepareToRender(device, this.renderHelper.renderInstManager, viewerInput);
+                if (this.attackBoundsIndex !== null && this.editorHelpersVisible && !this.editorPlaytestActive &&
+                    object instanceof PakkunRenderer && object.visible && object.gobj.editorIndex === this.attackBoundsIndex) {
+                    const g = object.gobj;
+                    const center = this.editorOverlayScratchA;
+                    vec3.scale(center, gobjPosition(g), scaleFactor);
+                    this.renderHelper.debugDraw.drawSphereLine(center, PAKKUN_RANGE * scaleFactor, colorNewFromRGBA(1, 0.73, 0.14, 0.76), 64, editorOverlayLineOptions);
+                    const head = pakkunHead(object.attackFrame);
+                    const [, up, forward] = gobjBasis(g);
+                    vec3.scaleAndAdd(center, center, up, head.y * g.scaleX * scaleFactor);
+                    vec3.scaleAndAdd(center, center, forward, head.z * g.scaleX * scaleFactor);
+                    this.renderHelper.debugDraw.drawSphereLine(center, object.radius * Math.abs(g.scaleX) * scaleFactor, colorNewFromRGBA(1, 0.2, 0.1, 1), 32, editorOverlayLineOptions);
+                }
                 if (!(object instanceof GobjPreviewRenderer) || !this.objectEffects.has(object.gobj.editorIndex))
                     continue;
                 const index = object.gobj.editorIndex;
@@ -2418,6 +2493,7 @@ class MarioKartWiiRenderer {
     public destroy(device: GfxDevice): void {
         this.editorMeshPicker?.destroy();
         this.editorMeshPicker = null;
+        this.placementModel?.releaseMorphBuffers(device);
         this.objectEffects.destroy(device);
         this.renderHelper.destroy();
         this.textureHolder.destroy(device);
@@ -3901,9 +3977,9 @@ abstract class GameMotionRenderer<T extends MotionController> extends GobjPrevie
 
     public override setEditorTransform(translation: { x: number; y: number; z: number }, rotation: { x: number; y: number; z: number }, scale: { x: number; y: number; z: number }): void {
         super.setEditorTransform(translation, rotation, scale);
-        // The placement feeds the controller (start position, facing, scale): start it over.
+        // rebuild the pose without rewinding the animation clock while dragging
         if (this.random)
-            this.resetMotion(this.random);
+            this.controller = this.createController(this.random);
     }
 
     public prepareToRender(device: GfxDevice, renderInstManager: GfxRenderInstManager, viewerInput: Viewer.ViewerRenderInput): void {
@@ -4124,6 +4200,60 @@ class PylonRenderer extends GameMotionRenderer<MotionController> {
             this.drawPlaced(this.modelInstances[0], gobjPosition(this.gobj), this.gobj.rotationY, device, renderInstManager, viewerInput);
         else if (pose.state !== 2)
             this.drawPose(this.modelInstances[0], pose.pos, pose.basis, device, renderInstManager, viewerInput, pose.scale);
+    }
+}
+
+class BackgroundBooRenderer extends GameMotionRenderer<BackgroundBooController> {
+    public showWhenHidden = true;
+
+    protected createController(random: MotionRandom): BackgroundBooController {
+        return new BackgroundBooController(gobjPosition(this.gobj), random);
+    }
+
+    protected drawController(boo: BackgroundBooController, frame: number, device: GfxDevice, manager: GfxRenderInstManager, input: Viewer.ViewerRenderInput): void {
+        if (!boo.alpha && !this.showWhenHidden)
+            return;
+        const model = this.modelInstances[0];
+        const color = model.mdl0Model.mdl0.materials[0]?.colorConstants[3] ?? White;
+        const alpha = this.showWhenHidden ? Math.max(80, boo.alpha) : boo.alpha;
+        model.setColorOverride(ColorKind.K3, { ...color, a: alpha / 255 });
+        this.drawPlaced(model, boo.pos, this.gobj.rotationY, device, manager, input);
+    }
+}
+
+class PakkunRenderer extends GameMotionRenderer<MotionController> {
+    public previewStart: number | null = null;
+    public attackFrame = 0;
+    public readonly hasAttack: boolean;
+    private readonly duration: number;
+    private readonly player: ClipPlayer;
+
+    constructor(gobj: GOBJ, model: MDL0ModelInstance, rres: BRRES.RRES, public readonly radius: number) {
+        super(gobj, [model]);
+        this.player = new ClipPlayer(model, rres);
+        this.duration = rres.chr0.find(clip => clip.name === 'attack')?.duration ?? 0;
+        this.hasAttack = this.duration > 0;
+    }
+
+    protected createController(): MotionController {
+        return { step() {} };
+    }
+
+    protected drawController(_controller: MotionController, frame: number, device: GfxDevice, manager: GfxRenderInstManager, input: Viewer.ViewerRenderInput): void {
+        const pose = this.livePose;
+        if (pose) {
+            this.previewStart = null;
+            this.player.play(pose.state && this.hasAttack ? 'attack' : 'wait', pose.frame);
+            this.drawPose(this.modelInstances[0], pose.pos, pose.basis, device, manager, input, pose.scale);
+            return;
+        }
+        const manual = this.previewStart === null ? undefined : Math.floor((input.time - this.previewStart) * 0.06);
+        if (manual !== undefined && manual >= this.duration + PAKKUN_RECOVERY)
+            this.previewStart = null;
+        const clip = pakkunClip(frame, this.gobj.objectArg0, this.duration, manual);
+        this.attackFrame = clip.name === 'attack' ? clip.frame : 0;
+        this.player.play(clip.name, clip.frame);
+        this.drawPlaced(this.modelInstances[0], gobjPosition(this.gobj), this.gobj.rotationY, device, manager, input);
     }
 }
 
@@ -4646,7 +4776,13 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         };
 
         const spawnSimpleObject = (rresName: string, mdl0Name: string = rresName): SimpleObjectRenderer => {
-            const b = createModelInstance(rresName, mdl0Name);
+            const rres = getRRES(rresName);
+            const b = this.createModelInstanceFromRRES(renderer, rres, mdl0Name);
+            if (rres.chr0.length > 1) {
+                const name = mdl0Name === 'crab' ? 'wait' : mdl0Name === 'sanbo' ? 'move' : mdl0Name === 'penguin_s' ? 'walk' : mdl0Name;
+                if (rres.chr0.some(clip => clip.name === name))
+                    b.bindRRESAnimations(renderer.animationController, rres, name);
+            }
             const obj = new SimpleObjectRenderer(b, gobj);
             renderer.baseObjects.push(obj);
             return obj;
@@ -5023,7 +5159,8 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `Ksticketc`) {
             spawnSimpleObject(`Ksticketc`);
         } else if (objName === `monte_a`) {
-            spawnSimpleObject(`monte_a`);
+            renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance(objName)], getRRES(objName),
+                g => new MonteController(gobjPosition(g), gobjBasis(g), gobjSettings(g))));
         } else if (objName === `MiiStatueM1`) {
             spawnSimpleObject(`MiiStatueM1`);
         } else if (objName === `ShMiiObj01`) {
@@ -5039,7 +5176,12 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `light_house`) {
             spawnSimpleObject(`light_house`);
         } else if (objName === `r_parasol`) {
-            spawnSimpleObject(`r_parasol`);
+            const rres = getRRES(objName);
+            const model = spawnSimpleObject(objName).modelInstance;
+            const name = gobj.objectArg0 === 0 ? 'open' : 'close';
+            const clip = getRresChr0(rres, name) ?? rres.shp0?.find(c => c.name === name);
+            if (clip)
+                model.bindRRESAnimations(animFrame(clip.duration), rres, name);
         } else if (objName === `obakeblock2SFCc`) {
             spawnSimpleObject(`obakeblockSFC`);
         } else if (objName === `obakeblock3SFCc`) {
@@ -5093,7 +5235,9 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         } else if (objName === `MiiKanban`) {
             spawnSimpleObject(`MiiKanban`);
         } else if (objName === `BGteresaSFC`) {
-            spawnSimpleObject(`BGteresaSFC`);
+            const model = createModelInstance(objName);
+            model.bindRRESAnimations(renderer.animationController, getRRES(objName), objName);
+            renderer.baseObjects.push(new BackgroundBooRenderer(gobj, [model]));
         } else if (objName === `kuribo`) {
             const rres = getRRES(`kuribo`);
             const rail = getRail();
@@ -5147,7 +5291,7 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
                 renderer.baseObjects.push(new RouteCritterRenderer(gobj, [createModelInstance('choropu')], rres, g =>
                     new MoleController(rail, gobjSettings(g), gobjPosition(g), gobjBasis({ ...g, rotationY: rail ? 0 : g.rotationY, rotationZ: 0 }), obj.collisionRadius * g.scaleX)));
         } else if (objName === `pakkun_f`) {
-            spawnSimpleObject(`pakkun_f`);
+            renderer.baseObjects.push(new PakkunRenderer(gobj, createModelInstance(objName), getRRES(objName), obj.collisionRadius));
         } else if (objName === 'WLfirebarGC' || objName === 'WLfireringGC' || objName === 'koopaFirebar') {
             const ring = objName === 'WLfireringGC';
             const models = ring ? [] : [createModelInstance(objName)];
@@ -5404,19 +5548,20 @@ class MarioKartWiiSceneDesc implements Viewer.SceneDesc {
         // that, so the overlay is not frozen on the previous label for a second and a half.
         build.report('scene-course', 'Building the track model', 0.14);
         await build.yieldNow();
-        const courseRRES = modelCache.ensureRRES(device, renderer, `./course_model.brres`, arc.findFileData(`./course_model.brres`));
-        const courseInstance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, courseRRES, 'course', './course_model.brres'), './course_model.brres');
-        courseInstance.modelInstance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
-        renderer.baseObjects.push(courseInstance);
-        mat4.copy(courseInstance.modelMatrix, posMtx);
+        const addBackground = (path: string, model: string) => {
+            const data = arc.findFileData(path);
+            if (!data) return;
+            const rres = modelCache.ensureRRES(device, renderer, path, data);
+            const instance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, rres, model, path), path);
+            instance.modelInstance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
+            renderer.baseObjects.push(instance);
+            mat4.copy(instance.modelMatrix, posMtx);
+        };
+        addBackground('./course_model.brres', 'course');
 
         build.report('scene-sky', 'Building the sky', 0.3);
         await build.yieldNow();
-        const skyboxRRES = modelCache.ensureRRES(device, renderer, `./vrcorn_model.brres`, arc.findFileData(`./vrcorn_model.brres`));
-        const skyboxInstance = new CourseBGRenderer(this.createModelInstanceFromRRES(renderer, skyboxRRES, 'vrcorn', './vrcorn_model.brres'), './vrcorn_model.brres');
-        skyboxInstance.modelInstance.setSortKeyLayer(GfxRendererLayer.OPAQUE);
-        renderer.baseObjects.push(skyboxInstance);
-        mat4.copy(skyboxInstance.modelMatrix, posMtx);
+        addBackground('./vrcorn_model.brres', 'vrcorn');
 
         build.report('scene-objects', 'Placing objects', 0.4, kmp.gobj.length > 0 ? `Object 1 of ${kmp.gobj.length}` : undefined);
         await build.yieldNow();

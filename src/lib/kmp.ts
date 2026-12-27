@@ -1190,7 +1190,15 @@ export function mergeKmpPathGroupWithNext(document: KmpDocument, pointSectionNam
   return pointSectionName === 'CKPT' ? relinkCheckpoints(document, out, sameIndex) : out;
 }
 
-export function appendKmpGobj(document: KmpDocument, objectId: number, position: Vec3, rotation?: Vec3): Uint8Array {
+export function appendKmpGobj(document: KmpDocument, objectId: number, position: Vec3, rotation?: Vec3, source?: KmpEntity): Uint8Array {
+  if (source) {
+    if (source.section !== 'GOBJ' || source.objectId !== objectId || !document.entities.includes(source))
+      throw new Error('Select an object from this track to copy.');
+    const record = document.original.slice(source.rawOffset, source.rawOffset + SECTION_RECORD_SIZE.GOBJ);
+    const placement = createGobjRecord(objectId, position, rotation ?? source.rotation);
+    record.set(placement.subarray(4, 0x1c), 4);
+    return appendKmpRecord(document, 'GOBJ', record);
+  }
   return appendKmpRecord(document, 'GOBJ', createGobjRecord(objectId, position, rotation));
 }
 
@@ -2033,7 +2041,7 @@ function createGobjRecord(objectId: number, position: Vec3, rotation?: Vec3): Ui
 }
 
 export function objectPlacementSettings(objectId: number): number[] {
-  const settings = objectId === 0x191 ? [600, 40, 120] : isMoonviewVehicle(objectId) ? [0, 30, 70] : [];
+  const settings = objectId === 0x191 ? [600, 40, 120] : objectId === 0x194 ? [360] : isMoonviewVehicle(objectId) ? [0, 30, 70] : [];
   return Array.from({ length: 8 }, (_, i) => settings[i] ?? 0);
 }
 

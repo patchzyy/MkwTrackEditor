@@ -20,6 +20,7 @@
 #include <game/field/obj/ObjectKinoko.hh>
 #include <game/field/obj/ObjectKuribo.hh>
 #include <game/field/obj/ObjectPoihana.hh>
+#include <game/field/obj/ObjectPakkunF.hh>
 #include <game/field/obj/ObjectPylon.hh>
 #include <game/kart/KartBody.hh>
 #include <game/kart/KartMove.hh>
@@ -493,7 +494,15 @@ extern "C" int kinoko_read_object_pose(uint32_t index, uint32_t id, float *out) 
         }
     }
     out[15] = out[16] = 0.0f;
+    auto mat = obj->editorTransform();
     switch (obj->id()) {
+    case ObjectId::PakkunF: {
+        const auto *plant = static_cast<const ObjectPakkunF *>(obj);
+        out[15] = plant->playingAttack() ? 1.0f : 0.0f;
+        out[16] = plant->animationFrame();
+        mat = plant->drawTransform();
+        break;
+    }
     case ObjectId::Poihana: {
         const auto *bird = static_cast<const ObjectPoihana *>(obj);
         out[15] = bird->isThrowing() ? 1.0f : 0.0f;
@@ -529,7 +538,6 @@ extern "C" int kinoko_read_object_pose(uint32_t index, uint32_t id, float *out) 
         break;
     }
     WriteVec(out, obj->pos());
-    const auto mat = obj->editorTransform();
     for (size_t c = 0; c < 3; ++c) {
         for (size_t r = 0; r < 3; ++r) {
             out[3 + c * 3 + r] = mat[r, c];

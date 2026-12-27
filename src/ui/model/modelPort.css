@@ -1,0 +1,33 @@
+.modelPort.uiConfirm {
+  width: min(840px, 94vw);
+  max-width: 94vw;
+  max-height: 92vh;
+  overflow: auto;
+  background: var(--surface-1);
+  color: var(--text);
+}
+.modelPort::backdrop { background: #07090c99; }
+.modelPortGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 40%);
+  gap: var(--space-4);
+  margin: var(--space-3);
+}
+.modelPortPreview {
+  display: flex;
+  flex-direction: column;
+  height: clamp(240px, 52vh, 480px);
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+.modelPortPreview .studioViewport { overflow: hidden; border-radius: var(--radius-md); background: #25292e; }
+.modelPortGrid fieldset { margin: 0; border: 0; padding: 0 6px 0 0; min-width: 0; max-height: clamp(240px, 52vh, 480px); overflow: auto; }
+.modelPortGrid label, .portScale { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.portScale { justify-content: flex-end; }
+.modelPortGrid label > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modelPortGrid .uiSelect, .modelPortGrid input[type=number] { width: 58%; flex: none; margin-left: auto; }
+.modelPortGrid input[type=number] { padding: 5px; background: var(--surface-input); color: inherit; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.modelPort.uiConfirm p { margin: var(--space-2) 0; }
+.modelPort.uiConfirm [role=alert] { color: var(--danger-text); overflow-wrap: anywhere; }
+@media (max-width: 680px) { .modelPortGrid { grid-template-columns: 1fr; } .modelPortPreview { height: 190px; } }

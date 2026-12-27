@@ -11,7 +11,7 @@ import {
 import { MotionTimeline } from './preview';
 import { CataquackController, ChompController } from './pursuit';
 import { buildRail, type V3 } from './rail';
-import { MoleController } from './scenery';
+import { BackgroundBooController, MoleController, MonteController } from './scenery';
 
 function player(x: number, y = 0, z = 0, speed = 0, yaw = 0, scale = 1): MotionKart {
   return motionKart({
@@ -31,6 +31,36 @@ function advance(controller: MotionController, n: number, kart?: MotionKart) {
 }
 
 describe('playtest motion', () => {
+  it('turns the spectator toward a nearby kart and claps only inside the inner range', () => {
+    const spectator = new MonteController([0, 0, 0], identityBasis(), [0, 1, 2000, 800]);
+    advance(spectator, 5, player(1200));
+    expect(spectator.anim.name).toBe('wait');
+    expect(spectator.basis[2][0]).toBeGreaterThan(0.5);
+    spectator.step(player(799));
+    expect(spectator.anim).toEqual({ name: 'clapping', frame: 0 });
+    spectator.step(player(800));
+    expect(spectator.anim).toEqual({ name: 'wait', frame: 0 });
+    advance(spectator, 60, player(3000));
+    expect(spectator.basis[2][0]).toBeCloseTo(0, 3);
+    const idle = new MonteController([0, 0, 0], identityBasis(), [0, 0, 2000, 800]);
+    advance(idle, 60, player(100));
+    expect(idle.anim.name).toBe('wait');
+    expect(idle.basis[2]).toEqual([0, 0, 1]);
+  });
+
+  it('replays the same background ghost drift and fade after rewinding', () => {
+    const clock = new MotionTimeline(() => new BackgroundBooController([0, 10, 0], new MotionRandom()));
+    const sample = (frame: number) => {
+      const { pos, alpha } = clock.sample(0, null, undefined, frame);
+      return { pos, alpha };
+    };
+    const first = sample(185);
+    expect(first.alpha).toBeGreaterThan(0);
+    expect(sample(186).pos).not.toEqual(first.pos);
+    expect(sample(0)).toEqual({ pos: [0, 10, 0], alpha: 0 });
+    expect(sample(185)).toEqual(first);
+  });
+
   it('resumes a long seek at the last simulated frame', () => {
     const clock = new MotionTimeline(() => ({ ticks: 0, step() { this.ticks++; } }), 3);
     expect(clock.sample(0, null, undefined, 5).ticks).toBe(3);
@@ -46,6 +76,7 @@ describe('playtest motion', () => {
     expect(clock.sample(6000, null).ticks).toBe(60);
     expect(clock.sample(100, null, undefined, 31).ticks).toBe(31);
     expect(clock.sample(9000, null, undefined, 8).ticks).toBe(8);
+    expect(clock.sample(200, null).ticks).toBe(12);
     expect(clock.sample(9000, 3, player(0), 8).ticks).toBe(3);
     expect(clock.sample(9000, null, undefined, 8).ticks).toBe(8);
   });

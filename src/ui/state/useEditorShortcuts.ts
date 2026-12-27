@@ -25,6 +25,7 @@ export type EditorShortcutAction =
   | 'toggleDrawer'
   | 'commands'
   | 'shortcuts'
+  | 'dropToSurface'
   | 'focus'
   | 'hideSelection'
   | 'unhideAll'
@@ -82,6 +83,7 @@ export function resolveEditorShortcut(event: ShortcutKeyEvent, state: { cameraLo
   if (key === 'r') return 'scale';
   if (key === 'q') return 'selectTool';
   if (key === 'g') return 'gameView';
+  if (key === 'y') return 'dropToSurface';
   if (key === 'f') return 'focus';
   if (key === 'h') return 'hideSelection';
   if (event.key === '[') return 'narrowMesh';

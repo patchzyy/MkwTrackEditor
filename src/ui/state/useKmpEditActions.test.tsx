@@ -106,6 +106,32 @@ describe('Retro Rewind track edits', () => {
   });
 });
 
+describe('surface placement', () => {
+  it('copies scale, rotation, settings and conditions in one undo step', () => {
+    const loaded = trackRef.current!;
+    const file = readKmpFile(loaded.kmp!.original);
+    Object.assign(file.objects[1], { routeIndex: 0, settings: Array(8).fill(17), presenceFlags: 0x9756, extendedPresence: 0x4b1e });
+    const updated = replaceCourseKmp(loaded, writeKmpFile(file));
+    history.applyEditorChange(updated);
+    selection.applySelection(['GOBJ-1'], 'GOBJ-1');
+    const source = updated.kmp!.entities.find(entity => entity.id === 'GOBJ-1')!;
+    const position = { x: 5, y: 42, z: 1 };
+    actions.addObject(source.objectId!, position, false, undefined, source);
+    expect(trackRef.current!.kmpFile!.objects[3]).toEqual({ ...file.objects[1], position });
+    history.undoEdit();
+    expect(trackRef.current!.kmpFile!.objects).toHaveLength(3);
+  });
+
+  it('persists movement and slope rotation together', () => {
+    const source = trackRef.current!.kmp!.entities.find(entity => entity.id === 'GOBJ-1')!;
+    const position = { x: 100, y: 12, z: 40 }, rotation = { x: 15, y: 30, z: 12 };
+    actions.moveEntity(source, position, rotation);
+    expect(trackRef.current!.kmpFile!.objects[1]).toMatchObject({ position, rotation });
+    history.undoEdit();
+    expect(trackRef.current!.kmpFile!.objects[1]).toMatchObject({ position: source.position, rotation: source.rotation });
+  });
+});
+
 describe('routed objects', () => {
   it('moves a tangent neighbour without also moving the selected anchor', () => {
     const before = trackRef.current!;

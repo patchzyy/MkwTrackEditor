@@ -59,7 +59,9 @@ import type { PlaytestViewportSession } from './playtest/usePlaytestSession';
 import type { VisualRendererScene } from './visual/visualScene';
 import type { AppendableKmpSection, KmpDocument, KmpEntity, KmpRoute, KmpRouteInsertTarget, Vec3 } from '../lib/kmp';
 import { raycastDown, raycastMesh, snapPointToTriangleFeature } from '../lib/kcl';
-import { previewGeometry, routeSpeeds, splineHandles } from '../lib/racingLine';
+import { pickRay } from '../lib/pickRay';
+import { placeOnLayer, type Placement } from './viewport/objectPlacement';
+import { alignedRotation, nearestSurface, previewGeometry, routeSpeeds, splineHandles } from '../lib/racingLine';
 import { checkpointRoadHeights } from './viewport/checkpointGround';
 import { checkpointGateCorners, checkpointGateForward, checkpointInsertLinks, resolveCheckpointLinks } from '../lib/checkpoint3d';
 import { useRrFeatures } from './rrFeatures';
@@ -209,7 +211,7 @@ interface Noclip3DViewportProps {
   meshSelection?: EditorMeshTarget[];
   onSelectMesh?: (target: EditorMeshTarget | null, options?: { additive?: boolean; targets?: EditorMeshTarget[]; placedIds?: string[] }) => void;
   onTransformMesh?: (target: EditorMeshTarget, transform: MeshTransform) => void;
-  onTransformPlaced?: (id: string, transform: MeshTransform) => void;
+  onTransformPlaced?: (id: string, transform: MeshTransform, copy?: boolean) => void;
   onChangeMeshGranularity?: (granularity: MeshSelectionGranularity) => void;
   /**
    * Visual mode: fired with the loaded Mario Kart Wii renderer after every scene (re)load, and
@@ -264,7 +266,7 @@ interface Noclip3DViewportProps {
   getEntityLabel?: (entity: KmpEntity) => string;
   onSelect: (id: string | null, options?: { additive?: boolean }) => void;
   onSelectMany?: (ids: string[], options?: { additive?: boolean }) => void;
-  onMoveEntity: (entity: KmpEntity, position: Vec3) => void;
+  onMoveEntity: (entity: KmpEntity, position: Vec3, rotation?: Vec3) => void;
   onRotateEntity?: (entity: KmpEntity, rotation: Vec3) => void;
   onScaleEntity?: (entity: KmpEntity, scale: Vec3) => void;
   onSelectTransformSelection?: (id: string | null) => void;
@@ -272,7 +274,12 @@ interface Noclip3DViewportProps {
   onRotateTransformSelection?: (selection: ViewportTransformSelection, rotation: Vec3) => void;
   onScaleTransformSelection?: (selection: ViewportTransformSelection, scale: Vec3) => void;
   onMoveCheckpointEndpoint?: (entity: KmpEntity, side: 'left' | 'right', position: Vec3) => void;
-  onAddObject?: (objectId: number, position: Vec3, normal?: Vec3) => void;
+  surfaceSnap?: boolean;
+  onChangeSurfaceSnap?: (enabled: boolean) => void;
+  alignObjects?: boolean;
+  placementObjectId?: number | null;
+  onPickPlacementObject?: (point: Vec3) => void;
+  onAddObject?: (objectId: number, position: Vec3, normal?: Vec3, source?: KmpEntity) => void;
   /** A custom model from My Assets dropped on the track; the id is the library asset id. */
   onPlaceLibraryAsset?: (assetId: string, position: Vec3) => void;
   /**
@@ -643,7 +650,14 @@ interface TrackViewBounds {
 
 const CAMERA_WORLD_UP = vec3.fromValues(0, 1, 0);
 
+interface ObjectGrab {
+  dx: number;
+  dy: number;
+  height: number;
+}
+
 interface DragState {
+  grab?: ObjectGrab;
   kind: 'entity';
   spline?: { original: Vec3; multiplier: number; planePoint: Vec3; planeNormal: Vec3; startHit: Vec3 };
   id: string;
@@ -755,7 +769,7 @@ interface PendingEntityDragState {
 }
 
 type PendingInteractionCommit =
-  | { kind: 'moveEntity'; entity: KmpEntity; position: Vec3 }
+  | { kind: 'moveEntity'; entity: KmpEntity; position: Vec3; rotation?: Vec3 }
   | { kind: 'rotateEntity'; entity: KmpEntity; rotation: Vec3 }
   | { kind: 'scaleEntity'; entity: KmpEntity; scale: Vec3 }
   | { kind: 'moveTransformSelection'; selection: ViewportTransformSelection; position: Vec3 }
@@ -1006,6 +1020,11 @@ export function Noclip3DViewport({
   onRotateTransformSelection,
   onScaleTransformSelection,
   onMoveCheckpointEndpoint,
+  surfaceSnap = true,
+  onChangeSurfaceSnap,
+  alignObjects = false,
+  placementObjectId = null,
+  onPickPlacementObject,
   onAddObject,
   onPlaceLibraryAsset,
   onDropOnSurface,
@@ -1110,6 +1129,10 @@ export function Noclip3DViewport({
   const activeHandleRef = useRef<GizmoHandleKey | null>(null);
   const overlayCameraPositionRef = useRef<Vec3 | null>(null);
   const currentSceneOverlayDataRef = useRef<((track: TrackDocument | null, selectedId: string | null) => SceneOverlayData) | null>(null);
+  const placedDrag = useRef<{ selection: ViewportTransformSelection; grab: ObjectGrab; hit: Placement | null; copy: boolean } | null>(null);
+  const copyDrag = useRef<{ source: KmpEntity; grab: ObjectGrab; target: Placement | null } | null>(null);
+  const objectTools = useRef({ placementObjectId, surfaceSnap, alignObjects, onAddObject, onPickPlacementObject });
+  objectTools.current = { placementObjectId, surfaceSnap, alignObjects, onAddObject, onPickPlacementObject };
   const draggingEntityRef = useRef<ActiveDragState | null>(null);
   const pendingEntityDragRef = useRef<PendingEntityDragState | null>(null);
   const cameraLookDragRef = useRef<CameraLookDragState | null>(null);
@@ -1437,7 +1460,10 @@ export function Noclip3DViewport({
   // pointer lock being dropped with Escape, or Escape itself. All of them end the gesture through
   // the same door, so a drag can never be left half-applied.
   useEffect(() => {
-    const handleBlur = () => endPointerGesture('blur');
+    const handleBlur = () => {
+      showPlacement(null);
+      endPointerGesture('blur');
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || !pointerGestureRef.current) return;
       event.preventDefault();
@@ -1710,6 +1736,7 @@ export function Noclip3DViewport({
   ]);
 
   useEffect(() => {
+    const endPlacement = () => showPlacement(null);
     const updateFromLastPointer = (altKey: boolean) => {
       const pointer = lastPointerRef.current;
       if (!pointer) {
@@ -1727,9 +1754,11 @@ export function Noclip3DViewport({
     };
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('dragend', endPlacement);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('dragend', endPlacement);
     };
   }, []);
 
@@ -1740,7 +1769,7 @@ export function Noclip3DViewport({
       return;
     }
     updateRouteInsertPreview(pointer.x, pointer.y, true, pointer.snapToFeatures);
-  }, [track?.kmp, selectedId, selectedIds]);
+  }, [track?.kmp, selectedId, selectedIds, placementObjectId, surfaceSnap, gameView, playtestActive]);
 
   useEffect(() => {
     const trackValue = trackRef.current;
@@ -2448,7 +2477,7 @@ export function Noclip3DViewport({
     if (!pending) return;
     pendingInteractionCommitRef.current = null;
     if (pending.kind === 'moveEntity') {
-      onMoveEntityRef.current(pending.entity, pending.position);
+      onMoveEntityRef.current(pending.entity, pending.position, pending.rotation);
       return;
     }
     if (pending.kind === 'rotateEntity') {
@@ -2521,10 +2550,40 @@ export function Noclip3DViewport({
     });
   }
 
+  function grabObject(entity: { position: Vec3 }, x: number, y: number): ObjectGrab {
+    const canvas = canvasRef.current, viewer = viewerRef.current;
+    const pivot = canvas && viewer && projectWorldToClient(entity.position, canvas, viewer);
+    return { dx: pivot ? pivot.x - x : 0, dy: pivot ? pivot.y - y : 0, height: entity.position.y };
+  }
+
+  function objectPlacement(x: number, y: number, features: boolean, grab?: ObjectGrab): Placement | null {
+    const canvas = canvasRef.current, viewer = viewerRef.current;
+    if (!canvas || !viewer) return null;
+    const ray = screenToWorldRay(x + (grab?.dx ?? 0), y + (grab?.dy ?? 0), canvas, viewer);
+    if (!ray) return null;
+    const mesh = !grab || objectTools.current.surfaceSnap ? trackRef.current?.kcl ?? null : null;
+    const hit = placeOnLayer(mesh, scaleVec3(ray.origin, 1 / MKW_RENDER_SCALE), ray.direction, grab?.height ?? null, features);
+    if (grab && hit) grab.height = hit.position.y;
+    return hit;
+  }
+
+  function showPlacement(id: number | null, hit?: Placement | null, source?: KmpEntity) {
+    const scene = sceneRef.current as (SceneGfx & {
+      setEditorPlacement?: (id: number | null, point?: Vec3, rotation?: Vec3, scale?: Vec3) => void;
+    }) | null;
+    const rotation = hit?.normal && objectTools.current.alignObjects
+      ? alignedRotation(source?.rotation ?? { x: 0, y: 0, z: 0 }, hit.normal) : source?.rotation;
+    scene?.setEditorPlacement?.(hit ? id : null, hit?.position, rotation, source?.scale);
+  }
+
+  function canPlaceObject() {
+    return drawToolRef.current === 'none' && !gameViewRef.current && !playtestSessionRef.current && trackRef.current?.kmp;
+  }
+
   function startEntityDrag(entity: KmpEntity, clientX: number, clientY: number) {
     if (!selectedIdsRef.current.includes(entity.id)) onSelect(entity.id);
     onInteractionStart?.();
-    draggingEntityRef.current = { kind: 'entity', id: entity.id, startX: clientX, startY: clientY, rotation: entity.rotation, scale: entity.scale };
+    draggingEntityRef.current = { kind: 'entity', grab: entity.section === 'GOBJ' ? grabObject(entity, clientX, clientY) : undefined, id: entity.id, startX: clientX, startY: clientY, rotation: entity.rotation, scale: entity.scale };
   }
 
   function updateActiveDrag(clientX: number, clientY: number, snapToFeatures = false) {
@@ -2556,6 +2615,15 @@ export function Noclip3DViewport({
       return;
     }
     if (tool === 'translate') {
+      if (drag.grab) {
+        const hit = objectPlacement(clientX, clientY, snapToFeatures, drag.grab);
+        if (!hit) return;
+        const rotation = alignObjects && hit.normal && drag.rotation ? alignedRotation(drag.rotation, hit.normal) : undefined;
+        setDragPreview({ id: entity.id, position: hit.position, rotation: rotation ?? entity.rotation, scale: entity.scale });
+        syncRenderedGobjTransform(entity, hit.position, rotation ?? entity.rotation, entity.scale);
+        scheduleInteractionCommit({ kind: 'moveEntity', entity, position: hit.position, rotation });
+        return;
+      }
       const position = placeFromScreen(clientX, clientY, entity.position.y, snapToFeatures);
       if (position) {
         setDragPreview({ id: entity.id, position, rotation: entity.rotation, scale: entity.scale });
@@ -2886,7 +2954,34 @@ export function Noclip3DViewport({
     const scene = sceneRef.current as SceneGfx & {
       pickEditorHandle?: (normalizedX: number, normalizedY: number) => SceneOverlayPick | null;
     } | null;
-    const scenePick = event.altKey ? null : pickSceneHandle(scene, event.clientX, event.clientY, canvas);
+    showPlacement(null);
+    const scenePick = pickSceneHandle(scene, event.clientX, event.clientY, canvas);
+    const surface = !scenePick ? pickSurfaceAtClient(event.clientX, event.clientY) : null;
+    if (surface?.placedMeshId && !additiveSelection && tool === 'translate' && drawTool === 'none' && !gameView && navigationPresetRef.current !== 'blender27') {
+      const mesh = importedMeshesRef.current?.find(item => item.id === surface.placedMeshId && !item.sourceShape);
+      if (mesh) {
+        const { translation: position, rotation, scale } = mesh.transform;
+        const selection: ViewportTransformSelection = {
+          id: mesh.id, label: mesh.label ?? mesh.sourcePath, position, rotation, scale,
+          rendererTarget: { kind: 'placed', id: mesh.id, baseCenter: { x: 0, y: 0, z: 0 } },
+        };
+        placedDrag.current = { selection, grab: grabObject(selection, event.clientX, event.clientY), hit: null, copy: event.altKey };
+        beginPointerGesture(canvas, event, 'drag');
+        return;
+      }
+    }
+    if (event.altKey && !additiveSelection && canPlaceObject() && navigationPresetRef.current !== 'blender27') {
+      const source = pickEntityFromPick(scenePick) ?? objectEntityForSurface(surface);
+      if (source?.section === 'GOBJ' && source.objectId !== undefined) {
+        copyDrag.current = { source, grab: grabObject(source, event.clientX, event.clientY), target: null };
+        beginPointerGesture(canvas, event, 'drag');
+      } else beginPointerGesture(canvas, event, 'select');
+      return;
+    }
+    if (event.altKey) {
+      beginPointerGesture(canvas, event, 'select');
+      return;
+    }
     if (scenePick?.kind === 'point' && scenePick.id.startsWith('spline-') && selected?.routePoint && viewerRef.current) {
       const route = trackRef.current?.kmp?.routes[selected.routePoint.routeIndex];
       const handle = route && splineHandles(route, selected.routePoint.pointIndex, previewGeometry(route)).find(h => 'spline-' + h.side === scenePick.id);
@@ -2945,8 +3040,7 @@ export function Noclip3DViewport({
     const pickedHandle = pickToGizmoHandle(scenePick);
     const transformTarget = pickTransformSelectionFromPick(scenePick);
     // Markers first; then an object model under the cursor (the model is the object's handle).
-    const surface = !scenePick && !event.altKey ? pickSurfaceAtClient(event.clientX, event.clientY) : null;
-    const entity = event.altKey ? null : transformTarget?.entity ?? pickEntityFromPick(scenePick) ?? objectEntityForSurface(surface);
+    const entity = transformTarget?.entity ?? pickEntityFromPick(scenePick) ?? objectEntityForSurface(surface);
 
     if (additiveSelection && !scenePick && !entity) {
       const nextMarquee = { additive: true, startX: event.clientX, startY: event.clientY, currentX: event.clientX, currentY: event.clientY };
@@ -3091,6 +3185,24 @@ export function Noclip3DViewport({
       setPathLinkDrag(next);
       return;
     }
+    const placed = placedDrag.current;
+    if (placed) {
+      if (!gesture?.moved) return;
+      const { selection } = placed;
+      const hit = objectPlacement(event.clientX, event.clientY, isCollisionSnapModifier(event), placed.grab);
+      placed.hit = hit;
+      const rotation = alignObjects && hit?.normal && selection.rotation ? alignedRotation(selection.rotation, hit.normal) : selection.rotation;
+      syncRenderedTransformSelection(selection, hit?.position ?? selection.position, rotation, selection.scale);
+      return;
+    }
+    const copy = copyDrag.current;
+    if (copy) {
+      if (!gesture?.moved) return;
+      const hit = objectPlacement(event.clientX, event.clientY, isCollisionSnapModifier(event), copy.grab);
+      copy.target = hit;
+      showPlacement(copy.source.objectId!, copy.target, copy.source);
+      return;
+    }
     const pendingEntityDrag = pendingEntityDragRef.current;
     if (pendingEntityDrag && event.pointerId === pendingEntityDrag.pointerId) {
       const entity = trackRef.current?.kmp?.entities.find((candidate) => candidate.id === pendingEntityDrag.id);
@@ -3167,6 +3279,31 @@ export function Noclip3DViewport({
       }
     }
 
+    const placed = placedDrag.current;
+    if (placed) {
+      placedDrag.current = null;
+      const { selection, hit, copy } = placed;
+      const commit = reason === 'pointerup' && gesture.moved && hit;
+      if (!commit || copy) syncRenderedTransformSelection(selection, selection.position, selection.rotation, selection.scale);
+      if (commit) {
+        const rotation = objectTools.current.alignObjects && hit.normal && selection.rotation ? alignedRotation(selection.rotation, hit.normal) : selection.rotation;
+        if (!copy) onSelectTransformSelectionRef.current?.(selection.id);
+        onTransformPlacedRef.current?.(selection.id, { translation: hit.position, rotation: rotation!, scale: selection.scale! }, copy);
+      } else if (reason === 'pointerup' && !gesture.moved) performSelectionClick(gesture, canvas);
+      updateCanvasCursor();
+      return;
+    }
+    const copy = copyDrag.current;
+    if (copy) {
+      copyDrag.current = null;
+      showPlacement(null);
+      if (reason === 'pointerup') {
+        if (!gesture.moved) performSelectionClick(gesture, canvas);
+        else if (copy.target) objectTools.current.onAddObject?.(copy.source.objectId!, copy.target.position, copy.target.normal, copy.source);
+      }
+      updateCanvasCursor();
+      return;
+    }
     finishActiveDrag(shouldCommitOnEnd(reason));
     if (shouldSelectOnRelease(gesture, reason, navigationPresetRef.current === 'blender27' ? 'right' : 'left')) performSelectionClick(gesture, canvas);
     else if (navigationPresetRef.current !== 'blender27' && isContextClick(gesture, reason)) openContextMenu(gesture.startX, gesture.startY);
@@ -3290,6 +3427,13 @@ export function Noclip3DViewport({
     if (modifiers.altKey) {
       const candidate = onInsertRoutePoint ? resolveRouteInsertCandidate(clientX, clientY, isCollisionSnapModifier(modifiers)) : null;
       if (candidate) onInsertRoutePoint?.(candidate.target, candidate.position);
+      else if (canPlaceObject() && !additive) {
+        const hit = objectPlacement(clientX, clientY, isCollisionSnapModifier(modifiers));
+        if (!hit) return;
+        const tools = objectTools.current;
+        if (tools.placementObjectId === null) tools.onPickPlacementObject?.(hit.position);
+        else tools.onAddObject?.(tools.placementObjectId, hit.position, hit.normal);
+      }
       return;
     }
     const scene = sceneRef.current as SceneGfx & {
@@ -3375,6 +3519,7 @@ export function Noclip3DViewport({
     setHoveredGizmoHandle(null);
     if (hoveredIdRef.current !== null) setHoveredId(null);
     lastPointerRef.current = null;
+    showPlacement(null);
     setRouteInsertPreview(null);
     clearSurfaceHover();
   }
@@ -3508,7 +3653,7 @@ function handleGizmoPointerMove(clientX: number, clientY: number, drag: GizmoDra
 function snapDraggedPositionToCollision(position: Vec3): Vec3 {
   const kcl = trackRef.current?.kcl;
   if (!kcl) return position;
-  const hit = raycastMesh(kcl, { x: position.x, y: 100000, z: position.z }, { x: 0, y: -1, z: 0 });
+  const hit = nearestSurface(kcl, position);
   if (!hit) return position;
   return snapPointToTriangleFeature(hit.position, hit.triangle).position;
 }
@@ -3537,7 +3682,14 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
   function handleDragOver(event: DragEvent<HTMLElement>) {
     event.preventDefault();
-    if (playtestSessionRef.current || !isSurfaceDrag(event)) return;
+    if (playtestSessionRef.current) return;
+    const preview = event.dataTransfer.types.find(t => t.startsWith('application/mkw-preview-'));
+    if (preview && canPlaceObject()) {
+      event.dataTransfer.dropEffect = 'copy';
+      showPlacement(Number(preview.slice('application/mkw-preview-'.length)), objectPlacement(event.clientX, event.clientY, isCollisionSnapModifier(event)));
+      return;
+    }
+    if (!isSurfaceDrag(event)) return;
     event.dataTransfer.dropEffect = 'copy';
     surfaceHoverPointRef.current = { x: event.clientX, y: event.clientY };
     if (surfaceHoverFrameRef.current !== null) return;
@@ -3550,12 +3702,14 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
 
   function handleDragLeave(event: DragEvent<HTMLElement>) {
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    showPlacement(null);
     clearSurfaceHover();
   }
 
   function handleDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     if (playtestSessionRef.current) return;
+    showPlacement(null);
     const surfaceDrag = event.dataTransfer.getData(MATERIAL_DRAG_TYPE) || event.dataTransfer.getData(TEXTURE_DRAG_TYPE);
     if (surfaceDrag) {
       const kind = event.dataTransfer.getData(MATERIAL_DRAG_TYPE) ? 'material' : 'texture';
@@ -3568,7 +3722,8 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const rawKmpSection = event.dataTransfer.getData('application/mkw-point-section') as AppendableKmpSection | '';
     const rawLibraryAsset = event.dataTransfer.getData(LIBRARY_ASSET_DRAG_TYPE);
     if (!rawObjectId && !rawKmpSection && !rawLibraryAsset) return;
-    const placement = placeFromScreenDetailed(event.clientX, event.clientY, 0, isCollisionSnapModifier(event));
+    const placement = rawObjectId || rawLibraryAsset ? objectPlacement(event.clientX, event.clientY, isCollisionSnapModifier(event))
+      : placeFromScreenDetailed(event.clientX, event.clientY, 0, isCollisionSnapModifier(event));
     if (!placement) return;
     const { position, normal } = placement;
     if (rawKmpSection) {
@@ -4462,11 +4617,14 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
   }
 
   function updateRouteInsertPreview(clientX: number, clientY: number, altKey: boolean, snapToFeatures: boolean) {
-    if (!altKey || draggingEntityRef.current || pendingEntityDragRef.current || marqueeSelectionRef.current || cameraLookDragRef.current) {
+    if (!copyDrag.current) showPlacement(null);
+    if (!altKey || pointerGestureRef.current || draggingEntityRef.current || pendingEntityDragRef.current || marqueeSelectionRef.current || cameraLookDragRef.current) {
       setRouteInsertPreview(null);
       return;
     }
     const next = resolveRouteInsertCandidate(clientX, clientY, snapToFeatures);
+    const id = objectTools.current.placementObjectId;
+    if (!next && id !== null && canPlaceObject()) showPlacement(id, objectPlacement(clientX, clientY, snapToFeatures));
     setRouteInsertPreview((current) => (routeInsertPreviewEquals(current, next) ? current : next));
   }
 
@@ -4475,6 +4633,7 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     const canvas = canvasRef.current;
     const viewer = viewerRef.current;
     if (!track?.kmp || !canvas || !viewer) return null;
+    if (selectedIdRef.current?.startsWith('GOBJ-') && !snapToFeatures) return null;
     const cursorPosition = placeFromScreen(clientX, clientY, 0, snapToFeatures);
     if (!cursorPosition) return null;
     const candidate = getRouteInsertCandidate(track.kmp, selectedIdRef.current, cursorPosition, clientX, clientY, canvas, viewer);
@@ -4587,6 +4746,8 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
           onSelectTool={() => (onSelectTool ?? onDrawToolFinished)?.()}
           tool={tool}
           onChangeTool={(next) => onChangeTool?.(next)}
+          surfaceSnap={surfaceSnap}
+          onChangeSurfaceSnap={onChangeSurfaceSnap}
           snapEnabled={snapEnabled}
           onChangeSnapEnabled={(enabled) => {
             setSnapEnabled(enabled);
@@ -6041,24 +6202,15 @@ function normalizeAngle(angle: number): number {
   return angle;
 }
 
-function screenToWorldRay(clientX: number, clientY: number, canvas: HTMLCanvasElement, viewer: Viewer): { origin: Vec3; direction: Vec3 } | null {
+export function screenToWorldRay(clientX: number, clientY: number, canvas: HTMLCanvasElement, viewer: Viewer): { origin: Vec3; direction: Vec3 } | null {
   const rect = canvas.getBoundingClientRect();
-  const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
-  const ndcY = -(((clientY - rect.top) / rect.height) * 2 - 1);
   const inv = mat4.invert(mat4.create(), viewer.camera.clipFromWorldMatrix);
   if (!inv) return null;
-  const near = vec4.fromValues(ndcX, ndcY, -1, 1);
-  const far = vec4.fromValues(ndcX, ndcY, 1, 1);
-  vec4.transformMat4(near, near, inv);
-  vec4.transformMat4(far, far, inv);
-  for (const point of [near, far]) {
-    point[0] /= point[3];
-    point[1] /= point[3];
-    point[2] /= point[3];
-  }
-  const direction = vec3.normalize(vec3.create(), vec3.fromValues(far[0] - near[0], far[1] - near[1], far[2] - near[2]));
+  const ray = pickRay(inv, (clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height);
+  if (!ray) return null;
+  const { origin, direction } = ray;
   return {
-    origin: { x: near[0], y: near[1], z: near[2] },
+    origin: { x: origin[0], y: origin[1], z: origin[2] },
     direction: { x: direction[0], y: direction[1], z: direction[2] },
   };
 }

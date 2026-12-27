@@ -1,4 +1,5 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import { nearestSurface } from '../../lib/racingLine';
 import { raycastDown } from '../../lib/kcl';
 import { defaultCheckpointGate, linkedCheckpoint, seedCheckpointGate, spliceInsertedCheckpoint, type CheckpointSeedSource } from '../../lib/checkpoint3d';
 import { kmpGravityFieldUpAt, kmpGravityUpAt } from '../../lib/kmp';
@@ -680,10 +681,8 @@ export function useKmpGraphActions({
       }
       let next = file;
       let moved = 0;
-      const snap = (position: Vec3): Vec3 | null => {
-        const hit = raycastDown(kcl, position.x, position.z, position.y + 10000);
-        return hit ? { x: position.x, y: hit.y, z: position.z } : null;
-      };
+      const snap = (position: Vec3): Vec3 | null =>
+        raycastDown(kcl, position.x, position.z, position.y + 0.1) ?? nearestSurface(kcl, position)?.position ?? null;
       for (const entityId of entityIds) {
         const [prefix, rawIndex, rawPoint] = entityId.split('-');
         const index = Number(rawIndex);

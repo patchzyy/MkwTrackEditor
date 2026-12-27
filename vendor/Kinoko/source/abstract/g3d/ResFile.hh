@@ -28,11 +28,14 @@ public:
 
     /// @addr{0x8004C780}
     /// @brief Retrieves the AnmChr section from the binary file.
-    [[nodiscard]] ResAnmChr resAnmChr(const char *pName) const {
+    [[nodiscard]] const void *findAnmChr(const char *pName) const {
         ResDic dic = ResDic(&m_data->dict.topLevel);
         void *dicData = dic["AnmChr(NW4R)"];
-        ASSERT(dicData);
-        void *anmChrData = ResDic(dicData)[pName];
+        return ResDic(dicData)[pName];
+    }
+
+    [[nodiscard]] ResAnmChr resAnmChr(const char *pName) const {
+        const void *anmChrData = findAnmChr(pName);
         ASSERT(anmChrData);
         return ResAnmChr(anmChrData);
     }

@@ -3,9 +3,29 @@ import { appendKmpArea, appendKmpCamera, appendKmpCheckpoint, appendKmpGobj, app
 import { createEmptyKmpFile, readKmpFile, writeKmpFile } from '../lib/kmpFile';
 import { getCheckpointGraph, setCheckpointGraph, splitGroupAtPoint } from '../lib/kmpGraph';
 import type { Viewer } from '../../vendor/noclip.website/src/viewer';
-import { getInitialCameraFrame, getRouteInsertCandidate, getVisibleEntitiesForRouteFilter } from './Noclip3DViewport';
+import { Camera } from '../../vendor/noclip.website/src/Camera';
+import { screenToWorldRay, getInitialCameraFrame, getRouteInsertCandidate, getVisibleEntitiesForRouteFilter } from './Noclip3DViewport';
 
 vi.mock('../../vendor/noclip.website/src/SaveManager', () => ({ GlobalSaveManager: {} }));
+
+describe('screen to collision', () => {
+  it.each([-1, 0])('casts forward in perspective and orthographic views with clip depth %s', clip => {
+    const camera = new Camera();
+    camera.clipSpaceNearZ = clip;
+    const viewer = { camera } as Viewer;
+    const canvas = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 100 }) } as HTMLCanvasElement;
+    camera.setPerspective(Math.PI / 2, 1, 1);
+    const center = screenToWorldRay(60, 70, canvas, viewer)!;
+    expect(center.origin.z).toBeCloseTo(-1);
+    expect(center.direction.z).toBeCloseTo(-1);
+    expect(screenToWorldRay(85, 70, canvas, viewer)!.direction.x).toBeGreaterThan(0);
+    camera.setOrthographic(50, 1, 1, 500);
+    const right = screenToWorldRay(85, 70, canvas, viewer)!;
+    expect(right.origin.x).toBeGreaterThan(0);
+    expect(right.direction.x).toBeCloseTo(0);
+    expect(right.direction.z).toBeCloseTo(-1);
+  });
+});
 
 describe('Opening camera', () => {
   it('looks forward from above the grid even with distant scenery', () => {
