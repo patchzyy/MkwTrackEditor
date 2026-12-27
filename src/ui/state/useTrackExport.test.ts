@@ -1,12 +1,15 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseKmp } from '../../lib/kmp';
 import { createEmptyKmpFile, writeKmpFile } from '../../lib/kmpFile';
-import type { TrackDocument } from '../../lib/track';
+import { replaceCourseKmp, type TrackDocument } from '../../lib/track';
+import { downloadBytes } from '../downloadFile';
 import { useEditorHistory, type EditorHistory } from './useEditorHistory';
 import { useSelection } from './useSelection';
 import { hasTrackChanges, useTrackExport } from './useTrackExport';
+
+vi.mock('../downloadFile', () => ({ downloadBytes: vi.fn() }));
 
 function makeTrack(): TrackDocument {
   return {
@@ -16,6 +19,32 @@ function makeTrack(): TrackDocument {
 }
 
 describe('export state', () => {
+  beforeEach(() => {
+    vi.mocked(downloadBytes).mockClear();
+  });
+
+  it('downloads just the latest course.kmp even when the track is incomplete', () => {
+    const saved = makeTrack();
+    const file = createEmptyKmpFile();
+    file.stage[0].lapCount = 5;
+    const bytes = writeKmpFile(file);
+    const edited = replaceCourseKmp(saved, bytes);
+    const setStatus = vi.fn();
+    const { downloadKmp } = useTrackExport({ track: saved, commonArchive: null, setStatus });
+    downloadKmp(edited);
+    expect(downloadBytes).toHaveBeenCalledExactlyOnceWith('course.kmp', bytes);
+    expect(hasTrackChanges(edited, saved)).toBe(true);
+  });
+
+  it('does not download an earlier KMP if the active track has none', () => {
+    const setStatus = vi.fn();
+    const { downloadKmp } = useTrackExport({ track: makeTrack(), commonArchive: null, setStatus });
+    downloadKmp({ ...makeTrack(), kmp: undefined });
+    downloadKmp(null);
+    expect(downloadBytes).not.toHaveBeenCalled();
+    expect(setStatus).toHaveBeenCalledWith(expect.stringContaining('course.kmp'));
+  });
+
   it('ignores background previews and tracks each part of the export', () => {
     const saved = makeTrack();
     expect(hasTrackChanges(null, null)).toBe(false);

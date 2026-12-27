@@ -45,6 +45,20 @@ export function useTrackExport({
     }
   }
 
+  function downloadKmp(track: TrackDocument | null = currentTrack) {
+    if (!track?.kmp) {
+      setStatus('Open a track with a course.kmp file before exporting.');
+      return;
+    }
+    const bytes = track.kmp.original;
+    try {
+      downloadBytes('course.kmp', bytes);
+      setStatus(`Exported course.kmp (${bytes.length.toLocaleString()} bytes).`);
+    } catch (error) {
+      setStatus(`KMP export failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   function writeTrack(track: TrackDocument): boolean {
     const options = { common: commonArchive };
     const issues = validateTrack(track, options);
@@ -76,7 +90,7 @@ export function useTrackExport({
     return true;
   }
 
-  return { downloadExport };
+  return { downloadExport, downloadKmp };
 }
 
 function issueSummary(issues: TrackIssue[]): string {
