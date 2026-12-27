@@ -344,7 +344,7 @@ export function App() {
     entityLabel,
   });
   const clipboard = useClipboard({ track, selected, selectedEntities, selection, history, setStatus, entityLabel });
-  const { downloadExport } = useTrackExport({ track, commonArchive, setStatus });
+  const { downloadExport, downloadKmp } = useTrackExport({ track, commonArchive, setStatus });
 
   // ------------------------------------------------------- refresh and the live scene
 
@@ -1510,6 +1510,14 @@ export function App() {
           id: 'export',
           items: [
             { id: 'export', label: 'Export…', shortcut: 'Ctrl+S', disabled: track === null, disabledReason: 'Open a track first', onSelect: () => void exportTrackDocument() },
+            {
+              id: 'export-kmp', label: 'Export course.kmp', disabled: !track?.kmp,
+              disabledReason: track ? 'This track has no course.kmp' : 'Open a track first',
+              onSelect: () => {
+                history.endEditSession();
+                downloadKmp(trackRef.current);
+              },
+            },
             { id: 'refresh', label: refreshingTrack ? 'Refreshing…' : 'Refresh the viewport', shortcut: 'Ctrl+Alt+R', disabled: track === null || refreshingTrack, onSelect: refreshTrack },
           ],
         },
