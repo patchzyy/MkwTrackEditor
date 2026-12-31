@@ -4235,7 +4235,11 @@ function snapDraggedPositionToCollision(position: Vec3): Vec3 {
     state.accumulatorMs = plan.carryMs;
 
     try {
-      if (plan.steps) runtime.setInput(session.getInput());
+      // sample quick gamepad taps even between physics steps at reduced speed.
+      if (plan.steps || !session.clock.paused) {
+        const input = session.getInput();
+        if (plan.steps) runtime.setInput(input);
+      }
       const animator = state.animator;
       const scene = getPlaytestScene();
       for (let i = 0; i < plan.steps; i++) {

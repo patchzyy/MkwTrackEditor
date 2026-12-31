@@ -153,6 +153,7 @@ int kinoko_load_course(int character, int vehicle, int driftIsAuto, int retroRew
 void kinoko_collect_item_box(int setting);
 
 /// Replaces the controller state used by subsequent kinoko_step() calls.
+/// bits 0..3 are held game buttons, bit 4 requests a refill on the next step only.
 /// `stickXRaw` / `stickYRaw` are 7-centered raw stick values in 0..14.
 /// `trick` is 0 none, 1 up, 2 down, 3 left, 4 right.
 void kinoko_set_inputs(uint16_t buttons, uint8_t stickXRaw, uint8_t stickYRaw, int trick);

@@ -68,6 +68,7 @@
 
 /* Shared chip look for the item slot and the two buttons. */
 .playtestHudItem,
+.playtestHudRefill,
 .playtestHudButton {
   display: inline-flex;
   align-items: center;
@@ -77,8 +78,11 @@
   background: var(--surface-overlay);
 }
 
-.playtestHudItem {
-  gap: var(--space-1);
+.playtestHudItem,
+.playtestHudRefill {
+  display: flex;
+  width: fit-content;
+  gap: var(--space-2);
   height: var(--control-height-sm);
   margin-top: var(--space-2);
   padding: 0 var(--space-2);
@@ -95,12 +99,14 @@
   font-weight: 600;
 }
 
-.playtestHudItem[data-empty='true'] {
-  opacity: 0.5;
-}
-
 .playtestHudItem[data-empty='true'] svg {
   color: var(--text-dim);
+}
+
+.playtestHudRefill {
+  margin-top: var(--space-1);
+  color: var(--text);
+  font-size: var(--font-size-xs);
 }
 
 .playtestHud kbd {
@@ -112,6 +118,12 @@
   font-family: inherit;
   font-size: var(--font-size-2xs);
   line-height: 1.4;
+}
+
+.playtestHudItem kbd,
+.playtestHudRefill kbd {
+  color: var(--text-secondary);
+  text-shadow: none;
 }
 
 .playtestHudButton {

@@ -115,9 +115,11 @@ export const PLAYTEST_BUTTON_BRAKE = 0x2;
 export const PLAYTEST_BUTTON_ITEM = 0x4;
 /** "Set if braking/drifting pressed after pressing accelerating", i.e. hop/drift. */
 export const PLAYTEST_BUTTON_DRIFT = 0x8;
+// the shim handles refill before passing the four game buttons to kinoko.
+const PLAYTEST_BUTTON_REFILL = 0x10;
 
 /**
- * Packs a {@link PlaytestInput} into Kinoko's four-bit button mask.
+ * Packs a {@link PlaytestInput} into the shim's button mask.
  *
  * On a real controller the hop/drift button *is* the brake button: the game sees one button and
  * sets bit 0x2 for it, then additionally sets bit 0x8 when it was pressed while accelerating
@@ -131,7 +133,8 @@ export function packPlaytestButtons(input: PlaytestInput): number {
     (input.accelerate ? PLAYTEST_BUTTON_ACCELERATE : 0) |
     (input.brake || input.drift ? PLAYTEST_BUTTON_BRAKE : 0) |
     (input.item ? PLAYTEST_BUTTON_ITEM : 0) |
-    (input.drift ? PLAYTEST_BUTTON_DRIFT : 0)
+    (input.drift ? PLAYTEST_BUTTON_DRIFT : 0) |
+    (input.refillMushrooms ? PLAYTEST_BUTTON_REFILL : 0)
   );
 }
 

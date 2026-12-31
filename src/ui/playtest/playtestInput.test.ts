@@ -11,7 +11,7 @@ import {
   PLAYTEST_EXIT_CODE,
   PLAYTEST_HUD_HINTS,
   PLAYTEST_RESTART_CODE,
-  PlaytestKeyboard,
+  PlaytestControls,
   applyDeadZone,
   isPlaytestKeyCode,
   mergePlaytestInputs,
@@ -78,6 +78,13 @@ describe('playtestInputFromKeys', () => {
     expect(keys('KeyE', 'KeyQ').trick).toBe('up');
   });
 
+  it('refills with M independently of using an item or doing a keyboard trick', () => {
+    expect(isPlaytestKeyCode('KeyM')).toBe(true);
+    expect(keys('KeyM')).toEqual({ ...NEUTRAL_PLAYTEST_INPUT, refillMushrooms: true });
+    expect(keys('KeyE', 'KeyC').refillMushrooms).toBe(false);
+    expect(keys('KeyQ').refillMushrooms).toBe(false);
+  });
+
   it('keeps the stick inside -1..1 even with every steering key held', () => {
     const input = keys('ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD', 'ArrowUp', 'KeyW');
     expect(input.stickX).toBe(0);
@@ -93,16 +100,51 @@ describe('playtestInputFromKeys', () => {
   });
 });
 
-describe('PlaytestKeyboard', () => {
-  it('keeps quick wheelie and item taps through renders without physics steps', () => {
-    const keyboard = new PlaytestKeyboard();
+describe('PlaytestControls', () => {
+  it('refills on each press in a diagonal and never on release', () => {
+    const controls = new PlaytestControls();
+    const sample = (...pressed: number[]) => {
+      const input = controls.read(playtestInputFromGamepad(pad({ pressed })));
+      controls.consume();
+      return input;
+    };
+    expect(sample(12).refillMushrooms).toBe(true);
+    expect(sample(12, 14)).toMatchObject({ refillMushrooms: true, trick: 'up' });
+    expect(sample(14)).toMatchObject({ refillMushrooms: false, trick: 'left' });
+    expect(sample().refillMushrooms).toBe(false);
+  });
+
+  it('lets another direction or keyboard press refill while a D-pad direction is held', () => {
+    const controls = new PlaytestControls();
+    const left = playtestInputFromGamepad(pad({ pressed: [14] }));
+    expect(controls.read(left).refillMushrooms).toBe(true);
+    controls.consume();
+    expect(controls.read(left)).toMatchObject({ refillMushrooms: false, trick: 'left' });
+    controls.press('KeyM');
+    expect(controls.read(left).refillMushrooms).toBe(true);
+    controls.consume();
+    expect(controls.read(left).refillMushrooms).toBe(false);
+    expect(controls.read(playtestInputFromGamepad(pad({ pressed: [15] }))).refillMushrooms).toBe(true);
+  });
+
+  it('keeps D-pad and bumper taps between slow-motion steps and clears them after a step', () => {
+    const controls = new PlaytestControls();
+    const released = playtestInputFromGamepad(pad());
+    controls.read(playtestInputFromGamepad(pad({ pressed: [15, 4] })));
+    expect(controls.read(released)).toMatchObject({ refillMushrooms: true, item: true, trick: 'right' });
+    controls.consume();
+    expect(controls.read(released)).toEqual(NEUTRAL_PLAYTEST_INPUT);
+  });
+
+  it('keeps quick wheelie, item and refill taps through renders without physics steps', () => {
+    const keyboard = new PlaytestControls();
     keyboard.press('Space');
-    for (const code of ['KeyE', 'KeyC']) {
+    for (const code of ['KeyE', 'KeyC', 'KeyM']) {
       keyboard.press(code);
       keyboard.release(code);
     }
-    expect(keyboard.read()).toEqual(keys('Space', 'KeyE', 'KeyC'));
-    expect(keyboard.read()).toEqual(keys('Space', 'KeyE', 'KeyC'));
+    expect(keyboard.read()).toEqual(keys('Space', 'KeyE', 'KeyC', 'KeyM'));
+    expect(keyboard.read()).toEqual(keys('Space', 'KeyE', 'KeyC', 'KeyM'));
     keyboard.consume();
     expect(keyboard.read()).toEqual(keys('Space'));
     keyboard.release('Space');
@@ -110,7 +152,7 @@ describe('PlaytestKeyboard', () => {
   });
 
   it('drops held and queued keys together on blur', () => {
-    const keyboard = new PlaytestKeyboard();
+    const keyboard = new PlaytestControls();
     keyboard.press('ShiftLeft');
     keyboard.press('KeyQ');
     keyboard.release('KeyQ');
@@ -146,10 +188,16 @@ describe('playtestInputFromGamepad', () => {
     expect(playtestInputFromGamepad(pad({ pressed: [4] }))?.item).toBe(true);
     expect(playtestInputFromGamepad(pad({ pressed: [5] }))?.drift).toBe(true);
     expect(playtestInputFromGamepad(pad({ pressed: [7] }))?.drift).toBe(true);
-    expect(playtestInputFromGamepad(pad({ pressed: [12] }))?.trick).toBe('up');
-    expect(playtestInputFromGamepad(pad({ pressed: [13] }))?.trick).toBe('down');
-    expect(playtestInputFromGamepad(pad({ pressed: [14] }))?.trick).toBe('left');
-    expect(playtestInputFromGamepad(pad({ pressed: [15] }))?.trick).toBe('right');
+  });
+
+  it('refills on every D-pad direction while preserving tricks and wheelies', () => {
+    for (const [index, trick] of ['up', 'down', 'left', 'right'].entries()) {
+      const input = playtestInputFromGamepad(pad({ pressed: [12 + index] }));
+      expect(mergePlaytestInputs(keys(), input)).toMatchObject({ refillMushrooms: true, item: false, trick });
+    }
+    const item = playtestInputFromGamepad(pad({ pressed: [4] }));
+    expect(item?.refillMushrooms).toBe(false);
+    expect(mergePlaytestInputs(keys('KeyM'), item)).toMatchObject({ refillMushrooms: true, item: true });
   });
 
   it('reads the left stick and flips the browser Y axis so up is positive', () => {

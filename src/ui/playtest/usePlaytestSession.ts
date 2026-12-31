@@ -36,8 +36,7 @@ import {
   PLAYTEST_EXIT_CODE,
   PLAYTEST_RESTART_CODE,
   isPlaytestKeyCode,
-  mergePlaytestInputs,
-  PlaytestKeyboard,
+  PlaytestControls,
   readConnectedGamepadInput,
 } from './playtestInput';
 import { readStoredPlaytestOptions, writeStoredPlaytestOptions } from './playtestOptions';
@@ -116,8 +115,8 @@ export interface PlaytestSession {
   hudRef: { readonly current: PlaytestHudSample };
 }
 
-function emptyHudSample(): PlaytestHudSample {
-  return { stage: 'intro', frame: 0, timeMs: 0, lap: 1, maxLap: 3, speed: 0, miniTurbo: { kind: 'none', level: 0, charge: 0 }, mushrooms: 0, infiniteMushrooms: false };
+function initialHudSample(infiniteMushrooms: boolean): PlaytestHudSample {
+  return { stage: 'intro', frame: 0, timeMs: 0, lap: 1, maxLap: 3, speed: 0, miniTurbo: { kind: 'none', level: 0, charge: 0 }, mushrooms: 3, infiniteMushrooms };
 }
 
 /** One sentence for the toast; the engine's own log lines go to the console. */
@@ -158,10 +157,10 @@ export function usePlaytestSession({
   const [options, setOptionsState] = useState<PlaytestCourseOptions>(readStoredPlaytestOptions);
   const [viewportSession, setViewportSession] = useState<PlaytestViewportSession | null>(null);
 
-  const hudRef = useRef<PlaytestHudSample>(emptyHudSample());
+  const hudRef = useRef(initialHudSample(options.infiniteMushrooms));
   /** Mirrors `phase` synchronously, so two Starts in the same tick cannot both go through. */
   const phaseRef = useRef<PlaytestPhase>('idle');
-  const [keyboard] = useState(() => new PlaytestKeyboard());
+  const [controls] = useState(() => new PlaytestControls());
   const [run] = useState(() => new PlaytestRun());
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -192,9 +191,9 @@ export function usePlaytestSession({
     setViewportSession(null);
     phaseRef.current = 'idle';
     setPhase('idle');
-    keyboard.clear();
+    controls.clear();
     restoreLayout();
-  }, [keyboard, restoreLayout, run]);
+  }, [controls, restoreLayout, run]);
 
   /** Ends the session and tells the user why, for anything the runtime throws. */
   const failSession = useCallback(
@@ -219,8 +218,8 @@ export function usePlaytestSession({
     if (phaseRef.current !== 'idle') return;
     const isCurrent = run.begin();
     layoutRef.current.setDocksHidden(true);
-    keyboard.clear();
-    Object.assign(hudRef.current, emptyHudSample());
+    controls.clear();
+    hudRef.current = initialHudSample(options.infiniteMushrooms);
     phaseRef.current = 'loading';
     setPhase('loading');
 
@@ -264,11 +263,11 @@ export function usePlaytestSession({
           vehicle: options.vehicle,
           kartModel,
           get resetKey() { return run.resetKey; },
-          getInput: () => mergePlaytestInputs(keyboard.read(), readConnectedGamepadInput()),
+          getInput: () => controls.read(readConnectedGamepadInput()),
           onFrame: (kart, race) => {
             if (!isCurrent()) return;
             const hud = hudRef.current;
-            if (race.frame !== hud.frame) keyboard.consume();
+            if (race.frame !== hud.frame) controls.consume();
             hud.stage = race.stage;
             hud.frame = race.frame;
             hud.timeMs = race.timeMs;
@@ -293,7 +292,7 @@ export function usePlaytestSession({
         failSessionRef.current(error);
       }
     })();
-  }, [keyboard, options, retroRewind, run]);
+  }, [controls, options, retroRewind, run]);
 
   const restart = useCallback(() => {
     try {
@@ -303,9 +302,9 @@ export function usePlaytestSession({
       failSessionRef.current(error);
       return;
     }
-    keyboard.consume();
-    Object.assign(hudRef.current, emptyHudSample());
-  }, [keyboard, run, viewportSession]);
+    controls.consume();
+    hudRef.current = initialHudSample(options.infiniteMushrooms);
+  }, [controls, options.infiniteMushrooms, run, viewportSession]);
 
   const active = phase !== 'idle';
 
@@ -346,16 +345,16 @@ export function usePlaytestSession({
         restart();
         return;
       }
-      keyboard.press(event.code);
+      controls.press(event.code);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (!isPlaytestKeyCode(event.code)) return;
       event.preventDefault();
       event.stopPropagation();
-      keyboard.release(event.code);
+      controls.release(event.code);
     };
     // A blurred window never sends the matching keyup, which would leave the throttle stuck on.
-    const onBlur = () => keyboard.clear();
+    const onBlur = () => controls.clear();
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
@@ -364,7 +363,7 @@ export function usePlaytestSession({
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, [active, keyboard, restart, stop, viewportSession]);
+  }, [active, controls, restart, stop, viewportSession]);
 
   // The editor's own shortcut handlers and the viewport's pointer handlers check this flag, the
   // same way they check `viewportCameraLook`.

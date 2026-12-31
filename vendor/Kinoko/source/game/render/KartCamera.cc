@@ -1,8 +1,33 @@
 #include "KartCamera.hh"
 
 #include "game/field/CollisionDirector.hh"
+#include "game/system/RetroRewind.hh"
 
 namespace Kinoko::Render {
+
+void KartCamera::alignToGravity() {
+    const auto &up = System::RetroRewind::Up();
+    if (up == m_up) return;
+
+    // carry the orbit through the turn so smoothing never cuts through the road.
+    EGG::Quatf turn;
+    if (m_up.dot(up) < -0.99999f) {
+        auto axis = m_forward.rej(m_up);
+        if (axis.normalise() == 0.0f) {
+            axis = m_up.cross(std::abs(m_up.x) < 0.9f ? EGG::Vector3f::ex : EGG::Vector3f::ez);
+            axis.normalise();
+        }
+        turn = EGG::Quatf(0, axis);
+    } else {
+        turn.makeVectorRotation(m_up, up);
+        turn.normalise();
+    }
+    m_up = up;
+    m_forward = turn.rotateVector(m_forward);
+    for (auto *state : {&m_forwardCamera, &m_backwardCamera}) {
+        state->m_pos = state->m_targetPos + turn.rotateVector(state->m_pos - state->m_targetPos);
+    }
+}
 
 /// @addr{0x805A21D0}
 void KartCamera::calc() {
@@ -12,10 +37,11 @@ void KartCamera::calc() {
     constexpr f32 VERT_POS_INTERP_RATE = 0.03f;
     constexpr f32 FAST_VERT_POS_INTERP_RATE = 0.1f;
 
+    alignToGravity();
     const auto *kartObj = Kart::KartObjectManager::Instance()->object(0);
     EGG::Vector3f targetPos = kartObj->pos();
     m_hopPosY += HOP_POS_INTERP_RATE * (kartObj->move()->hopPosY() - m_hopPosY);
-    targetPos.y -= m_hopPosY;
+    targetPos -= m_up * m_hopPosY;
 
     calcForward(FORWARD_INTERP_RATE, kartObj);
     calcDriftOffset(kartObj);
@@ -65,7 +91,7 @@ void KartCamera::calcDriftOffset(const Kart::KartObjectProxy *proxy) {
 
         f32 yawMax = status.onBit(Kart::eStatus::AutoDrift) ? MAX_DRIFT_YAW_AUTOMATIC :
                                                               MAX_DRIFT_YAW_MANUAL;
-        f32 pitch = 90.0f - RAD2DEG * EGG::Mathf::acos(m_forward.dot(EGG::Vector3f::ey));
+        f32 pitch = 90.0f - RAD2DEG * EGG::Mathf::acos(std::clamp(m_forward.dot(m_up), -1.0f, 1.0f));
         if (pitch < 0.0f) {
             yawMax += 0.1f * EGG::Mathf::abs(pitch);
         }
@@ -106,7 +132,7 @@ void KartCamera::calcCamera(f32 horizInterpRate, f32 vertInterpRate, f32 fastVer
     EGG::Vector3f orbitDir = yawRotMat.ps_multVector(bigAirPitchMat.ps_multVector(forwardDir));
 
     f32 pitch = 90.0f -
-            RAD2DEG * EGG::Mathf::acos(std::clamp(orbitDir.dot(EGG::Vector3f::ey), -1.0f, 1.0f));
+            RAD2DEG * EGG::Mathf::acos(std::clamp(orbitDir.dot(m_up), -1.0f, 1.0f));
 
     // If camera is looking downwards
     if (pitch > 0.0f) {
@@ -120,17 +146,17 @@ void KartCamera::calcCamera(f32 horizInterpRate, f32 vertInterpRate, f32 fastVer
     calcAirtimeHeight(state, proxy);
     state.m_pos += targetPos - state.m_targetPos;
     EGG::Vector3f posOffset = state.m_dist * orbitDir;
-    posOffset.y += m_camParams->posY - proxy->cameraDistY() + state.m_bigAirHeight;
+    posOffset += m_up * (m_camParams->posY - proxy->cameraDistY() + state.m_bigAirHeight);
 
     EGG::Vector3f horizDelta = targetPos + posOffset - state.m_pos;
-    f32 vertDelta = horizDelta.y;
-    horizDelta.y = 0.0f;
+    f32 vertDelta = horizDelta.dot(m_up);
+    horizDelta -= m_up * vertDelta;
     state.m_pos += horizInterpRate * horizDelta;
 
     if (status.onBit(Kart::eStatus::TouchingGround) && proxy->speed() > 30.0f && pitch > 15.0f) {
         vertInterpRate = fastVertInterpRate;
     }
-    state.m_pos.y += vertDelta * vertInterpRate;
+    state.m_pos += m_up * (vertDelta * vertInterpRate);
 
     EGG::Vector3f targetDelta = state.m_pos - targetPos;
     if (targetDelta.ps_length() != 0.0f) {
@@ -152,9 +178,9 @@ void KartCamera::calcAirtimeHeight(KartCameraState &state,
     if (status.onBit(Kart::eStatus::AirtimeOver20)) {
         state.m_bigAirHeight = std::min(BIG_AIR_HEIGHT_CAP, state.m_bigAirHeight + 10.0f);
 
-        const EGG::Vector3f &vel = proxy->velocity();
-        if (vel.y < 0.0f) {
-            targetPitch = std::min(0.3f, 0.005f * -vel.y);
+        const f32 verticalSpeed = proxy->velocity().dot(m_up);
+        if (verticalSpeed < 0.0f) {
+            targetPitch = std::min(0.3f, 0.005f * -verticalSpeed);
         }
         interpRate = 0.03f;
     } else {
@@ -171,6 +197,7 @@ void KartCamera::initPos() {
     constexpr f32 VERT_POS_INTERP_RATE = 1.0f;
     constexpr f32 FAST_VERT_POS_INTERP_RATE = 1.0f;
 
+    m_up = System::RetroRewind::Up();
     m_driftYaw = 0.0f;
     m_forwardCamera.init();
     m_backwardCamera.init();

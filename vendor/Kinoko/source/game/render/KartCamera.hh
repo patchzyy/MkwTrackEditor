@@ -86,10 +86,12 @@ public:
     // KINOKO-PATCH end
 
 private:
+    void alignToGravity();
+
     /// @addr{0x805A2B84}
     void calcForward(f32 t, const Kart::KartObjectProxy *proxy) {
         m_forward = Interpolate(t, m_forward, proxy->move()->smoothedForward());
-        m_right = EGG::Vector3f::ey.perpInPlane(m_forward, true);
+        m_right = m_up.perpInPlane(m_forward, true);
     }
 
     void calcDriftOffset(const Kart::KartObjectProxy *proxy);
@@ -109,6 +111,7 @@ private:
     f32 m_hopPosY;  ///< Induces a downwards camera position offset
     EGG::Vector3f m_forward;
     EGG::Vector3f m_right;
+    EGG::Vector3f m_up = EGG::Vector3f::ey;
 
     /// @warning Kinoko assumes the use of the 16:9 camera. It is possible for a time trial
     /// desync to occur due to the difference in camera distance between 4:3 and 16:9. This

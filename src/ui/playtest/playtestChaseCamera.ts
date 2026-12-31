@@ -71,7 +71,7 @@ export function kartForward(rotation: PlaytestQuat): PlaytestVec3 {
   return rotateByQuat(rotation, { x: 0, y: 0, z: 1 });
 }
 
-export type ChaseCameraKart = Pick<PlaytestKartState, 'position' | 'mainRotation' | 'speed'>;
+export type ChaseCameraKart = Pick<PlaytestKartState, 'position' | 'mainRotation' | 'speed' | 'gravityUp'>;
 
 /** Where the camera would sit and look with no smoothing at all. */
 export function chaseCameraGoal(
@@ -79,25 +79,27 @@ export function chaseCameraGoal(
   params: ChaseCameraParams = DEFAULT_CHASE_CAMERA_PARAMS,
 ): { position: PlaytestVec3; target: PlaytestVec3 } {
   const forward = kartForward(kart.mainRotation);
-  // Flattened: the camera stays level even when the kart is pitched, which reads far better
-  // than a camera that dives into the road on a downhill.
-  const flatLength = Math.hypot(forward.x, forward.z);
-  const fx = flatLength > 1e-5 ? forward.x / flatLength : 0;
-  const fz = flatLength > 1e-5 ? forward.z / flatLength : 1;
+  const up = kart.gravityUp ?? { x: 0, y: 1, z: 0 };
+  // project onto the local horizon so a downhill doesn't put the eye in the road.
+  const vertical = forward.x * up.x + forward.y * up.y + forward.z * up.z;
+  let x = forward.x - up.x * vertical;
+  let y = forward.y - up.y * vertical;
+  let z = forward.z - up.z * vertical;
+  if (Math.hypot(x, y, z) < 1e-5) {
+    const right = rotateByQuat(kart.mainRotation, { x: 1, y: 0, z: 0 });
+    x = right.y * up.z - right.z * up.y;
+    y = right.z * up.x - right.x * up.z;
+    z = right.x * up.y - right.y * up.x;
+  }
+  const length = Math.hypot(x, y, z);
   const speedBlend = Math.min(1, Math.max(0, Math.abs(kart.speed) / Math.max(1e-5, params.speedReference)));
   const distance = params.distance + params.speedDistance * speedBlend;
-  return {
-    position: {
-      x: kart.position.x - fx * distance,
-      y: kart.position.y + params.height,
-      z: kart.position.z - fz * distance,
-    },
-    target: {
-      x: kart.position.x + fx * params.targetAhead,
-      y: kart.position.y + params.targetHeight,
-      z: kart.position.z + fz * params.targetAhead,
-    },
-  };
+  const offset = (ahead: number, height: number) => ({
+    x: kart.position.x + up.x * height + x / length * ahead,
+    y: kart.position.y + up.y * height + y / length * ahead,
+    z: kart.position.z + up.z * height + z / length * ahead,
+  });
+  return { position: offset(-distance, params.height), target: offset(params.targetAhead, params.targetHeight) };
 }
 
 /**
@@ -126,7 +128,11 @@ export function stepChaseCamera(
   frames = 1,
 ): ChaseCameraState {
   const goal = chaseCameraGoal(kart, params);
-  if (!state.initialized) {
+  const up = kart.gravityUp;
+  const eye = state.position;
+  const p = kart.position;
+  const behindRoad = up && (eye.x - p.x) * up.x + (eye.y - p.y) * up.y + (eye.z - p.z) * up.z <= 0;
+  if (!state.initialized || behindRoad) {
     state.position.x = goal.position.x;
     state.position.y = goal.position.y;
     state.position.z = goal.position.z;

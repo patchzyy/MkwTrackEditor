@@ -41,6 +41,8 @@ export interface PlaytestInput {
   /** Brake / reverse button. Also raised implicitly by `drift`; accelerate wins while moving. */
   brake: boolean;
   item: boolean;
+  /** One-shot refill request for the next step, sent once per press. */
+  refillMushrooms?: boolean;
   /**
    * Hop / drift button (R on GameCube, B on Wii Remote). Implies `brake`: holding it without
    * accelerating brakes, and accelerate + hop at a standstill charges a stand-still mini-turbo.
@@ -58,6 +60,7 @@ export const NEUTRAL_PLAYTEST_INPUT: Readonly<PlaytestInput> = Object.freeze({
   accelerate: false,
   brake: false,
   item: false,
+  refillMushrooms: false,
   drift: false,
   stickX: 0,
   stickY: 0,

@@ -82,6 +82,7 @@ Vehicle s_vehicle = Vehicle::Standard_Kart_M;
 bool s_driftIsAuto = false;
 /// Refill the time-trial mushrooms after every frame, so the item button never runs dry.
 bool s_infiniteItems = false;
+constexpr u16 REFILL_BUTTON = 0x10;
 
 u16 s_buttons = 0;
 u8 s_stickXRaw = 7;
@@ -105,13 +106,9 @@ Item::KartItem *PlayerKartItem() {
 }
 
 void RefillItems() {
-    if (!s_infiniteItems) {
-        return;
-    }
-
     if (auto *item = PlayerKartItem()) {
         auto &inventory = item->inventory();
-        if (inventory.id() == Item::ItemId::NONE ||
+        if (inventory.id() == Item::ItemId::NONE || inventory.id() == Item::ItemId::MUSHROOM ||
                 (inventory.id() == Item::ItemId::TRIPLE_MUSHROOM && inventory.currentCount() < 3)) {
             inventory.setItem(Item::ItemId::TRIPLE_MUSHROOM);
         }
@@ -129,7 +126,7 @@ void PushInputs() {
         return;
     }
 
-    controller->setInputsRawStick(s_buttons, s_stickXRaw, s_stickYRaw, s_trick);
+    controller->setInputsRawStick(s_buttons & 0xf, s_stickXRaw, s_stickYRaw, s_trick);
 }
 
 void WriteVec(float *out, const EGG::Vector3f &v) {
@@ -263,7 +260,7 @@ extern "C" int kinoko_load_course(int character, int vehicle, int driftIsAuto, i
 
 extern "C" void kinoko_set_inputs(uint16_t buttons, uint8_t stickXRaw, uint8_t stickYRaw,
         int trick) {
-    s_buttons = static_cast<u16>(buttons & 0xf);
+    s_buttons = buttons;
     s_stickXRaw = stickXRaw > 14 ? 14 : stickXRaw;
     s_stickYRaw = stickYRaw > 14 ? 14 : stickYRaw;
     s_trick = (trick >= 0 && trick <= 4) ? static_cast<System::Trick>(trick) : System::Trick::None;
@@ -278,9 +275,13 @@ extern "C" void kinoko_step(void) {
         return;
     }
 
+    if (s_buttons & REFILL_BUTTON) {
+        RefillItems();
+        s_buttons &= ~REFILL_BUTTON;
+    }
     PushInputs();
     s_sceneMgr->calc();
-    RefillItems();
+    if (s_infiniteItems) RefillItems();
     ++s_frame;
 }
 
@@ -295,7 +296,7 @@ extern "C" void kinoko_collect_item_box(int setting) {
 
 extern "C" void kinoko_set_infinite_items(int enabled) {
     s_infiniteItems = enabled != 0;
-    if (s_loaded) {
+    if (s_loaded && s_infiniteItems) {
         RefillItems();
     }
 }

@@ -34,21 +34,6 @@ const DEFAULT_FOV_Y_DEGREES = 60;
  */
 export const PLAYTEST_CAMERA_PITCH_UP_DEGREES = 10;
 
-/** Raises `target` so the view pitches up by `degrees` about the eye, at the same distance. */
-export function pitchTargetUp(position: PlaytestVec3, target: PlaytestVec3, degrees: number, out: PlaytestVec3): PlaytestVec3 {
-  const dx = target.x - position.x;
-  const dy = target.y - position.y;
-  const dz = target.z - position.z;
-  const flat = Math.hypot(dx, dz);
-  const distance = Math.hypot(flat, dy);
-  const pitch = Math.atan2(dy, flat) + (degrees * Math.PI) / 180;
-  const flatScale = flat > 1e-6 ? (Math.cos(pitch) * distance) / flat : 0;
-  out.x = position.x + dx * flatScale;
-  out.z = position.z + dz * flatScale;
-  out.y = position.y + Math.sin(pitch) * distance;
-  return out;
-}
-
 export class PlaytestCameraController implements CameraController {
   public camera!: Camera;
   public forceUpdate = false;
@@ -60,12 +45,11 @@ export class PlaytestCameraController implements CameraController {
   private readonly scratchEye = vec3.create();
   private readonly scratchTarget = vec3.create();
   private readonly scratchUp = vec3.create();
-  private readonly tiltedTarget: PlaytestVec3 = { x: 0, y: 0, z: 0 };
 
   /** Follows the kart with the TS chase camera. `frames` is real elapsed time in 60 Hz frames. */
   public followKart(kart: ChaseCameraKart, frames: number): void {
     stepChaseCamera(this.chase, kart, this.params, frames);
-    this.look(this.chase.position, this.chase.target, DEFAULT_FOV_Y_DEGREES);
+    this.look(this.chase.position, this.chase.target, DEFAULT_FOV_Y_DEGREES, kart.gravityUp);
   }
 
   /** Uses the pose the runtime computed instead, keeping the chase state ready as a fallback. */
@@ -77,17 +61,15 @@ export class PlaytestCameraController implements CameraController {
     this.chase.target.y = state.target.y;
     this.chase.target.z = state.target.z;
     this.chase.initialized = true;
-    const up = state.up;
-    if (up && up.y < 0.99999 && Math.hypot(up.x, up.y, up.z) > 0.5) {
-      this.look(state.position, state.target, state.fovY, vec3.set(this.scratchUp, up.x, up.y, up.z));
-    } else {
-      this.look(state.position, pitchTargetUp(state.position, state.target, PLAYTEST_CAMERA_PITCH_UP_DEGREES, this.tiltedTarget), state.fovY);
-    }
+    this.look(state.position, state.target, state.fovY, state.up, PLAYTEST_CAMERA_PITCH_UP_DEGREES);
   }
 
-  private look(position: PlaytestVec3, target: PlaytestVec3, fovYDegrees: number, up = CAMERA_WORLD_UP): void {
+  private look(position: PlaytestVec3, target: PlaytestVec3, fovYDegrees: number, cameraUp?: PlaytestVec3, pitch = 0): void {
     const camera = this.camera;
     if (!camera) return;
+    const up = cameraUp && Math.hypot(cameraUp.x, cameraUp.y, cameraUp.z) > 0.5
+      ? vec3.set(this.scratchUp, cameraUp.x, cameraUp.y, cameraUp.z)
+      : CAMERA_WORLD_UP;
     vec3.set(this.scratchEye, position.x * PLAYTEST_SCENE_SCALE, position.y * PLAYTEST_SCENE_SCALE, position.z * PLAYTEST_SCENE_SCALE);
     vec3.set(this.scratchTarget, target.x * PLAYTEST_SCENE_SCALE, target.y * PLAYTEST_SCENE_SCALE, target.z * PLAYTEST_SCENE_SCALE);
     // `mat4.targetTo` degenerates when the eye and the target coincide.
@@ -96,6 +78,8 @@ export class PlaytestCameraController implements CameraController {
     if (Math.abs(mat4.determinant(camera.worldMatrix)) < 1e-6) {
       mat4.targetTo(camera.worldMatrix, this.scratchEye, this.scratchTarget, Math.abs(up[1]) < 0.9 ? CAMERA_WORLD_UP : [1, 0, 0]);
     }
+    // pitch around the camera's own right axis, including through banks and loops.
+    if (pitch) mat4.rotateX(camera.worldMatrix, camera.worldMatrix, pitch * Math.PI / 180);
     vec3.zero(camera.linearVelocity);
     const fovY = (Math.max(1, Math.min(179, fovYDegrees)) * Math.PI) / 180;
     camera.setPerspective(fovY, this.aspect, 4, 500000);

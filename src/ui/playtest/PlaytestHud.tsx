@@ -77,7 +77,7 @@ export function PlaytestHud({
           <div className="playtestHudCorner playtestHudTopLeft">
             <span className="playtestHudLap">Lap {view?.lap ?? '1/3'}</span>
             <span className="playtestHudTime">{view?.time ?? '0:00.000'}</span>
-            <PlaytestItemSlot mushrooms={view?.mushrooms ?? 0} held={view?.held} />
+            {view && <PlaytestItemSlot mushrooms={view.mushrooms} held={view.held} />}
             {view?.active && <span className="playtestHudFrame">{view.active}</span>}
           </div>
           <div className="playtestHudCorner playtestHudTopRight">
@@ -139,18 +139,22 @@ export function PlaytestHud({
   );
 }
 
-function PlaytestItemSlot({ mushrooms, held }: { mushrooms: number | '∞'; held?: string }) {
+export function PlaytestItemSlot({ mushrooms, held }: Pick<PlaytestHudView, 'mushrooms' | 'held'>) {
   const empty = !held && mushrooms === 0;
+  const canRefill = !held && mushrooms !== '∞' && mushrooms < 3;
   return (
-    <div
-      className="playtestHudItem"
-      data-empty={empty ? 'true' : 'false'}
-      title={empty ? 'Empty item slot' : held ? 'Use ' + held + ' (C)' : 'Use a mushroom (C)'}
-      data-testid="playtest-item"
-    >
-      <Zap size={13} aria-hidden="true" />
-      <span className="playtestHudItemCount">{held ?? (empty ? '0' : `×${mushrooms}`)}</span>
-      <kbd>C</kbd>
+    <div role="status" data-testid="playtest-item">
+      <div className="playtestHudItem" data-empty={empty}>
+        {held ? <Zap size={13} aria-hidden="true" /> : (
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path fill="currentColor" d="M1 8a7 7 0 0 1 14 0c0 1-.7 1.5-1.6 1.5H2.6C1.7 9.5 1 9 1 8Z" />
+            <path fill="var(--text)" d="M6 10.5h4l.8 2.8c.3 1-.4 1.7-1.4 1.7H6.6c-1 0-1.7-.7-1.4-1.7Z" />
+          </svg>
+        )}
+        <span className="playtestHudItemCount">{held ?? `Mushrooms ×${mushrooms}`}</span>
+        {!empty && <><kbd>LB</kbd> / <kbd>C</kbd></>}
+      </div>
+      {canRefill && <div className="playtestHudRefill">Refill <kbd>D-pad</kbd> / <kbd>M</kbd></div>}
     </div>
   );
 }

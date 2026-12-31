@@ -125,7 +125,7 @@ struct Tracker {
     f32 strength = 1, fromStrength = 1;
     int field = -1;
     u8 flags = 0, priority = 0;
-    u16 elapsed = 0, duration = 0, cameraDuration = 0, outside = 0;
+    u16 elapsed = 0, duration = 0, outside = 0;
     bool tracking = false, realign = false;
 };
 
@@ -323,7 +323,7 @@ void Update(const Vec &pos, const Quat &rotation, bool grounded, bool respawning
     kart.outside = field && !sample.inside ? std::min(65535, kart.outside + 1) : 0;
     if (snap || grounded) kart.realign = false;
     if (snap) {
-        kart.duration = kart.cameraDuration = 0;
+        kart.duration = 0;
     } else if (next != kart.field) {
         if (!grounded) kart.realign = true;
         kart.guide = rotation.rotateVector(Vec::ey);
@@ -343,18 +343,18 @@ void Update(const Vec &pos, const Quat &rotation, bool grounded, bool respawning
                 }
             }
         }
-        kart.cameraDuration = std::max<u16>(kart.duration, 30);
     }
     kart.field = next;
     kart.flags = field ? field->flags : 0;
     kart.priority = field ? field->priority : 0;
-    if (kart.elapsed < kart.cameraDuration) ++kart.elapsed;
+    if (kart.elapsed < kart.duration) ++kart.elapsed;
     const f32 t = ease(kart.duration);
     const Vec right = rotation.rotateVector(Vec::ex);
     kart.up = Turn(kart.from, sample.up, t, kart.guide, right);
     kart.strength = t == 1 ? sample.strength : kart.fromStrength + (sample.strength - kart.fromStrength) * t;
     const Vec &camera = (kart.flags & CAMERA_WORLD_UP) ? Vec::ey : sample.up;
-    kart.camera = Turn(kart.fromCamera, camera, ease(kart.cameraDuration), kart.guide, right);
+    // the orbit and horizon must turn together, even on a short transition.
+    kart.camera = Turn(kart.fromCamera, camera, t, kart.guide, right);
 }
 
 }

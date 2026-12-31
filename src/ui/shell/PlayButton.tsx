@@ -114,7 +114,11 @@ export function PlayButton({
               onChange={(value) => onChangeOptions({ ...options, driftIsAuto: value === 'auto' })}
             />
           </Field>
-          <Field label="Mushrooms" asGroup>
+          <Field
+            label="Mushrooms"
+            asGroup
+            help="Use a mushroom with C or the left bumper. Press M or any D-pad direction to refill to three. The D-pad still controls tricks and wheelies. Infinite mode refills automatically."
+          >
             <SegmentedControl
               label="Mushrooms"
               size="sm"

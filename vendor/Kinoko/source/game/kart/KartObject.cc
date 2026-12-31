@@ -112,6 +112,8 @@ void KartObject::prepare() {
     EGG::Vector3f up;
     const bool field = System::RetroRewind::SampleUp(position, up);
     move()->setInitialPhysicsValues(position, euler_angles_deg, field ? &up : nullptr);
+    // the camera is initialized before the first physics step.
+    if (field) System::RetroRewind::Update(pos(), mainRot(), false, true);
 }
 
 /// @addr{0x8058E804}

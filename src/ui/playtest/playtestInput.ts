@@ -28,6 +28,7 @@ const BRAKE_CODES = ['KeyZ', 'ArrowDown', 'KeyS'];
 // module keeps the two logical buttons apart and lets the runtime do the merge.
 const DRIFT_CODES = ['ShiftLeft', 'ShiftRight'];
 const ITEM_CODES = ['KeyC'];
+const REFILL_CODES = ['KeyM'];
 const TRICK_UP_CODES = ['KeyE'];
 const TRICK_DOWN_CODES = ['KeyQ'];
 
@@ -44,7 +45,8 @@ export const PLAYTEST_CONTROL_HINTS: ReadonlyArray<PlaytestControlHint> = [
   { action: 'Hop / drift', keys: 'Shift  (brakes when not accelerating)' },
   { action: 'Stand-still mini-turbo', keys: 'Hold accelerate + Shift, then release' },
   { action: 'Trick / wheelie up or down', keys: 'E / Q' },
-  { action: 'Item', keys: 'C' },
+  { action: 'Item', keys: 'C / LB' },
+  { action: 'Refill mushrooms', keys: 'M / D-pad' },
   { action: 'Restart', keys: 'R' },
   { action: 'Exit', keys: 'Esc' },
 ];
@@ -71,6 +73,7 @@ export const PLAYTEST_KEY_CODES: ReadonlySet<string> = new Set([
   ...BRAKE_CODES,
   ...DRIFT_CODES,
   ...ITEM_CODES,
+  ...REFILL_CODES,
   ...TRICK_UP_CODES,
   ...TRICK_DOWN_CODES,
   PLAYTEST_EXIT_CODE,
@@ -82,9 +85,12 @@ export function isPlaytestKeyCode(code: string): boolean {
 }
 
 /** Keep short taps until a physics step sees them, even on displays faster than 60 Hz. */
-export class PlaytestKeyboard {
+export class PlaytestControls {
   private readonly held = new Set<string>();
   private readonly pending = new Set<string>();
+  private lastPad: PlaytestGamepadInput | null = null;
+  private pendingItem = false;
+  private pendingDpad: PlaytestTrick = 'none';
 
   press(code: string): void {
     this.held.add(code);
@@ -95,16 +101,28 @@ export class PlaytestKeyboard {
     this.held.delete(code);
   }
 
-  read(): PlaytestInput {
-    return playtestInputFromKeys(this.pending.size ? new Set([...this.held, ...this.pending]) : this.held);
+  read(pad: PlaytestGamepadInput | null = null): PlaytestInput {
+    if (pad?.item && !this.lastPad?.item) this.pendingItem = true;
+    if (pad && (pad.dpad & ~(this.lastPad?.dpad ?? 0))) this.pendingDpad = pad.trick;
+    this.lastPad = pad;
+    const keys = playtestInputFromKeys(this.pending.size ? new Set([...this.held, ...this.pending]) : this.held);
+    const input = mergePlaytestInputs(keys, pad);
+    input.item ||= this.pendingItem;
+    // a held direction shouldn't swallow a new press on another direction or device.
+    input.refillMushrooms = this.pendingDpad !== 'none' || anyPressed(this.pending, REFILL_CODES);
+    input.trick = mergeTrick(input.trick, this.pendingDpad);
+    return input;
   }
 
   consume(): void {
     this.pending.clear();
+    this.pendingItem = false;
+    this.pendingDpad = 'none';
   }
 
   clear(): void {
     this.held.clear();
+    this.lastPad = null;
     this.consume();
   }
 }
@@ -130,6 +148,7 @@ export function playtestInputFromKeys(pressed: ReadonlySet<string>): PlaytestInp
     accelerate: anyPressed(pressed, ACCELERATE_CODES),
     brake: anyPressed(pressed, BRAKE_CODES),
     item: anyPressed(pressed, ITEM_CODES),
+    refillMushrooms: anyPressed(pressed, REFILL_CODES),
     drift: anyPressed(pressed, DRIFT_CODES),
     stickX: (right ? 1 : 0) - (left ? 1 : 0),
     stickY: (up ? 1 : 0) - (down ? 1 : 0),
@@ -142,6 +161,11 @@ export interface PlaytestGamepadLike {
   axes: ArrayLike<number>;
   buttons: ArrayLike<{ pressed: boolean; value?: number }>;
   connected?: boolean;
+}
+
+interface PlaytestGamepadInput extends PlaytestInput {
+  /** track each direction even when a diagonal resolves to a single trick. */
+  dpad: number;
 }
 
 /** Standard-mapping button indices. */
@@ -179,16 +203,19 @@ export function applyDeadZone(value: number, deadZone: number = PLAYTEST_GAMEPAD
 export function playtestInputFromGamepad(
   gamepad: PlaytestGamepadLike | null | undefined,
   deadZone: number = PLAYTEST_GAMEPAD_DEAD_ZONE,
-): PlaytestInput | null {
+): PlaytestGamepadInput | null {
   if (!gamepad || gamepad.connected === false) return null;
   const trickUp = buttonPressed(gamepad, GAMEPAD_DPAD_UP);
   const trickDown = buttonPressed(gamepad, GAMEPAD_DPAD_DOWN);
   const trickLeft = buttonPressed(gamepad, GAMEPAD_DPAD_LEFT);
   const trickRight = buttonPressed(gamepad, GAMEPAD_DPAD_RIGHT);
+  const dpad = (trickUp ? 1 : 0) | (trickDown ? 2 : 0) | (trickLeft ? 4 : 0) | (trickRight ? 8 : 0);
   return {
     accelerate: buttonPressed(gamepad, GAMEPAD_ACCELERATE),
     brake: buttonPressed(gamepad, GAMEPAD_BRAKE),
     item: buttonPressed(gamepad, GAMEPAD_ITEM),
+    dpad,
+    refillMushrooms: dpad !== 0,
     drift: buttonPressed(gamepad, GAMEPAD_DRIFT_BUMPER) || buttonPressed(gamepad, GAMEPAD_DRIFT_TRIGGER),
     stickX: applyDeadZone(gamepad.axes[0] ?? 0, deadZone),
     // Browsers report the Y axis positive-down; the contract wants up positive.
@@ -212,6 +239,7 @@ export function mergePlaytestInputs(a: PlaytestInput, b: PlaytestInput | null): 
     accelerate: a.accelerate || b.accelerate,
     brake: a.brake || b.brake,
     item: a.item || b.item,
+    refillMushrooms: a.refillMushrooms || b.refillMushrooms,
     drift: a.drift || b.drift,
     stickX: mergeAxis(a.stickX, b.stickX),
     stickY: mergeAxis(a.stickY, b.stickY),
@@ -220,7 +248,7 @@ export function mergePlaytestInputs(a: PlaytestInput, b: PlaytestInput | null): 
 }
 
 /** The first connected gamepad's state, or `null` when there is no gamepad support/pad. */
-export function readConnectedGamepadInput(deadZone: number = PLAYTEST_GAMEPAD_DEAD_ZONE): PlaytestInput | null {
+export function readConnectedGamepadInput(deadZone: number = PLAYTEST_GAMEPAD_DEAD_ZONE): PlaytestGamepadInput | null {
   if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return null;
   let pads: ReturnType<typeof navigator.getGamepads>;
   try {

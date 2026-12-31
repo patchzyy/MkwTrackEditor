@@ -95,6 +95,17 @@ describe('smoothingForFrames', () => {
 });
 
 describe('stepChaseCamera', () => {
+  it('keeps the eye on the drivable side through a wall and an abrupt inversion', () => {
+    const state = createChaseCameraState();
+    const kart = kartAt({ x: 0, y: 0, z: 0 });
+    stepChaseCamera(state, kart);
+    for (const gravityUp of [{ x: -1, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }, { x: 0, y: 1, z: 0 }]) {
+      stepChaseCamera(state, { ...kart, gravityUp });
+      expect(state.position.x * gravityUp.x + state.position.y * gravityUp.y).toBeGreaterThan(0);
+      expect(state.position.z).toBeLessThan(0);
+    }
+  });
+
   it('snaps to the goal on the first frame instead of flying in from the origin', () => {
     const state = createChaseCameraState();
     const kart = kartAt({ x: 5000, y: 200, z: -1000 });
